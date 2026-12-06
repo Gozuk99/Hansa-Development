@@ -1,3 +1,4 @@
+import copy
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
@@ -17,8 +18,10 @@ from training.self_play import (
     SelfPlayTrainer,
     TrainingConfig,
     TrainingDecision,
+    _policy_semantic_groups,
     apply_local_training_targets,
     assign_reward_to_go,
+    policy_batch_losses,
     policy_decision_loss,
     policy_quality_signal,
     record_shadow_policy_metrics,
@@ -71,6 +74,57 @@ def trajectory(sample):
 
 
 class PolicyHeadTrainingTests(unittest.TestCase):
+    def test_collected_policy_targets_are_legal_and_codec_aligned(self):
+        trainer = SelfPlayTrainer(config=TrainingConfig(seed=997, max_actions=100))
+
+        trajectory = trainer.collect_game(STATE, capture_action_limit=True)
+
+        self.assertTrue(trajectory.decisions)
+        for sample in trajectory.decisions:
+            self.assertEqual(sample.legal_action_mask.numel(), ACTION_SPACE_SIZE)
+            self.assertEqual(sample.legal_action_mask[sample.action_index], 1)
+            groups, selected_position = _policy_semantic_groups(sample)
+            grouped_indices = [index for group in groups for index in group]
+            legal_indices = sample.legal_action_mask.nonzero(as_tuple=False).flatten().tolist()
+            self.assertEqual(len(grouped_indices), len(legal_indices))
+            self.assertEqual(set(grouped_indices), set(legal_indices))
+            self.assertIn(sample.action_index, groups[selected_position])
+
+    def test_copied_policy_head_overfits_tiny_frozen_feature_dataset(self):
+        trainer = SelfPlayTrainer(config=TrainingConfig(seed=998))
+        samples = []
+        for selected in range(3):
+            observation = torch.zeros(OBSERVATION_SIZE)
+            observation[selected] = 1.0
+            samples.append(replace(decision(selected=selected), observation=observation))
+        frozen_trunk = {
+            name: parameter.detach().clone()
+            for name, parameter in trainer.model.named_parameters()
+            if not name.startswith("policy_head.")
+        }
+        head = copy.deepcopy(trainer.model.policy_head)
+        features = torch.zeros((3, head.in_features), device=device)
+        features[torch.arange(3), torch.arange(3)] = 10.0
+        optimizer = torch.optim.Adam(head.parameters(), lr=0.01)
+        quality = torch.ones(3, device=device)
+
+        with torch.no_grad():
+            initial_loss = policy_batch_losses(head(features), samples, quality).mean()
+        for _step in range(100):
+            optimizer.zero_grad(set_to_none=True)
+            loss = policy_batch_losses(head(features), samples, quality).mean()
+            loss.backward()
+            optimizer.step()
+        with torch.no_grad():
+            final_logits = head(features)
+            final_loss = policy_batch_losses(final_logits, samples, quality).mean()
+            predicted = final_logits[:, :3].argmax(dim=1)
+
+        self.assertLess(final_loss, initial_loss * 0.01)
+        self.assertTrue(torch.equal(predicted.cpu(), torch.arange(3)))
+        for name, expected in frozen_trunk.items():
+            self.assertTrue(torch.equal(trainer.model.state_dict()[name], expected), name)
+
     def test_quality_signal_is_signed_and_bounded(self):
         targets = torch.tensor((-100_000.0, 0.0, 100_000.0))
         quality = policy_quality_signal(targets, 1_000.0)

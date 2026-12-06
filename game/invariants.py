@@ -152,12 +152,28 @@ def validate_game(game):
                 post.owner is None or post.owner in known_players,
                 "post owner is not a player in this game",
             )
+            _require(
+                post.required_shape in (None, "square", "circle"),
+                "post has an invalid required shape",
+            )
+            _require(
+                post.owner is None or post.required_shape in (None, post.owner_piece_shape),
+                "piece violates a post's required shape",
+            )
 
     for city in game.selected_map.cities:
         for office in city.offices:
             _require(
                 office.controller is None or office.controller in known_players,
                 f"office in {city.name} has an unknown controller",
+            )
+            _require(
+                office.controller is not None or office.owner_piece_shape is None,
+                f"empty office in {city.name} has an occupied piece shape",
+            )
+            _require(
+                office.owner_piece_shape in (None, "square", "circle"),
+                f"office in {city.name} has an invalid piece shape",
             )
 
     if game.waiting_for_displaced_player:
