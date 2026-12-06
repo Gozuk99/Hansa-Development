@@ -10,6 +10,7 @@ from tools.chart_training_results import (
     _chart_ceiling,
     _derived_ratio,
     _evaluation_dashboard,
+    _latest_complete_evaluation_summary,
     _evaluation_set,
     _run,
     _statistics,
@@ -83,6 +84,55 @@ class TrainingResultsChartTests(unittest.TestCase):
         self.assertEqual(_chart_ceiling(54, 10, minimum=40, maximum=100), 60)
         self.assertEqual(_chart_ceiling(100, 10, minimum=40, maximum=100), 100)
         self.assertEqual(_chart_ceiling(40, 5, minimum=5), 45)
+
+    def test_latest_complete_evaluation_summary_uses_summed_window_ratios(self):
+        records = []
+        movement_fields = (
+            "spent_action_count",
+            "full_effective_capacity_moves",
+            "under_effective_capacity_moves",
+            *(f"normal_move_effective_capacity_{capacity}_moves" for capacity in range(2, 6)),
+            *(f"normal_move_capacity_{capacity}_moved_{capacity}" for capacity in range(2, 6)),
+        )
+        for batch in range(1, 14):
+            large_denominator = batch == 3
+            movement_totals = {
+                "spent_action_count": 100 if large_denominator else 10,
+                "full_effective_capacity_moves": 1,
+                "under_effective_capacity_moves": 9 if large_denominator else 0,
+            }
+            for capacity in range(2, 6):
+                movement_totals[f"normal_move_effective_capacity_{capacity}_moves"] = (
+                    10 if large_denominator else 1
+                )
+                movement_totals[f"normal_move_capacity_{capacity}_moved_{capacity}"] = (
+                    9 if large_denominator else 0
+                )
+            records.append(
+                {
+                    "map": "1",
+                    "players": "3",
+                    "batch": batch,
+                    "games": 1,
+                    "expected": 2 if batch == 13 else 1,
+                    "timeouts": int(batch == 3),
+                    "tierGames": {"1": 1},
+                    "tierWins": {"1": int(batch == 3)},
+                    "movementTotals": movement_totals,
+                    "movementGames": dict.fromkeys(movement_fields, 1),
+                }
+            )
+
+        summary = _latest_complete_evaluation_summary(records)
+
+        self.assertEqual(summary["batchCount"], 10)
+        self.assertEqual((summary["firstBatch"], summary["lastBatch"]), (3, 12))
+        self.assertAlmostEqual(summary["tierOneWinShare"], 0.1)
+        self.assertAlmostEqual(summary["averagePaidActions"], 19.0)
+        self.assertAlmostEqual(summary["interactionLimitRate"], 0.1)
+        self.assertAlmostEqual(summary["underCapacityMoveRate"], 9 / 19)
+        for capacity in range(2, 6):
+            self.assertAlmostEqual(summary[f"move{capacity}FullCapacityRate"], 9 / 19)
 
     def test_training_loss_axis_ignores_evaluation_rows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -171,13 +221,14 @@ class TrainingResultsChartTests(unittest.TestCase):
                     )
                 )
 
-            _rows, _series, counts = read_results(path, 100)
+            rows, series, counts = read_results(path, 100)
             chart = _evaluation_dashboard(counts)
+            dashboard = build_dashboard(rows, series, counts, path)
 
-            self.assertIn("Evaluation — Standard", chart)
+            self.assertIn("Evaluation — Fresh", chart)
             self.assertIn("Evaluation loss by batch", DASHBOARD_SCRIPT)
             self.assertIn("Five-batch average", DASHBOARD_SCRIPT)
-            self.assertIn("Win rate by tier", DASHBOARD_SCRIPT)
+            self.assertIn("Win share by tier", DASHBOARD_SCRIPT)
             self.assertIn("Average final score by tier", DASHBOARD_SCRIPT)
             self.assertIn("Average interactions per game", DASHBOARD_SCRIPT)
             self.assertIn("Average paid actions per game", DASHBOARD_SCRIPT)
@@ -186,9 +237,9 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("All players", chart)
             self.assertIn("3 players", chart)
             self.assertIn('"players":"3"', chart)
-            self.assertIn("Higher is better", DASHBOARD_SCRIPT)
+            self.assertIn("a higher Tier 1 share is not automatically better", DASHBOARD_SCRIPT)
             self.assertIn("Counts every neural-network decision", DASHBOARD_SCRIPT)
-            self.assertIn("Completed", DASHBOARD_SCRIPT)
+            self.assertIn("Latest 10 complete batches", DASHBOARD_SCRIPT)
             self.assertIn("Random-win baseline", DASHBOARD_SCRIPT)
             self.assertIn('class="svg-x-grid"', DASHBOARD_SCRIPT)
             self.assertIn("All latest evaluation games completed normally", DASHBOARD_SCRIPT)
@@ -196,6 +247,20 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("data-evaluation-type", chart)
             self.assertEqual(chart.count("data-evaluation-panel"), 1)
             self.assertNotIn("data-map=", chart)
+            top_sections = (
+                "Winner percentage by tier",
+                "Tier performance by player count",
+                "Scores when each tier wins or loses",
+                "Evaluation — Fresh",
+            )
+            self.assertEqual(
+                [dashboard.index(title) for title in top_sections],
+                sorted(dashboard.index(title) for title in top_sections),
+            )
+            self.assertIn(
+                "Cumulative across all training-history games in results.csv.",
+                dashboard,
+            )
 
             tier_chart = _tier_player_count_charts(counts)
             self.assertIn("Tier performance by player count", tier_chart)
@@ -215,6 +280,7 @@ class TrainingResultsChartTests(unittest.TestCase):
                 1,
             )
             self.assertNotIn("data-player-count-select", tier_chart)
+            self.assertIn("Scores when each tier wins or loses", tier_chart)
 
     def test_evaluation_win_chart_handles_tiers_with_zero_wins(self):
         self.assertIn(
@@ -385,7 +451,19 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("Move capacity utilization by depth", DASHBOARD_SCRIPT)
             self.assertIn("Movement pathology", DASHBOARD_SCRIPT)
             self.assertIn("Move → Claim effectiveness", DASHBOARD_SCRIPT)
-            self.assertIn("Movement lesson readiness", DASHBOARD_SCRIPT)
+            self.assertIn("Move continuation Q1 pickup by holding depth", DASHBOARD_SCRIPT)
+            self.assertIn("Move continuation ranking target", DASHBOARD_SCRIPT)
+            self.assertIn(
+                "move_pickup_ranking_holding_${depth}_best_pickup_minus_best_placement_gap_mean",
+                DASHBOARD_SCRIPT,
+            )
+            self.assertIn("Advanced Move diagnostics", DASHBOARD_SCRIPT)
+            self.assertIn("Strict worst-pickup boundary gap", DASHBOARD_SCRIPT)
+            self.assertIn("strict_worst_pickup_minus_best_placement_gap_mean", DASHBOARD_SCRIPT)
+            self.assertIn("all_pickups_above_all_placements_fraction", DASHBOARD_SCRIPT)
+            self.assertIn("Advanced optimization diagnostics", DASHBOARD_SCRIPT)
+            self.assertIn("q_primary_grad_norm_preclip", DASHBOARD_SCRIPT)
+            self.assertIn("move_ranking_grad_norm_preclip", DASHBOARD_SCRIPT)
             self.assertNotIn("evaluationLineChart('Move capacity utilization'", DASHBOARD_SCRIPT)
             self.assertNotIn("evaluationLineChart('Move → Claim reward outcomes'", DASHBOARD_SCRIPT)
             self.assertNotIn(
@@ -393,21 +471,24 @@ class TrainingResultsChartTests(unittest.TestCase):
             )
             self.assertIn("Avoidable extra Move actions / 100", DASHBOARD_SCRIPT)
             self.assertNotIn("Full effective-capacity Moves", DASHBOARD_SCRIPT)
-            self.assertIn("Avoidable Move1 rate", DASHBOARD_SCRIPT)
-            self.assertIn("Pickup #2 vs Placement score gap (training)", DASHBOARD_SCRIPT)
             self.assertIn("Pointless normal Moves / 100", DASHBOARD_SCRIPT)
             self.assertIn("Immediate Q-Undo / 100", DASHBOARD_SCRIPT)
             self.assertNotIn("Repeated-Move penalties/game", DASHBOARD_SCRIPT)
             self.assertNotIn("All-Move-turn penalties/game", DASHBOARD_SCRIPT)
-            self.assertIn("Pickup #2 is Q1", DASHBOARD_SCRIPT)
-            self.assertIn("Pickup #3+ continuation is Q1", DASHBOARD_SCRIPT)
+            self.assertIn(
+                "move_pickup_ranking_holding_${depth}_q1_pickup_fraction",
+                DASHBOARD_SCRIPT,
+            )
+            self.assertIn("[1,2,3,4].map", DASHBOARD_SCRIPT)
+            self.assertIn("[2,3,4,5].map", DASHBOARD_SCRIPT)
+            self.assertIn("label:`Move${capacity}`", DASHBOARD_SCRIPT)
             movement_titles = (
-                "Move usage",
-                "Avoidable Move1 %",
                 "Move capacity utilization by depth",
+                "Avoidable Move1 %",
                 "Movement pathology",
                 "Move → Claim effectiveness",
-                "Movement lesson readiness",
+                "Move usage",
+                "Move continuation Q1 pickup by holding depth",
             )
             self.assertEqual(
                 [DASHBOARD_SCRIPT.index(title) for title in movement_titles],
@@ -507,17 +588,20 @@ class TrainingResultsChartTests(unittest.TestCase):
             _rows, _series, counts = read_results(path, 100)
             dashboard = _evaluation_dashboard(counts)
 
-            self.assertIn("Evaluation — Standard", dashboard)
+            self.assertIn("Evaluation — Fresh", dashboard)
             self.assertEqual(dashboard.count('class="card evaluation-performance"'), 1)
             self.assertEqual(dashboard.count("data-evaluation-panel"), 1)
             self.assertEqual(dashboard.count("data-evaluation-data"), 1)
+            self.assertIn('<option value="fresh" selected>Fresh</option>', dashboard)
             self.assertIn('<option value="standard">Standard</option>', dashboard)
-            self.assertIn('<option value="fresh">Fresh</option>', dashboard)
             self.assertNotIn("Mixed Development", dashboard)
             self.assertIn("data-evaluation-map", dashboard)
             self.assertIn("data-evaluation-players", dashboard)
             self.assertIn("datasets[mode]", DASHBOARD_SCRIPT)
             self.assertIn("data-evaluation-title", DASHBOARD_SCRIPT)
+            self.assertIn("Latest 10 complete batches", DASHBOARD_SCRIPT)
+            self.assertIn("Ratios use summed numerators and denominators", DASHBOARD_SCRIPT)
+            self.assertIn('"latestSummaries":', dashboard)
             self.assertIn("Tier 1 win rate by player count", DASHBOARD_SCRIPT)
             self.assertIn("Average interactions per game", DASHBOARD_SCRIPT)
             self.assertIn("Average paid actions per game", DASHBOARD_SCRIPT)
@@ -531,7 +615,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn('"fresh":', dashboard)
             self.assertIn('"map":"2","players":"5"', dashboard)
 
-            self.assertIn("Movement lesson readiness", DASHBOARD_SCRIPT)
+            self.assertIn("Move continuation Q1 pickup by holding depth", DASHBOARD_SCRIPT)
 
     def test_movement_readiness_uses_weighted_training_telemetry(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -549,6 +633,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                 "move_continuation_q1_pickup_fraction",
                 "move1_scaffold_mask_states",
                 "move1_scaffold_best_pickup_minus_best_placement_mean",
+                "move_pickup_ranking_holding_2_samples",
+                "move_pickup_ranking_holding_2_q1_pickup_fraction",
+                "move_pickup_ranking_holding_2_best_pickup_minus_best_placement_gap_mean",
             )
             with path.open("w", newline="", encoding="utf-8") as output:
                 writer = csv.DictWriter(output, fieldnames=fieldnames)
@@ -568,6 +655,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                             "move_continuation_q1_pickup_fraction": 0.25,
                             "move1_scaffold_mask_states": 2,
                             "move1_scaffold_best_pickup_minus_best_placement_mean": 1,
+                            "move_pickup_ranking_holding_2_samples": 2,
+                            "move_pickup_ranking_holding_2_q1_pickup_fraction": 0.5,
+                            "move_pickup_ranking_holding_2_best_pickup_minus_best_placement_gap_mean": -1,
                         },
                         {
                             "game#": 2,
@@ -582,6 +672,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                             "move_continuation_q1_pickup_fraction": 0.5,
                             "move1_scaffold_mask_states": 3,
                             "move1_scaffold_best_pickup_minus_best_placement_mean": 3,
+                            "move_pickup_ranking_holding_2_samples": 8,
+                            "move_pickup_ranking_holding_2_q1_pickup_fraction": 1.0,
+                            "move_pickup_ranking_holding_2_best_pickup_minus_best_placement_gap_mean": 2,
                         },
                         {
                             "game#": 3,
@@ -608,6 +701,18 @@ class TrainingResultsChartTests(unittest.TestCase):
             )
             self.assertIn(
                 '"move1_scaffold_best_pickup_minus_best_placement_mean":5.0',
+                dashboard,
+            )
+            self.assertIn(
+                '"move_pickup_ranking_holding_2_q1_pickup_fraction":9.0',
+                dashboard,
+            )
+            self.assertIn(
+                '"move_pickup_ranking_holding_2_best_pickup_minus_best_placement_gap_mean":14.0',
+                dashboard,
+            )
+            self.assertIn(
+                '"move_pickup_ranking_holding_2_q1_pickup_fraction":10.0',
                 dashboard,
             )
 
@@ -656,6 +761,10 @@ class TrainingResultsChartTests(unittest.TestCase):
             dashboard = build_dashboard(rows, series, counts, path)
 
             self.assertEqual(dashboard.count("Latest training loss"), 2)
+            self.assertLess(
+                dashboard.index("Optimization diagnostics"),
+                dashboard.index("Latest training loss"),
+            )
             self.assertNotIn("Rolling mean loss", dashboard)
             self.assertIn("Training games</strong><span>2", dashboard)
             self.assertIn("Evaluation games</strong><span>0", dashboard)
