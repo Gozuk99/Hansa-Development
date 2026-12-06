@@ -83,6 +83,8 @@ Each ability begins at its lowest value. Developing an ability increases its eff
 
 (3, 4, 7, C): This indicates how many of your tradesmen you can hire from the general stock to transfer them to your personal supply for the action A) Income (for details see page 4). “C” comes from the Latin cuncti and means “all.” If you have uncovered the C, you can use action A) to hire all of your tradesmen in the general stock and transfer them to your personal supply.
 
+**Rules clarification:** The English ability summary above prints `4` for the second Bank space. The printed writing desk and the detailed Income rule both use `5`.
+
 ## Game Setup
 
 1. Place the chosen game board in the play area.

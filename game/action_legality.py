@@ -489,7 +489,8 @@ def mask_income_actions(game):
 
     num_circles = game.current_player.general_stock_circles
     num_squares = game.current_player.general_stock_squares
-    max_income = min(game.current_player.bank, 4)
+    # Each Income slot selects a merchant count, not the total pieces hired.
+    max_merchant_count = min(game.current_player.bank, 4)
 
     if num_circles == 0 and num_squares == 0:
         return income_tensor
@@ -501,7 +502,7 @@ def mask_income_actions(game):
     # Set only actions that transfer at least one piece. A changed deterministic
     # game path can otherwise expose a zero-piece income choice when only the
     # unavailable shape is requested.
-    for i in range(max_income + 1):
+    for i in range(max_merchant_count + 1):
         circles_to_take = min(num_circles, i)
         squares_to_take = min(num_squares, game.current_player.bank - circles_to_take)
         if i <= num_circles and circles_to_take + squares_to_take > 0:

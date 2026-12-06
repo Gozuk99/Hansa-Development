@@ -78,13 +78,15 @@ class CoreActionTests(unittest.TestCase):
 
     def test_income_obeys_every_bank_capacity_and_conserves_pieces(self):
         cases = (
-            (3, 3, 0, 576),
-            (4, 3, 1, 577),
-            (7, 4, 3, 579),
-            (50, 4, 4, 580),
+            (3, 4, 0, 576, 3, 0),
+            (5, 6, 0, 576, 5, 0),
+            (5, 4, 2, 578, 3, 2),
+            (5, 2, 4, 580, 1, 4),
+            (7, 5, 3, 579, 4, 3),
+            (50, 5, 4, 580, 5, 4),
         )
-        for bank, squares, circles, action_index in cases:
-            with self.subTest(bank=bank):
+        for bank, squares, circles, action_index, hired_squares, hired_circles in cases:
+            with self.subTest(bank=bank, action_index=action_index):
                 game = create_headless_game(2, 3, seed=124)
                 player = game.current_player
                 player.bank = bank
@@ -92,18 +94,13 @@ class CoreActionTests(unittest.TestCase):
                 player.general_stock_circles = circles
                 player.personal_supply_squares = 0
                 player.personal_supply_circles = 0
-                total_before = squares + circles
-
+                self.assertTrue(game.ai_action_mask()[action_index])
                 self.apply(game, action_index)
 
-                self.assertEqual(
-                    player.personal_supply_squares + player.personal_supply_circles,
-                    total_before,
-                )
-                self.assertEqual(
-                    player.general_stock_squares + player.general_stock_circles,
-                    0,
-                )
+                self.assertEqual(player.personal_supply_squares, hired_squares)
+                self.assertEqual(player.personal_supply_circles, hired_circles)
+                self.assertEqual(player.general_stock_squares, squares - hired_squares)
+                self.assertEqual(player.general_stock_circles, circles - hired_circles)
                 self.assertEqual(player.actions_remaining, 1)
 
     def test_income_mutation_rejects_over_capacity_and_unavailable_shapes(self):
@@ -1067,7 +1064,7 @@ class CoreActionTests(unittest.TestCase):
 
         self.apply(game, route_upgrade_index(game, route, city))
 
-        self.assertEqual(player.bank, 4)
+        self.assertEqual(player.bank, 5)
         self.assertEqual(player.personal_supply_squares, supply_before + 1)
         self.assertEqual(player.general_stock_squares, stock_before + len(route.posts))
         self.assertTrue(all(post.owner is None for post in route.posts))

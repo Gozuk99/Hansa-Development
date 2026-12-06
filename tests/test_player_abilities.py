@@ -46,7 +46,7 @@ class PlayerAbilityTests(unittest.TestCase):
         self.assertEqual(ACTIONS_MAX_VALUES, [2, 3, 3, 4, 4, 5])
         self.assertEqual(PRIVILEGE_COLORS, ["WHITE", "ORANGE", "PINK", "BLACK"])
         self.assertEqual(BOOK_OF_KNOWLEDGE_MAX_VALUES, [2, 3, 4, 5])
-        self.assertEqual(BANK_MAX_VALUES, [3, 4, 7, 50])
+        self.assertEqual(BANK_MAX_VALUES, [3, 5, 7, 50])
 
         for num_players in range(3, 6):
             game = create_headless_game(2, num_players, seed=124)

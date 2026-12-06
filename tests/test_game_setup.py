@@ -68,10 +68,10 @@ class GameSetupTests(unittest.TestCase):
             )
 
     def test_bank_track_uses_complete_rulebook_values(self):
-        self.assertEqual(BANK_MAX_VALUES, [3, 4, 7, 50])
+        self.assertEqual(BANK_MAX_VALUES, [3, 5, 7, 50])
         game = create_headless_game(map_num=2, num_players=3, seed=124)
         player = game.current_player
-        for expected in (4, 7, 50):
+        for expected in (5, 7, 50):
             player.upgrade_bank()
             self.assertEqual(player.bank, expected)
         self.assertTrue(all(player.has_unlocked_bank(index) for index in range(4)))

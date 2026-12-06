@@ -98,6 +98,34 @@ class ExactGamePersistenceTests(unittest.TestCase):
         self.assertIs(restored.ai_model, restored_model)
         self.assertTrue(all(not hasattr(player, "hansa_nn") for player in restored.players))
 
+    def test_load_migrates_legacy_bank_four_without_moving_pieces(self):
+        game = self.configured_game()
+        player = game.current_player
+        player.perform_upgrade("bank")
+        player.bank = 4
+        before_stock = player.general_stock_squares
+        before_supply = player.personal_supply_squares
+
+        with tempfile.TemporaryDirectory() as directory:
+            legacy_track = [3, 4, 7, 50]
+            with (
+                mock.patch("game.loaded_state_validation.BANK_MAX_VALUES", legacy_track),
+                mock.patch("player_info.player_attributes.BANK_MAX_VALUES", legacy_track),
+            ):
+                legacy_path = save_game(game, Path(directory) / "legacy-bank")
+            restored = load_game(legacy_path)
+            modern_path = save_game(restored, Path(directory) / "current-bank")
+            restored = load_game(modern_path)
+
+        player = restored.current_player
+        self.assertEqual(player.bank, 5)
+        self.assertEqual([other.bank for other in restored.players if other is not player], [3] * 4)
+        self.assertEqual(player.general_stock_squares, before_stock)
+        self.assertEqual(player.personal_supply_squares, before_supply)
+        restored.apply_action(576)
+        self.assertEqual(player.general_stock_squares, before_stock - 5)
+        self.assertEqual(player.personal_supply_squares, before_supply + 5)
+
     def test_load_backfills_printed_office_privileges_from_older_save(self):
         game = self.configured_game()
         office = game.selected_map.cities[0].offices[0]

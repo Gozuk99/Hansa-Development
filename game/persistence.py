@@ -118,6 +118,9 @@ def _remove_legacy_player_state(game: Game) -> None:
             del player.reward_structure
         if hasattr(player, "board"):
             del player.board
+        # Older saves stored the second Bank level with the incorrect capacity.
+        if player.bank == 4:
+            player.bank = 5
         player.consecutive_paid_move_actions = getattr(player, "consecutive_paid_move_actions", 0)
         player.paid_actions_spent_this_turn = getattr(player, "paid_actions_spent_this_turn", 0)
         player.paid_move_actions_spent_this_turn = getattr(
