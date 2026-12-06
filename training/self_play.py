@@ -91,8 +91,8 @@ MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS = (
     "selected_pickup_q_mean",
     "ordinary_target_mean",
     "selected_q_minus_ordinary_target_mean",
-    "base_q_would_push_selected_up_fraction",
-    "base_q_would_push_selected_down_fraction",
+    "base_q_pushes_selected_up_fraction",
+    "base_q_pushes_selected_down_fraction",
     "selected_pickup_is_worst_fraction",
     "ranking_hinge_active_fraction",
     "base_q_ranking_direct_opposition_fraction",
@@ -558,7 +558,7 @@ class CaseAFamilyRankingResult:
 
 @dataclass(frozen=True)
 class MoveContinuationFamilyRankingResult:
-    """Strict worst-pickup boundary loss and telemetry for pickup-depth 2+ states."""
+    """Best-pickup boundary loss plus strict diagnostics for pickup-depth 2+ states."""
 
     loss: torch.Tensor
     sample_count: int
@@ -571,14 +571,18 @@ class MoveContinuationFamilyRankingResult:
     depth_4_count: int
     all_pickups_above_all_placements_count: torch.Tensor
     margin_satisfied_count: torch.Tensor
+    best_pickup_margin_satisfied_count: torch.Tensor
     worst_pickup_q_sum: torch.Tensor
     best_placement_q_sum: torch.Tensor
     worst_pickup_minus_best_placement_gap_sum: torch.Tensor
+    best_pickup_minus_best_placement_gap_sum: torch.Tensor
     depth_loss_sums: tuple[torch.Tensor, ...]
     depth_q1_pickup_counts: tuple[torch.Tensor, ...]
     depth_all_pickups_above_all_placements_counts: tuple[torch.Tensor, ...]
     depth_margin_satisfied_counts: tuple[torch.Tensor, ...]
     depth_gap_sums: tuple[torch.Tensor, ...]
+    depth_best_pickup_margin_satisfied_counts: tuple[torch.Tensor, ...]
+    depth_best_pickup_gap_sums: tuple[torch.Tensor, ...]
     depth_diagnostic_sums: tuple[tuple[torch.Tensor, ...], ...] = ()
 
 
@@ -589,6 +593,20 @@ class MovePickupRankingLossResult:
     loss: torch.Tensor
     present_depth_count: int
     depth_contributions: tuple[torch.Tensor, ...]
+
+
+@dataclass(frozen=True)
+class QGradientStreamMetrics:
+    """Norm and alignment telemetry for independently clipped Q gradients."""
+
+    primary_norm_preclip: float
+    primary_clip_scale: float
+    primary_norm_postclip: float
+    move_ranking_norm_preclip: float
+    move_ranking_clip_scale: float
+    move_ranking_norm_postclip: float
+    primary_move_ranking_cosine: float | None
+    combined_norm: float
 
 
 @dataclass(frozen=True)
@@ -1036,20 +1054,32 @@ class TrainingProgress:
     last_move_continuation_family_ranking_after_3_pickups: int = 0
     last_move_continuation_family_ranking_after_4_pickups: int = 0
     last_move_continuation_family_ranking_loss: float | None = None
+    last_move_continuation_best_pickup_ranking_loss: float | None = None
     last_move_continuation_family_ranking_violating_samples: int = 0
     last_move_continuation_family_ranking_violation_fraction: float | None = None
     last_move_continuation_best_pickup_above_all_placements_fraction: float | None = None
     last_move_continuation_q1_pickup_fraction: float | None = None
+    last_move_continuation_best_pickup_minus_best_placement_gap_mean: float | None = None
+    last_move_continuation_best_pickup_margin_satisfied_fraction: float | None = None
+    last_move_continuation_strict_worst_pickup_minus_best_placement_gap_mean: float | None = None
+    last_move_continuation_strict_margin_satisfied_fraction: float | None = None
     last_move_pickup_ranking_samples: int = 0
     last_move_pickup_ranking_loss: float | None = None
     last_move_pickup_ranking_eligible_effective_batches: int = 0
     last_move_pickup_ranking_mean_present_depth_count: float | None = None
-    last_base_q_included_samples: int = 0
-    last_base_q_excluded_samples: int = 0
-    last_move_continuation_base_q_excluded_samples: int = 0
-    last_move_continuation_base_q_excluded_h2: int = 0
-    last_move_continuation_base_q_excluded_h3: int = 0
-    last_move_continuation_base_q_excluded_h4: int = 0
+    last_base_q_samples: int = 0
+    last_move_continuation_base_q_samples: int = 0
+    last_move_continuation_base_q_h2_samples: int = 0
+    last_move_continuation_base_q_h3_samples: int = 0
+    last_move_continuation_base_q_h4_samples: int = 0
+    last_q_primary_grad_norm_preclip: float | None = None
+    last_q_primary_grad_clip_scale: float | None = None
+    last_q_primary_grad_norm_postclip: float | None = None
+    last_move_ranking_grad_norm_preclip: float | None = None
+    last_move_ranking_grad_clip_scale: float | None = None
+    last_move_ranking_grad_norm_postclip: float | None = None
+    last_q_primary_move_ranking_grad_cosine: float | None = None
+    last_q_combined_grad_norm_after_independent_clip: float | None = None
     last_move_pickup_ranking_q1_pickup_fraction: float | None = None
     last_move_pickup_ranking_all_pickups_above_all_placements_fraction: float | None = None
     last_move_pickup_ranking_margin_satisfied_fraction: float | None = None
@@ -1071,8 +1101,8 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_1_selected_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_1_ordinary_target_mean: float | None = None
     last_move_pickup_ranking_holding_1_selected_q_minus_ordinary_target_mean: float | None = None
-    last_move_pickup_ranking_holding_1_base_q_would_push_selected_up_fraction: float | None = None
-    last_move_pickup_ranking_holding_1_base_q_would_push_selected_down_fraction: float | None = None
+    last_move_pickup_ranking_holding_1_base_q_pushes_selected_up_fraction: float | None = None
+    last_move_pickup_ranking_holding_1_base_q_pushes_selected_down_fraction: float | None = None
     last_move_pickup_ranking_holding_1_selected_pickup_is_worst_fraction: float | None = None
     last_move_pickup_ranking_holding_1_ranking_hinge_active_fraction: float | None = None
     last_move_pickup_ranking_holding_1_base_q_ranking_direct_opposition_fraction: float | None = (
@@ -1093,6 +1123,15 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_2_worst_pickup_minus_best_placement_gap_mean: float | None = (
         None
     )
+    last_move_pickup_ranking_holding_2_best_pickup_ranking_loss: float | None = None
+    last_move_pickup_ranking_holding_2_best_pickup_minus_best_placement_gap_mean: float | None = (
+        None
+    )
+    last_move_pickup_ranking_holding_2_best_pickup_margin_satisfied_fraction: float | None = None
+    last_move_pickup_ranking_holding_2_strict_worst_pickup_minus_best_placement_gap_mean: (
+        float | None
+    ) = None
+    last_move_pickup_ranking_holding_2_strict_margin_satisfied_fraction: float | None = None
     last_move_pickup_ranking_holding_2_weighted_contribution: float | None = None
     last_move_pickup_ranking_holding_2_worst_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_2_best_pickup_q_mean: float | None = None
@@ -1100,8 +1139,8 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_2_selected_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_2_ordinary_target_mean: float | None = None
     last_move_pickup_ranking_holding_2_selected_q_minus_ordinary_target_mean: float | None = None
-    last_move_pickup_ranking_holding_2_base_q_would_push_selected_up_fraction: float | None = None
-    last_move_pickup_ranking_holding_2_base_q_would_push_selected_down_fraction: float | None = None
+    last_move_pickup_ranking_holding_2_base_q_pushes_selected_up_fraction: float | None = None
+    last_move_pickup_ranking_holding_2_base_q_pushes_selected_down_fraction: float | None = None
     last_move_pickup_ranking_holding_2_selected_pickup_is_worst_fraction: float | None = None
     last_move_pickup_ranking_holding_2_ranking_hinge_active_fraction: float | None = None
     last_move_pickup_ranking_holding_2_base_q_ranking_direct_opposition_fraction: float | None = (
@@ -1122,6 +1161,15 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_3_worst_pickup_minus_best_placement_gap_mean: float | None = (
         None
     )
+    last_move_pickup_ranking_holding_3_best_pickup_ranking_loss: float | None = None
+    last_move_pickup_ranking_holding_3_best_pickup_minus_best_placement_gap_mean: float | None = (
+        None
+    )
+    last_move_pickup_ranking_holding_3_best_pickup_margin_satisfied_fraction: float | None = None
+    last_move_pickup_ranking_holding_3_strict_worst_pickup_minus_best_placement_gap_mean: (
+        float | None
+    ) = None
+    last_move_pickup_ranking_holding_3_strict_margin_satisfied_fraction: float | None = None
     last_move_pickup_ranking_holding_3_weighted_contribution: float | None = None
     last_move_pickup_ranking_holding_3_worst_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_3_best_pickup_q_mean: float | None = None
@@ -1129,8 +1177,8 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_3_selected_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_3_ordinary_target_mean: float | None = None
     last_move_pickup_ranking_holding_3_selected_q_minus_ordinary_target_mean: float | None = None
-    last_move_pickup_ranking_holding_3_base_q_would_push_selected_up_fraction: float | None = None
-    last_move_pickup_ranking_holding_3_base_q_would_push_selected_down_fraction: float | None = None
+    last_move_pickup_ranking_holding_3_base_q_pushes_selected_up_fraction: float | None = None
+    last_move_pickup_ranking_holding_3_base_q_pushes_selected_down_fraction: float | None = None
     last_move_pickup_ranking_holding_3_selected_pickup_is_worst_fraction: float | None = None
     last_move_pickup_ranking_holding_3_ranking_hinge_active_fraction: float | None = None
     last_move_pickup_ranking_holding_3_base_q_ranking_direct_opposition_fraction: float | None = (
@@ -1151,6 +1199,15 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_4_worst_pickup_minus_best_placement_gap_mean: float | None = (
         None
     )
+    last_move_pickup_ranking_holding_4_best_pickup_ranking_loss: float | None = None
+    last_move_pickup_ranking_holding_4_best_pickup_minus_best_placement_gap_mean: float | None = (
+        None
+    )
+    last_move_pickup_ranking_holding_4_best_pickup_margin_satisfied_fraction: float | None = None
+    last_move_pickup_ranking_holding_4_strict_worst_pickup_minus_best_placement_gap_mean: (
+        float | None
+    ) = None
+    last_move_pickup_ranking_holding_4_strict_margin_satisfied_fraction: float | None = None
     last_move_pickup_ranking_holding_4_weighted_contribution: float | None = None
     last_move_pickup_ranking_holding_4_worst_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_4_best_pickup_q_mean: float | None = None
@@ -1158,8 +1215,8 @@ class TrainingProgress:
     last_move_pickup_ranking_holding_4_selected_pickup_q_mean: float | None = None
     last_move_pickup_ranking_holding_4_ordinary_target_mean: float | None = None
     last_move_pickup_ranking_holding_4_selected_q_minus_ordinary_target_mean: float | None = None
-    last_move_pickup_ranking_holding_4_base_q_would_push_selected_up_fraction: float | None = None
-    last_move_pickup_ranking_holding_4_base_q_would_push_selected_down_fraction: float | None = None
+    last_move_pickup_ranking_holding_4_base_q_pushes_selected_up_fraction: float | None = None
+    last_move_pickup_ranking_holding_4_base_q_pushes_selected_down_fraction: float | None = None
     last_move_pickup_ranking_holding_4_selected_pickup_is_worst_fraction: float | None = None
     last_move_pickup_ranking_holding_4_ranking_hinge_active_fraction: float | None = None
     last_move_pickup_ranking_holding_4_base_q_ranking_direct_opposition_fraction: float | None = (
@@ -2698,7 +2755,7 @@ def _move_pickup_depth_diagnostic_sums(
     state_losses,
     depth_masks,
 ):
-    """Return detached counterfactual base-Q and absolute-Q telemetry by depth."""
+    """Return detached base-Q target-pressure and absolute-Q telemetry by depth."""
     targets = selected_pickup_q.new_tensor(
         [sample.reward_to_go if sample.reward_to_go is not None else 0.0 for sample in samples]
     )
@@ -2923,7 +2980,7 @@ def move_continuation_family_ranking_loss(
     *,
     margin=MOVE_CONTINUATION_FAMILY_RANK_MARGIN,
 ):
-    """Rank every remaining pickup above every placement at pickup depths 2+."""
+    """Rank the best remaining pickup above every placement at pickup depths 2+."""
     samples = tuple(samples)
     if q_values.ndim != 2 or q_values.shape[0] != len(samples):
         raise ValueError("Move-continuation ranking requires one Q row per training sample")
@@ -2983,12 +3040,16 @@ def move_continuation_family_ranking_loss(
             0,
             zero_count.clone(),
             zero_count.clone(),
+            zero_count.clone(),
+            zero_loss,
             zero_loss,
             zero_loss,
             zero_loss,
             depth_zeros,
             depth_zero_counts,
             tuple(value.clone() for value in depth_zero_counts),
+            tuple(value.clone() for value in depth_zero_counts),
+            tuple(value.clone() for value in depth_zeros),
             tuple(value.clone() for value in depth_zero_counts),
             tuple(value.clone() for value in depth_zeros),
         )
@@ -3035,16 +3096,18 @@ def move_continuation_family_ranking_loss(
         reduce="amax",
         include_self=True,
     )
-    state_losses = functional.relu(best_placement_q - worst_pickup_q + float(margin))
+    state_losses = functional.relu(best_placement_q - best_pickup_q + float(margin))
 
     detached_best_pickup_q = best_pickup_q.detach()
     detached_worst_pickup_q = worst_pickup_q.detach()
     detached_best_placement_q = best_placement_q.detach()
     boundary_gaps = detached_worst_pickup_q - detached_best_placement_q
+    best_pickup_gaps = detached_best_pickup_q - detached_best_placement_q
     depth_tensor = torch.tensor(state_depths, dtype=torch.long, device=q_values.device)
     depth_masks = tuple(depth_tensor == depth for depth in (2, 3, 4))
     all_pickups_above = detached_worst_pickup_q > detached_best_placement_q
     margin_satisfied = boundary_gaps >= float(margin)
+    best_pickup_margin_satisfied = best_pickup_gaps >= float(margin)
     q1_pickups = detached_best_pickup_q >= detached_best_placement_q
     selected_pickup_q = group_q_values[
         torch.tensor(selected_pickup_group_ids, dtype=torch.long, device=q_values.device)
@@ -3070,26 +3133,30 @@ def move_continuation_family_ranking_loss(
         state_depths.count(4),
         all_pickups_above.sum(),
         margin_satisfied.sum(),
+        best_pickup_margin_satisfied.sum(),
         detached_worst_pickup_q.sum(),
         detached_best_placement_q.sum(),
         boundary_gaps.sum(),
+        best_pickup_gaps.sum(),
         tuple(state_losses[mask].sum() for mask in depth_masks),
         tuple(q1_pickups[mask].sum() for mask in depth_masks),
         tuple(all_pickups_above[mask].sum() for mask in depth_masks),
         tuple(margin_satisfied[mask].sum() for mask in depth_masks),
         tuple(boundary_gaps[mask].sum() for mask in depth_masks),
+        tuple(best_pickup_margin_satisfied[mask].sum() for mask in depth_masks),
+        tuple(best_pickup_gaps[mask].sum() for mask in depth_masks),
         depth_diagnostic_sums,
     )
 
 
-def move_continuation_base_q_excluded(sample):
-    """Use the existing continuation-ranking capture as the sole exclusion predicate."""
+def move_continuation_ranking_eligible(sample):
+    """Return whether a sample has valid Holding2-Holding4 ranking families."""
     eligible = bool(
         sample.move_continuation_pickup_action_groups
         and sample.move_continuation_placement_action_groups
     )
     if eligible and sample.move_continuation_pickup_depth not in (2, 3, 4):
-        raise ValueError("Move-continuation base-Q exclusion requires Holding2, H3, or H4")
+        raise ValueError("Move-continuation ranking requires Holding2, H3, or H4")
     return eligible
 
 
@@ -3099,7 +3166,7 @@ def move_pickup_ranking_depth_sample_counts(samples):
     for sample in samples:
         if sample.case_a_pickup_action_groups and sample.case_a_placement_action_groups:
             counts[0] += 1
-        if move_continuation_base_q_excluded(sample):
+        if move_continuation_ranking_eligible(sample):
             depth = sample.move_continuation_pickup_depth
             if depth not in (2, 3, 4):
                 raise ValueError("Move-continuation ranking depth must be 2, 3, or 4")
@@ -3279,6 +3346,86 @@ def record_shadow_policy_metrics(metrics, q_group_scores, policy_logits, groups)
     metrics.record(q_group_scores, policy_logits, groups)
 
 
+def _gradient_stream_norm(gradients):
+    """Return one L2 norm without constructing a flattened gradient tensor."""
+    parameter_norms = tuple(
+        torch.linalg.vector_norm(gradient.detach())
+        for gradient in gradients
+        if gradient is not None
+    )
+    if not parameter_norms:
+        return 0.0
+    return float(torch.linalg.vector_norm(torch.stack(parameter_norms)).item())
+
+
+def _gradient_stream_dot(left_gradients, right_gradients):
+    """Return the dot product over matching, present gradient tensors."""
+    parameter_dots = tuple(
+        torch.dot(left.detach().flatten(), right.detach().flatten())
+        for left, right in zip(left_gradients, right_gradients)
+        if left is not None and right is not None
+    )
+    if not parameter_dots:
+        return 0.0
+    return float(torch.stack(parameter_dots).sum().item())
+
+
+def _gradient_clip_scale(norm, max_norm):
+    if max_norm <= 0:
+        raise ValueError("maximum gradient norm must be positive")
+    return min(1.0, max_norm / (norm + 1e-6))
+
+
+def independently_clip_and_combine_q_gradients(
+    parameters,
+    move_ranking_gradients,
+    max_norm,
+):
+    """Clip primary and Move-ranking Q streams separately, then add them once."""
+    parameters = tuple(parameters)
+    move_ranking_gradients = tuple(move_ranking_gradients)
+    if len(parameters) != len(move_ranking_gradients):
+        raise ValueError("Q parameters and Move-ranking gradients must have equal lengths")
+
+    primary_gradients = tuple(parameter.grad for parameter in parameters)
+    primary_norm = _gradient_stream_norm(primary_gradients)
+    move_ranking_norm = _gradient_stream_norm(move_ranking_gradients)
+    dot_product = _gradient_stream_dot(primary_gradients, move_ranking_gradients)
+    cosine = (
+        dot_product / (primary_norm * move_ranking_norm)
+        if primary_norm and move_ranking_norm
+        else None
+    )
+    primary_scale = _gradient_clip_scale(primary_norm, max_norm)
+    move_ranking_scale = _gradient_clip_scale(move_ranking_norm, max_norm)
+
+    for gradient in primary_gradients:
+        if gradient is not None and primary_scale < 1.0:
+            gradient.mul_(primary_scale)
+    for gradient in move_ranking_gradients:
+        if gradient is not None and move_ranking_scale < 1.0:
+            gradient.mul_(move_ranking_scale)
+    for parameter, move_ranking_gradient in zip(parameters, move_ranking_gradients):
+        if move_ranking_gradient is None:
+            continue
+        if parameter.grad is None:
+            parameter.grad = move_ranking_gradient.clone()
+        else:
+            parameter.grad.add_(move_ranking_gradient)
+
+    combined_norm = _gradient_stream_norm(parameter.grad for parameter in parameters)
+    return QGradientStreamMetrics(
+        primary_norm,
+        primary_scale,
+        primary_norm * primary_scale,
+        move_ranking_norm,
+        move_ranking_scale,
+        move_ranking_norm * move_ranking_scale,
+        cosine,
+        combined_norm,
+    )
+
+
 class SelfPlayTrainer:
     """Collect frozen Q-selected games and update both shared-model heads afterward."""
 
@@ -3299,6 +3446,7 @@ class SelfPlayTrainer:
         self._last_effective_batch_move_continuation_metrics = None
         self._last_effective_batch_base_q_metrics = None
         self._last_effective_batch_pointless_final_metrics = None
+        self._last_effective_batch_q_gradient_metrics = None
 
     @staticmethod
     def _source_state_signature(path):
@@ -3352,6 +3500,30 @@ class SelfPlayTrainer:
             self.config.max_gradient_norm,
         )
 
+    def _accumulate_move_ranking_gradients(self, loss, gradient_buffers):
+        """Add one microbatch's Move-ranking gradient to effective-batch buffers."""
+        gradients = torch.autograd.grad(
+            loss,
+            self._q_and_trunk_parameters,
+            retain_graph=True,
+            allow_unused=True,
+        )
+        for index, gradient in enumerate(gradients):
+            if gradient is None:
+                continue
+            detached = gradient.detach()
+            if gradient_buffers[index] is None:
+                gradient_buffers[index] = detached.clone()
+            else:
+                gradient_buffers[index].add_(detached)
+
+    def _clip_policy_gradients(self):
+        if self._policy_parameters and self.config.policy_loss_weight:
+            torch.nn.utils.clip_grad_norm_(
+                self._policy_parameters,
+                self.config.max_gradient_norm,
+            )
+
     def _accumulate_independent_losses(
         self,
         q_loss,
@@ -3371,11 +3543,7 @@ class SelfPlayTrainer:
 
     def _clip_independent_gradients(self):
         self._clip_q_gradients()
-        if self._policy_parameters and self.config.policy_loss_weight:
-            torch.nn.utils.clip_grad_norm_(
-                self._policy_parameters,
-                self.config.max_gradient_norm,
-            )
+        self._clip_policy_gradients()
 
     def _backward_independent_losses(self, q_loss, policy_loss):
         """Backpropagate Q normally while confining policy gradients to its head."""
@@ -5189,12 +5357,7 @@ class SelfPlayTrainer:
             reduction="none",
         )
         decision_losses = (member_losses * member_mask).sum(dim=1) / group_sizes
-        base_q_included = torch.tensor(
-            [not move_continuation_base_q_excluded(sample) for sample in batch],
-            dtype=torch.bool,
-            device=device,
-        )
-        local_base_q_sample_count = int(base_q_included.sum().item())
+        local_base_q_sample_count = len(batch)
         if base_q_effective_sample_count is None:
             base_q_effective_sample_count = local_base_q_sample_count
         if base_q_effective_sample_count < local_base_q_sample_count:
@@ -5202,7 +5365,7 @@ class SelfPlayTrainer:
                 "Microbatch base-Q samples cannot exceed the effective-batch denominator"
             )
         base_q_loss = (
-            decision_losses[base_q_included].sum() / base_q_effective_sample_count
+            decision_losses.sum() / base_q_effective_sample_count
             if base_q_effective_sample_count
             else model_outputs.q_values.sum() * 0.0
         )
@@ -5263,9 +5426,7 @@ class SelfPlayTrainer:
         move_pickup_depth_counts = move_pickup_ranking_depth_sample_counts(batch)
         case_a_sample_count = move_pickup_depth_counts[0]
         continuation_sample_count = sum(move_pickup_depth_counts[1:])
-        base_q_excluded_depth_counts = move_pickup_depth_counts[1:]
-        base_q_excluded_sample_count = sum(base_q_excluded_depth_counts)
-        base_q_included_sample_count = effective_size - base_q_excluded_sample_count
+        continuation_base_q_depth_counts = move_pickup_depth_counts[1:]
         pointless_final_sample_count = sum(
             bool(
                 sample.pointless_final_restorative_action_group
@@ -5275,12 +5436,13 @@ class SelfPlayTrainer:
         )
         detached_losses = torch.zeros(3, dtype=torch.float32, device=device)
         detached_case_a = torch.zeros(26, dtype=torch.float32, device=device)
-        detached_continuation = torch.zeros(9, dtype=torch.float32, device=device)
-        detached_continuation_depths = torch.zeros((3, 21), dtype=torch.float32, device=device)
+        detached_continuation = torch.zeros(11, dtype=torch.float32, device=device)
+        detached_continuation_depths = torch.zeros((3, 23), dtype=torch.float32, device=device)
         detached_move_pickup = torch.zeros(5, dtype=torch.float32, device=device)
         detached_pointless_final = torch.zeros(4, dtype=torch.float32, device=device)
         pointless_final_counts = [0, 0, 0, 0, 0]
         continuation_depth_counts = [0, 0, 0]
+        move_ranking_gradient_buffers = [None] * len(self._q_and_trunk_parameters)
         for start in range(0, effective_size, microbatch_size):
             microbatch = batch[start : start + microbatch_size]
             scale = len(microbatch) / effective_size
@@ -5292,7 +5454,7 @@ class SelfPlayTrainer:
                 pointless_final_result,
             ) = self._decision_batch_loss_components(
                 microbatch,
-                base_q_effective_sample_count=base_q_included_sample_count,
+                base_q_effective_sample_count=effective_size,
             )
             move_pickup_ranking_result = combined_move_pickup_ranking_loss(
                 case_a_result,
@@ -5313,18 +5475,16 @@ class SelfPlayTrainer:
                 if pointless_final_sample_count
                 else None
             )
-            auxiliary_contribution = move_pickup_ranking_contribution
-            if pointless_final_contribution is not None:
-                auxiliary_contribution = (
-                    pointless_final_contribution
-                    if auxiliary_contribution is None
-                    else auxiliary_contribution + pointless_final_contribution
+            if move_pickup_ranking_contribution is not None:
+                self._accumulate_move_ranking_gradients(
+                    move_pickup_ranking_contribution,
+                    move_ranking_gradient_buffers,
                 )
             self._accumulate_independent_losses(
                 base_q_loss,
                 policy_loss,
                 scale,
-                q_auxiliary_loss=auxiliary_contribution,
+                q_auxiliary_loss=pointless_final_contribution,
                 q_scale=1.0,
             )
             q_contribution = base_q_loss.detach()
@@ -5369,9 +5529,13 @@ class SelfPlayTrainer:
                             torch.float32
                         ),
                         continuation_result.margin_satisfied_count.to(torch.float32),
+                        continuation_result.best_pickup_margin_satisfied_count.to(torch.float32),
                         continuation_result.worst_pickup_q_sum.to(torch.float32),
                         continuation_result.best_placement_q_sum.to(torch.float32),
                         continuation_result.worst_pickup_minus_best_placement_gap_sum.to(
+                            torch.float32
+                        ),
+                        continuation_result.best_pickup_minus_best_placement_gap_sum.to(
                             torch.float32
                         ),
                     )
@@ -5389,6 +5553,12 @@ class SelfPlayTrainer:
                                     torch.float32
                                 ),
                                 continuation_result.depth_gap_sums[index].to(torch.float32),
+                                continuation_result.depth_best_pickup_margin_satisfied_counts[
+                                    index
+                                ].to(torch.float32),
+                                continuation_result.depth_best_pickup_gap_sums[index].to(
+                                    torch.float32
+                                ),
                                 *(
                                     value.to(torch.float32)
                                     for value in continuation_result.depth_diagnostic_sums[index]
@@ -5425,7 +5595,12 @@ class SelfPlayTrainer:
                 pointless_final_counts[2] += pointless_final_result.multi_piece_count
                 pointless_final_counts[3] += pointless_final_result.exact_restoration_count
                 pointless_final_counts[4] += pointless_final_result.equivalent_rearrangement_count
-        self._clip_independent_gradients()
+        self._last_effective_batch_q_gradient_metrics = independently_clip_and_combine_q_gradients(
+            self._q_and_trunk_parameters,
+            move_ranking_gradient_buffers,
+            self.config.max_gradient_norm,
+        )
+        self._clip_policy_gradients()
         self.optimizer.step()
         case_a_values = detached_case_a.cpu().tolist()
         self._last_effective_batch_case_a_metrics = (
@@ -5452,9 +5627,11 @@ class SelfPlayTrainer:
             int(continuation_values[3]),
             int(continuation_values[4]),
             int(continuation_values[5]),
-            continuation_values[6],
+            int(continuation_values[6]),
             continuation_values[7],
             continuation_values[8],
+            continuation_values[9],
+            continuation_values[10],
             *continuation_depth_counts,
             tuple(tuple(values) for values in continuation_depth_values),
         )
@@ -5465,9 +5642,9 @@ class SelfPlayTrainer:
             tuple(move_pickup_values[1:]),
         )
         self._last_effective_batch_base_q_metrics = (
-            base_q_included_sample_count,
-            base_q_excluded_sample_count,
-            tuple(base_q_excluded_depth_counts),
+            effective_size,
+            continuation_sample_count,
+            tuple(continuation_base_q_depth_counts),
         )
         pointless_final_values = detached_pointless_final.cpu().tolist()
         self._last_effective_batch_pointless_final_metrics = (
@@ -5514,18 +5691,23 @@ class SelfPlayTrainer:
         continuation_q1_pickup_count = 0
         continuation_all_pickups_above_all_placements_count = 0
         continuation_margin_satisfied_count = 0
+        continuation_best_pickup_margin_satisfied_count = 0
         continuation_worst_pickup_q_sum = 0.0
         continuation_best_placement_q_sum = 0.0
         continuation_worst_pickup_minus_best_placement_gap_sum = 0.0
+        continuation_best_pickup_minus_best_placement_gap_sum = 0.0
         continuation_depth_2_count = 0
         continuation_depth_3_count = 0
         continuation_depth_4_count = 0
         continuation_depth_metric_sums = [
-            [0.0] * (5 + len(MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS)) for _depth in range(3)
+            [0.0] * (7 + len(MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS)) for _depth in range(3)
         ]
-        base_q_included_sample_count = 0
-        base_q_excluded_sample_count = 0
-        base_q_excluded_depth_counts = [0, 0, 0]
+        base_q_sample_count = 0
+        continuation_base_q_sample_count = 0
+        continuation_base_q_depth_counts = [0, 0, 0]
+        q_gradient_metric_totals = [0.0] * 7
+        q_gradient_cosine_total = 0.0
+        q_gradient_cosine_count = 0
         move_pickup_eligible_effective_batch_count = 0
         move_pickup_present_depth_count_total = 0
         move_pickup_weighted_loss_total = 0.0
@@ -5609,9 +5791,11 @@ class SelfPlayTrainer:
                     batch_continuation_q1_pickups,
                     batch_continuation_all_pickups_above_all_placements,
                     batch_continuation_margin_satisfied,
+                    batch_continuation_best_pickup_margin_satisfied,
                     batch_continuation_worst_pickup_q_sum,
                     batch_continuation_best_placement_q_sum,
                     batch_continuation_gap_sum,
+                    batch_continuation_best_pickup_gap_sum,
                     batch_continuation_depth_2,
                     batch_continuation_depth_3,
                     batch_continuation_depth_4,
@@ -5628,9 +5812,15 @@ class SelfPlayTrainer:
                     batch_continuation_all_pickups_above_all_placements
                 )
                 continuation_margin_satisfied_count += batch_continuation_margin_satisfied
+                continuation_best_pickup_margin_satisfied_count += (
+                    batch_continuation_best_pickup_margin_satisfied
+                )
                 continuation_worst_pickup_q_sum += batch_continuation_worst_pickup_q_sum
                 continuation_best_placement_q_sum += batch_continuation_best_placement_q_sum
                 continuation_worst_pickup_minus_best_placement_gap_sum += batch_continuation_gap_sum
+                continuation_best_pickup_minus_best_placement_gap_sum += (
+                    batch_continuation_best_pickup_gap_sum
+                )
                 continuation_depth_2_count += batch_continuation_depth_2
                 continuation_depth_3_count += batch_continuation_depth_3
                 continuation_depth_4_count += batch_continuation_depth_4
@@ -5651,14 +5841,25 @@ class SelfPlayTrainer:
                     ):
                         move_pickup_depth_contribution_totals[depth_index] += contribution
                 (
-                    batch_base_q_included_samples,
-                    batch_base_q_excluded_samples,
-                    batch_base_q_excluded_depth_counts,
+                    batch_base_q_samples,
+                    batch_continuation_base_q_samples,
+                    batch_continuation_base_q_depth_counts,
                 ) = self._last_effective_batch_base_q_metrics
-                base_q_included_sample_count += batch_base_q_included_samples
-                base_q_excluded_sample_count += batch_base_q_excluded_samples
-                for depth_index, depth_count in enumerate(batch_base_q_excluded_depth_counts):
-                    base_q_excluded_depth_counts[depth_index] += depth_count
+                base_q_sample_count += batch_base_q_samples
+                continuation_base_q_sample_count += batch_continuation_base_q_samples
+                for depth_index, depth_count in enumerate(batch_continuation_base_q_depth_counts):
+                    continuation_base_q_depth_counts[depth_index] += depth_count
+                gradient_metrics = self._last_effective_batch_q_gradient_metrics
+                q_gradient_metric_totals[0] += gradient_metrics.primary_norm_preclip
+                q_gradient_metric_totals[1] += gradient_metrics.primary_clip_scale
+                q_gradient_metric_totals[2] += gradient_metrics.primary_norm_postclip
+                q_gradient_metric_totals[3] += gradient_metrics.move_ranking_norm_preclip
+                q_gradient_metric_totals[4] += gradient_metrics.move_ranking_clip_scale
+                q_gradient_metric_totals[5] += gradient_metrics.move_ranking_norm_postclip
+                q_gradient_metric_totals[6] += gradient_metrics.combined_norm
+                if gradient_metrics.primary_move_ranking_cosine is not None:
+                    q_gradient_cosine_total += gradient_metrics.primary_move_ranking_cosine
+                    q_gradient_cosine_count += 1
                 (
                     batch_pointless_final_samples,
                     batch_pointless_final_loss_sum,
@@ -5696,12 +5897,36 @@ class SelfPlayTrainer:
         self.progress.last_q_loss = value
         self.progress.last_policy_loss = policy_value
         self.progress.last_total_loss = total_value
-        self.progress.last_base_q_included_samples = base_q_included_sample_count
-        self.progress.last_base_q_excluded_samples = base_q_excluded_sample_count
-        self.progress.last_move_continuation_base_q_excluded_samples = base_q_excluded_sample_count
-        self.progress.last_move_continuation_base_q_excluded_h2 = base_q_excluded_depth_counts[0]
-        self.progress.last_move_continuation_base_q_excluded_h3 = base_q_excluded_depth_counts[1]
-        self.progress.last_move_continuation_base_q_excluded_h4 = base_q_excluded_depth_counts[2]
+        self.progress.last_base_q_samples = base_q_sample_count
+        self.progress.last_move_continuation_base_q_samples = continuation_base_q_sample_count
+        self.progress.last_move_continuation_base_q_h2_samples = continuation_base_q_depth_counts[0]
+        self.progress.last_move_continuation_base_q_h3_samples = continuation_base_q_depth_counts[1]
+        self.progress.last_move_continuation_base_q_h4_samples = continuation_base_q_depth_counts[2]
+        gradient_batch_count = len(q_losses)
+        self.progress.last_q_primary_grad_norm_preclip = (
+            q_gradient_metric_totals[0] / gradient_batch_count
+        )
+        self.progress.last_q_primary_grad_clip_scale = (
+            q_gradient_metric_totals[1] / gradient_batch_count
+        )
+        self.progress.last_q_primary_grad_norm_postclip = (
+            q_gradient_metric_totals[2] / gradient_batch_count
+        )
+        self.progress.last_move_ranking_grad_norm_preclip = (
+            q_gradient_metric_totals[3] / gradient_batch_count
+        )
+        self.progress.last_move_ranking_grad_clip_scale = (
+            q_gradient_metric_totals[4] / gradient_batch_count
+        )
+        self.progress.last_move_ranking_grad_norm_postclip = (
+            q_gradient_metric_totals[5] / gradient_batch_count
+        )
+        self.progress.last_q_primary_move_ranking_grad_cosine = (
+            q_gradient_cosine_total / q_gradient_cosine_count if q_gradient_cosine_count else None
+        )
+        self.progress.last_q_combined_grad_norm_after_independent_clip = (
+            q_gradient_metric_totals[6] / gradient_batch_count
+        )
         self.progress.last_case_a_family_ranking_samples = case_a_sample_count
         self.progress.last_case_a_family_ranking_loss = (
             case_a_loss_sum / case_a_sample_count if case_a_sample_count else None
@@ -5756,6 +5981,9 @@ class SelfPlayTrainer:
         self.progress.last_move_continuation_family_ranking_loss = (
             continuation_loss_sum / continuation_sample_count if continuation_sample_count else None
         )
+        self.progress.last_move_continuation_best_pickup_ranking_loss = (
+            continuation_loss_sum / continuation_sample_count if continuation_sample_count else None
+        )
         self.progress.last_move_continuation_family_ranking_violating_samples = (
             continuation_violating_sample_count
         )
@@ -5771,6 +5999,26 @@ class SelfPlayTrainer:
         )
         self.progress.last_move_continuation_q1_pickup_fraction = (
             continuation_q1_pickup_count / continuation_sample_count
+            if continuation_sample_count
+            else None
+        )
+        self.progress.last_move_continuation_best_pickup_minus_best_placement_gap_mean = (
+            continuation_best_pickup_minus_best_placement_gap_sum / continuation_sample_count
+            if continuation_sample_count
+            else None
+        )
+        self.progress.last_move_continuation_best_pickup_margin_satisfied_fraction = (
+            continuation_best_pickup_margin_satisfied_count / continuation_sample_count
+            if continuation_sample_count
+            else None
+        )
+        self.progress.last_move_continuation_strict_worst_pickup_minus_best_placement_gap_mean = (
+            continuation_worst_pickup_minus_best_placement_gap_sum / continuation_sample_count
+            if continuation_sample_count
+            else None
+        )
+        self.progress.last_move_continuation_strict_margin_satisfied_fraction = (
+            continuation_margin_satisfied_count / continuation_sample_count
             if continuation_sample_count
             else None
         )
@@ -5825,6 +6073,8 @@ class SelfPlayTrainer:
                 case_a_all_pickups_above_all_placements_count,
                 case_a_margin_satisfied_count,
                 case_a_worst_pickup_minus_best_placement_gap_sum,
+                case_a_margin_satisfied_count,
+                case_a_worst_pickup_minus_best_placement_gap_sum,
                 *case_a_depth_diagnostic_sums,
             ),
             *(
@@ -5845,8 +6095,10 @@ class SelfPlayTrainer:
                 loss_sum,
                 q1_count,
                 all_above_count,
-                margin_count,
-                gap_sum,
+                strict_margin_count,
+                strict_gap_sum,
+                optimized_margin_count,
+                optimized_gap_sum,
                 *diagnostic_sums,
             ) = depth_values
             prefix = f"last_move_pickup_ranking_holding_{depth}"
@@ -5865,13 +6117,39 @@ class SelfPlayTrainer:
             setattr(
                 self.progress,
                 f"{prefix}_margin_satisfied_fraction",
-                margin_count / count if count else None,
+                strict_margin_count / count if count else None,
             )
             setattr(
                 self.progress,
                 f"{prefix}_worst_pickup_minus_best_placement_gap_mean",
-                gap_sum / count if count else None,
+                strict_gap_sum / count if count else None,
             )
+            if depth >= 2:
+                setattr(
+                    self.progress,
+                    f"{prefix}_best_pickup_ranking_loss",
+                    loss_sum / count if count else None,
+                )
+                setattr(
+                    self.progress,
+                    f"{prefix}_best_pickup_minus_best_placement_gap_mean",
+                    optimized_gap_sum / count if count else None,
+                )
+                setattr(
+                    self.progress,
+                    f"{prefix}_best_pickup_margin_satisfied_fraction",
+                    optimized_margin_count / count if count else None,
+                )
+                setattr(
+                    self.progress,
+                    f"{prefix}_strict_worst_pickup_minus_best_placement_gap_mean",
+                    strict_gap_sum / count if count else None,
+                )
+                setattr(
+                    self.progress,
+                    f"{prefix}_strict_margin_satisfied_fraction",
+                    strict_margin_count / count if count else None,
+                )
             setattr(
                 self.progress,
                 f"{prefix}_weighted_contribution",
@@ -6148,8 +6426,22 @@ class SelfPlayTrainer:
                 config.learning_rate * config.policy_head_lr_multiplier
             )
         progress_values = dict(checkpoint["training_progress"])
-        progress_values.pop("last_move_pickup_ranking_sample_weighted_loss", None)
-        progress_values.pop("last_move_pickup_ranking_raw_weighted_loss", None)
+        for obsolete_field in (
+            "last_move_pickup_ranking_sample_weighted_loss",
+            "last_move_pickup_ranking_raw_weighted_loss",
+            "last_base_q_included_samples",
+            "last_base_q_excluded_samples",
+            "last_move_continuation_base_q_excluded_samples",
+            "last_move_continuation_base_q_excluded_h2",
+            "last_move_continuation_base_q_excluded_h3",
+            "last_move_continuation_base_q_excluded_h4",
+            *(
+                f"last_move_pickup_ranking_holding_{depth}_base_q_would_push_selected_{direction}_fraction"
+                for depth in range(1, 5)
+                for direction in ("up", "down")
+            ),
+        ):
+            progress_values.pop(obsolete_field, None)
         if checkpoint_version == LEGACY_Q_ONLY_CHECKPOINT_VERSION:
             progress_values["policy_training_updates"] = 0
             progress_values["last_policy_loss"] = None

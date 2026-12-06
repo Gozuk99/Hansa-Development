@@ -355,10 +355,15 @@ class CurriculumTrainingTests(unittest.TestCase):
             "move_continuation_family_ranking_after_3_pickups",
             "move_continuation_family_ranking_after_4_pickups",
             "move_continuation_family_ranking_loss",
+            "move_continuation_best_pickup_ranking_loss",
             "move_continuation_family_ranking_violating_samples",
             "move_continuation_family_ranking_violation_fraction",
             "move_continuation_best_pickup_above_all_placements_fraction",
             "move_continuation_q1_pickup_fraction",
+            "move_continuation_best_pickup_minus_best_placement_gap_mean",
+            "move_continuation_best_pickup_margin_satisfied_fraction",
+            "move_continuation_strict_worst_pickup_minus_best_placement_gap_mean",
+            "move_continuation_strict_margin_satisfied_fraction",
             *MOVE_PICKUP_RANKING_CSV_FIELDS,
             "policy_q_top1_agreement",
             "policy_top1_q_rank",
@@ -702,23 +707,44 @@ class CurriculumTrainingTests(unittest.TestCase):
             runner.trainer.progress.last_move_continuation_family_ranking_after_3_pickups = 3
             runner.trainer.progress.last_move_continuation_family_ranking_after_4_pickups = 1
             runner.trainer.progress.last_move_continuation_family_ranking_loss = 2.75
+            runner.trainer.progress.last_move_continuation_best_pickup_ranking_loss = 2.75
             runner.trainer.progress.last_move_continuation_family_ranking_violating_samples = 6
             runner.trainer.progress.last_move_continuation_family_ranking_violation_fraction = 0.75
             runner.trainer.progress.last_move_continuation_best_pickup_above_all_placements_fraction = 0.25
             runner.trainer.progress.last_move_continuation_q1_pickup_fraction = 0.375
+            runner.trainer.progress.last_move_continuation_best_pickup_minus_best_placement_gap_mean = 0.5
+            runner.trainer.progress.last_move_continuation_best_pickup_margin_satisfied_fraction = (
+                0.4
+            )
+            runner.trainer.progress.last_move_continuation_strict_worst_pickup_minus_best_placement_gap_mean = -1.25
+            runner.trainer.progress.last_move_continuation_strict_margin_satisfied_fraction = 0.15
             runner.trainer.progress.last_move_pickup_ranking_samples = 20
             runner.trainer.progress.last_move_pickup_ranking_loss = 1.5
             runner.trainer.progress.last_move_pickup_ranking_eligible_effective_batches = 3
             runner.trainer.progress.last_move_pickup_ranking_mean_present_depth_count = 2.5
             runner.trainer.progress.last_move_pickup_ranking_margin_satisfied_fraction = 0.55
-            runner.trainer.progress.last_base_q_included_samples = 17
-            runner.trainer.progress.last_base_q_excluded_samples = 3
-            runner.trainer.progress.last_move_continuation_base_q_excluded_samples = 3
-            runner.trainer.progress.last_move_continuation_base_q_excluded_h2 = 1
-            runner.trainer.progress.last_move_continuation_base_q_excluded_h3 = 1
-            runner.trainer.progress.last_move_continuation_base_q_excluded_h4 = 1
+            runner.trainer.progress.last_base_q_samples = 20
+            runner.trainer.progress.last_move_continuation_base_q_samples = 3
+            runner.trainer.progress.last_move_continuation_base_q_h2_samples = 1
+            runner.trainer.progress.last_move_continuation_base_q_h3_samples = 1
+            runner.trainer.progress.last_move_continuation_base_q_h4_samples = 1
+            runner.trainer.progress.last_q_primary_grad_norm_preclip = 2644.0
+            runner.trainer.progress.last_q_primary_grad_clip_scale = 0.00038
+            runner.trainer.progress.last_q_primary_grad_norm_postclip = 1.0
+            runner.trainer.progress.last_move_ranking_grad_norm_preclip = 134.0
+            runner.trainer.progress.last_move_ranking_grad_clip_scale = 0.00746
+            runner.trainer.progress.last_move_ranking_grad_norm_postclip = 1.0
+            runner.trainer.progress.last_q_primary_move_ranking_grad_cosine = -0.125
+            runner.trainer.progress.last_q_combined_grad_norm_after_independent_clip = 1.32
             runner.trainer.progress.last_move_pickup_ranking_holding_4_samples = 2
             runner.trainer.progress.last_move_pickup_ranking_holding_4_loss = 1.25
+            runner.trainer.progress.last_move_pickup_ranking_holding_4_best_pickup_ranking_loss = (
+                1.25
+            )
+            runner.trainer.progress.last_move_pickup_ranking_holding_4_best_pickup_minus_best_placement_gap_mean = 0.75
+            runner.trainer.progress.last_move_pickup_ranking_holding_4_best_pickup_margin_satisfied_fraction = 0.5
+            runner.trainer.progress.last_move_pickup_ranking_holding_4_strict_worst_pickup_minus_best_placement_gap_mean = -2.0
+            runner.trainer.progress.last_move_pickup_ranking_holding_4_strict_margin_satisfied_fraction = 0.25
             runner.trainer.progress.last_move_pickup_ranking_holding_4_weighted_contribution = 0.2
             runner.trainer.progress.last_move_pickup_ranking_holding_4_best_pickup_q_mean = 3.0
             runner.trainer.progress.last_move_pickup_ranking_holding_4_ordinary_target_mean = -500.0
@@ -863,6 +889,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(row["move_continuation_family_ranking_after_3_pickups"], 3)
             self.assertEqual(row["move_continuation_family_ranking_after_4_pickups"], 1)
             self.assertEqual(row["move_continuation_family_ranking_loss"], 2.75)
+            self.assertEqual(row["move_continuation_best_pickup_ranking_loss"], 2.75)
             self.assertEqual(row["move_continuation_family_ranking_violating_samples"], 6)
             self.assertEqual(row["move_continuation_family_ranking_violation_fraction"], 0.75)
             self.assertEqual(
@@ -870,6 +897,22 @@ class CurriculumTrainingTests(unittest.TestCase):
                 0.25,
             )
             self.assertEqual(row["move_continuation_q1_pickup_fraction"], 0.375)
+            self.assertEqual(
+                row["move_continuation_best_pickup_minus_best_placement_gap_mean"],
+                0.5,
+            )
+            self.assertEqual(
+                row["move_continuation_best_pickup_margin_satisfied_fraction"],
+                0.4,
+            )
+            self.assertEqual(
+                row["move_continuation_strict_worst_pickup_minus_best_placement_gap_mean"],
+                -1.25,
+            )
+            self.assertEqual(
+                row["move_continuation_strict_margin_satisfied_fraction"],
+                0.15,
+            )
             self.assertEqual(row["move_pickup_ranking_samples"], 20)
             self.assertNotIn("move_pickup_ranking_sample_weighted_loss", row)
             self.assertNotIn("move_pickup_ranking_raw_weighted_loss", row)
@@ -877,12 +920,41 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(row["move_pickup_ranking_eligible_effective_batches"], 3)
             self.assertEqual(row["move_pickup_ranking_mean_present_depth_count"], 2.5)
             self.assertEqual(row["move_pickup_ranking_margin_satisfied_fraction"], 0.55)
-            self.assertEqual(row["base_q_included_samples"], 17)
-            self.assertEqual(row["base_q_excluded_samples"], 3)
-            self.assertEqual(row["move_continuation_base_q_excluded_samples"], 3)
-            self.assertEqual(row["move_continuation_base_q_excluded_h4"], 1)
+            self.assertEqual(row["base_q_samples"], 20)
+            self.assertEqual(row["move_continuation_base_q_samples"], 3)
+            self.assertEqual(row["move_continuation_base_q_h4_samples"], 1)
+            self.assertEqual(row["q_primary_grad_norm_preclip"], 2644.0)
+            self.assertEqual(row["q_primary_grad_clip_scale"], 0.00038)
+            self.assertEqual(row["q_primary_grad_norm_postclip"], 1.0)
+            self.assertEqual(row["move_ranking_grad_norm_preclip"], 134.0)
+            self.assertEqual(row["move_ranking_grad_clip_scale"], 0.00746)
+            self.assertEqual(row["move_ranking_grad_norm_postclip"], 1.0)
+            self.assertEqual(row["q_primary_move_ranking_grad_cosine"], -0.125)
+            self.assertEqual(row["q_combined_grad_norm_after_independent_clip"], 1.32)
             self.assertEqual(row["move_pickup_ranking_holding_4_samples"], 2)
             self.assertEqual(row["move_pickup_ranking_holding_4_loss"], 1.25)
+            self.assertEqual(
+                row["move_pickup_ranking_holding_4_best_pickup_ranking_loss"],
+                1.25,
+            )
+            self.assertEqual(
+                row["move_pickup_ranking_holding_4_best_pickup_minus_best_placement_gap_mean"],
+                0.75,
+            )
+            self.assertEqual(
+                row["move_pickup_ranking_holding_4_best_pickup_margin_satisfied_fraction"],
+                0.5,
+            )
+            self.assertEqual(
+                row[
+                    "move_pickup_ranking_holding_4_strict_worst_pickup_minus_best_placement_gap_mean"
+                ],
+                -2.0,
+            )
+            self.assertEqual(
+                row["move_pickup_ranking_holding_4_strict_margin_satisfied_fraction"],
+                0.25,
+            )
             self.assertEqual(row["move_pickup_ranking_holding_4_weighted_contribution"], 0.2)
             self.assertEqual(row["move_pickup_ranking_holding_4_best_pickup_q_mean"], 3.0)
             self.assertEqual(row["move_pickup_ranking_holding_4_ordinary_target_mean"], -500.0)

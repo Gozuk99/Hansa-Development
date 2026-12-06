@@ -74,6 +74,7 @@ from training.self_play import (
     finalize_all_move_turn,
     grant_movement_workflow_terminal_credit,
     income_efficiency_penalty,
+    independently_clip_and_combine_q_gradients,
     inverse_sqrt_rank_weights,
     is_immediate_one_piece_q_undo,
     intermediate_ability_upgrade_reward,
@@ -247,7 +248,7 @@ def reference_case_a_family_ranking_losses(q_values, samples, margin=1.0):
 
 
 def reference_move_continuation_family_ranking_losses(q_values, samples, margin=1.0):
-    """Calculate the strict worst-pickup boundary one state at a time."""
+    """Calculate the best-pickup continuation boundary one state at a time."""
     losses = []
     for row, sample in enumerate(samples):
         if (
@@ -264,9 +265,9 @@ def reference_move_continuation_family_ranking_losses(q_values, samples, margin=
                 )
             )
 
-        worst_pickup = semantic_scores(sample.move_continuation_pickup_action_groups).min()
+        best_pickup = semantic_scores(sample.move_continuation_pickup_action_groups).max()
         best_placement = semantic_scores(sample.move_continuation_placement_action_groups).max()
-        losses.append(functional.relu(best_placement - worst_pickup + margin))
+        losses.append(functional.relu(best_placement - best_pickup + margin))
     return torch.stack(losses)
 
 
@@ -758,7 +759,15 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     list(range(6)),
                 )
                 self.assertEqual(result.sample_count, 1)
-                self.assertAlmostEqual(result.loss.item(), 5.0)
+                self.assertAlmostEqual(result.loss.item(), 3.0)
+                self.assertAlmostEqual(
+                    result.worst_pickup_minus_best_placement_gap_sum.item(),
+                    -4.0,
+                )
+                self.assertAlmostEqual(
+                    result.best_pickup_minus_best_placement_gap_sum.item(),
+                    -2.0,
+                )
 
     def test_move1_scaffold_reports_unmasked_q1_and_selects_only_pickups(self):
         metrics = MovementBehaviorMetrics()
@@ -1271,7 +1280,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             ((), ()),
         )
 
-    def test_same_worst_boundary_loss_applies_at_every_pickup_depth(self):
+    def test_h1_stays_strict_while_h2_h3_h4_use_the_best_pickup_boundary(self):
         base_samples = tiny_training_decisions(4)
         samples = (
             replace(
@@ -1296,8 +1305,10 @@ class SelfPlayTrainingTests(unittest.TestCase):
         combined = combined_move_pickup_ranking_loss(case_a, continuation, q_values)
 
         self.assertEqual(case_a.per_state_losses.tolist(), [4.0])
-        self.assertEqual(continuation.per_state_losses.tolist(), [4.0, 4.0, 4.0])
-        self.assertAlmostEqual(combined.loss.item(), 4.0)
+        self.assertEqual(continuation.per_state_losses.tolist(), [0.0, 0.0, 0.0])
+        self.assertAlmostEqual(combined.loss.item(), 1.0)
+        self.assertEqual(continuation.margin_satisfied_count.item(), 0)
+        self.assertEqual(continuation.best_pickup_margin_satisfied_count.item(), 3)
         self.assertEqual(
             (continuation.depth_2_count, continuation.depth_3_count, continuation.depth_4_count),
             (1, 1, 1),
@@ -1394,7 +1405,83 @@ class SelfPlayTrainingTests(unittest.TestCase):
             self.assertGreater(ranking_q.grad[row, 1].item(), 0.0)
         self.assertTrue(torch.equal(ordinary_q.grad, torch.zeros_like(ordinary_q)))
 
-    def test_h2_h3_h4_exclude_base_q_but_keep_ranking_gradients(self):
+    def test_q_gradient_streams_are_clipped_independently_and_added(self):
+        first = torch.nn.Parameter(torch.zeros(2, device=device))
+        second = torch.nn.Parameter(torch.zeros(1, device=device))
+        first.grad = torch.tensor([3.0, 4.0], device=device)
+        second.grad = torch.tensor([0.0], device=device)
+        move_gradients = (
+            torch.tensor([-8.0, 6.0], device=device),
+            torch.tensor([0.0], device=device),
+        )
+
+        metrics = independently_clip_and_combine_q_gradients(
+            (first, second),
+            move_gradients,
+            1.0,
+        )
+
+        expected = torch.tensor([-0.2, 1.4], device=device)
+        self.assertTrue(torch.allclose(first.grad, expected, atol=1e-6))
+        self.assertTrue(torch.equal(second.grad, torch.zeros_like(second.grad)))
+        self.assertAlmostEqual(metrics.primary_norm_preclip, 5.0)
+        self.assertAlmostEqual(metrics.primary_norm_postclip, 1.0, places=5)
+        self.assertAlmostEqual(metrics.move_ranking_norm_preclip, 10.0)
+        self.assertAlmostEqual(metrics.move_ranking_norm_postclip, 1.0, places=5)
+        self.assertGreater(metrics.combined_norm, 1.0)
+        self.assertAlmostEqual(metrics.combined_norm, math.sqrt(2.0), places=5)
+
+    def test_huge_primary_stream_does_not_scale_small_move_ranking_stream(self):
+        parameter = torch.nn.Parameter(torch.zeros(2, device=device))
+        parameter.grad = torch.tensor([300.0, 400.0], device=device)
+        move_gradient = torch.tensor([0.3, 0.4], device=device)
+
+        metrics = independently_clip_and_combine_q_gradients(
+            (parameter,),
+            (move_gradient,),
+            1.0,
+        )
+
+        self.assertAlmostEqual(metrics.primary_clip_scale, 1.0 / 500.000001)
+        self.assertEqual(metrics.move_ranking_clip_scale, 1.0)
+        self.assertTrue(
+            torch.allclose(parameter.grad, torch.tensor([0.9, 1.2], device=device), atol=1e-6)
+        )
+
+    def test_huge_move_ranking_stream_does_not_scale_small_primary_stream(self):
+        parameter = torch.nn.Parameter(torch.zeros(2, device=device))
+        parameter.grad = torch.tensor([0.3, 0.4], device=device)
+        move_gradient = torch.tensor([300.0, 400.0], device=device)
+
+        metrics = independently_clip_and_combine_q_gradients(
+            (parameter,),
+            (move_gradient,),
+            1.0,
+        )
+
+        self.assertEqual(metrics.primary_clip_scale, 1.0)
+        self.assertAlmostEqual(metrics.move_ranking_clip_scale, 1.0 / 500.000001)
+        self.assertTrue(
+            torch.allclose(parameter.grad, torch.tensor([0.9, 1.2], device=device), atol=1e-6)
+        )
+
+    def test_zero_q_gradient_stream_is_safe_and_leaves_other_stream_normal(self):
+        parameter = torch.nn.Parameter(torch.zeros(2, device=device))
+        parameter.grad = torch.tensor([0.6, 0.8], device=device)
+
+        metrics = independently_clip_and_combine_q_gradients(
+            (parameter,),
+            (None,),
+            1.0,
+        )
+
+        self.assertTrue(torch.allclose(parameter.grad, torch.tensor([0.6, 0.8], device=device)))
+        self.assertEqual(metrics.move_ranking_norm_preclip, 0.0)
+        self.assertEqual(metrics.move_ranking_clip_scale, 1.0)
+        self.assertIsNone(metrics.primary_move_ranking_cosine)
+        self.assertFalse(torch.isnan(parameter.grad).any())
+
+    def test_h2_h3_h4_receive_base_q_and_ranking_gradients(self):
         for depth in (2, 3, 4):
             with self.subTest(depth=depth):
                 trainer = SelfPlayTrainer(
@@ -1410,9 +1497,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     trainer._decision_batch_loss_components((sample,))
                 )
                 base_q.backward(retain_graph=True)
-                self.assertEqual(base_q.item(), 0.0)
-                self.assertEqual(trainer.model.q_head.weight.grad.abs().sum().item(), 0.0)
-                self.assertEqual(trainer.model.q_head.bias.grad.abs().sum().item(), 0.0)
+                self.assertGreater(base_q.item(), 0.0)
+                self.assertGreater(trainer.model.q_head.bias.grad.abs().sum().item(), 0.0)
 
                 trainer.optimizer.zero_grad(set_to_none=True)
                 continuation.loss.backward()
@@ -1449,7 +1535,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertGreater(base_q.item(), 0.0)
                 self.assertGreater(trainer.model.q_head.bias.grad.abs().sum().item(), 0.0)
 
-    def test_excluded_continuations_do_not_dilute_included_base_q(self):
+    def test_continuations_share_normal_base_q_denominator(self):
         trainer = SelfPlayTrainer(
             model=TinyDualHead().to(device),
             config=TrainingConfig(seed=9_106),
@@ -1459,18 +1545,24 @@ class SelfPlayTrainingTests(unittest.TestCase):
         included = replace(tiny_training_decisions(1)[0], reward_to_go=5.0)
         excluded = tuple(continuation_training_decision(depth) for depth in (2, 3, 4))
 
-        trainer.optimizer.zero_grad(set_to_none=True)
-        included_loss, *_rest = trainer._decision_batch_loss_components((included,))
-        included_loss.backward()
-        included_gradient = trainer.model.q_head.bias.grad.detach().clone()
+        individual_losses = []
+        individual_gradients = []
+        for sample in (included, *excluded):
+            trainer.optimizer.zero_grad(set_to_none=True)
+            individual_loss, *_rest = trainer._decision_batch_loss_components((sample,))
+            individual_loss.backward()
+            individual_losses.append(individual_loss.detach())
+            individual_gradients.append(trainer.model.q_head.bias.grad.detach().clone())
 
         trainer.optimizer.zero_grad(set_to_none=True)
         mixed_loss, *_rest = trainer._decision_batch_loss_components((included, *excluded))
         mixed_loss.backward()
         mixed_gradient = trainer.model.q_head.bias.grad.detach().clone()
 
-        self.assertTrue(torch.equal(mixed_loss, included_loss))
-        self.assertTrue(torch.equal(mixed_gradient, included_gradient))
+        expected_loss = torch.stack(individual_losses).mean()
+        expected_gradient = torch.stack(individual_gradients).mean(0)
+        self.assertTrue(torch.allclose(mixed_loss, expected_loss))
+        self.assertTrue(torch.allclose(mixed_gradient, expected_gradient))
 
     def test_continuation_metadata_does_not_remove_policy_training(self):
         trainer = SelfPlayTrainer(
@@ -1497,7 +1589,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         continuation_policy.backward()
         self.assertGreater(trainer.model.policy_head.bias.grad.abs().sum().item(), 0.0)
 
-    def test_move_continuation_loss_uses_worst_pickup_and_best_placement(self):
+    def test_move_continuation_loss_uses_best_pickup_and_best_placement(self):
         sample = replace(
             training_decision(3, 0, (0,), 0),
             move_continuation_pickup_action_groups=((0, 1), (2,)),
@@ -1512,51 +1604,82 @@ class SelfPlayTrainingTests(unittest.TestCase):
         result = move_continuation_family_ranking_loss(q_values, (sample,))
         semantic_pickups = torch.stack((q_values[0, :2].mean(), q_values[0, 2]))
         semantic_placements = torch.stack((q_values[0, 3], q_values[0, 4:6].mean(), q_values[0, 6]))
-        old_pairwise_hinges = functional.relu(
-            semantic_placements[:, None]
-            - semantic_pickups[None, :]
+        expected = functional.relu(
+            semantic_placements.max()
+            - semantic_pickups.max()
             + MOVE_CONTINUATION_FAMILY_RANK_MARGIN
         )
 
         self.assertEqual(MOVE_CONTINUATION_FAMILY_RANK_MARGIN, 1.0)
         self.assertEqual(MOVE_CONTINUATION_FAMILY_RANK_WEIGHT, 1.0)
-        self.assertAlmostEqual(result.loss.item(), 5.0)
-        self.assertTrue(torch.equal(result.loss, old_pairwise_hinges.max()))
+        self.assertAlmostEqual(result.loss.item(), 3.0)
+        self.assertTrue(torch.equal(result.loss, expected))
         self.assertEqual(result.sample_count, 1)
         self.assertEqual(result.violating_sample_count.item(), 1)
         self.assertEqual(result.all_pickups_above_all_placements_count.item(), 0)
         self.assertEqual(result.margin_satisfied_count.item(), 0)
+        self.assertEqual(result.best_pickup_margin_satisfied_count.item(), 0)
         self.assertAlmostEqual(
             result.worst_pickup_minus_best_placement_gap_sum.item(),
             -4.0,
+        )
+        self.assertAlmostEqual(
+            result.best_pickup_minus_best_placement_gap_sum.item(),
+            -2.0,
         )
         self.assertEqual(result.depth_2_count, 1)
         self.assertEqual(result.depth_3_count, 0)
         self.assertEqual(result.depth_4_count, 0)
 
         result.loss.backward()
-        self.assertLess(q_values.grad[0, 0].item(), 0)
-        self.assertLess(q_values.grad[0, 1].item(), 0)
-        self.assertEqual(q_values.grad[0, 2].item(), 0)
+        self.assertEqual(q_values.grad[0, 0].item(), 0)
+        self.assertEqual(q_values.grad[0, 1].item(), 0)
+        self.assertLess(q_values.grad[0, 2].item(), 0)
         self.assertGreater(q_values.grad[0, 3].item(), 0)
         self.assertEqual(q_values.grad[0, 4].item(), 0)
         self.assertEqual(q_values.grad[0, 5].item(), 0)
         self.assertEqual(q_values.grad[0, 6].item(), 0)
 
-    def test_move_continuation_loss_is_zero_when_worst_pickup_clears_margin(self):
+    def test_move_continuation_loss_is_zero_when_best_pickup_clears_margin(self):
         sample = replace(
             training_decision(3, 0, (0,), 0),
             move_continuation_pickup_action_groups=((0,), (1, 2)),
             move_continuation_placement_action_groups=((3,), (4,)),
             move_continuation_pickup_depth=4,
         )
-        q_values = torch.tensor([[5.0, 6.0, 6.0, 4.0, 3.0]], requires_grad=True)
+        q_values = torch.tensor([[5.0, -100.0, -100.0, 4.0, 3.0]], requires_grad=True)
 
         result = move_continuation_family_ranking_loss(q_values, (sample,))
 
         self.assertEqual(result.loss.item(), 0.0)
-        self.assertEqual(result.margin_satisfied_count.item(), 1)
-        self.assertEqual(result.all_pickups_above_all_placements_count.item(), 1)
+        self.assertEqual(result.best_pickup_margin_satisfied_count.item(), 1)
+        self.assertEqual(result.margin_satisfied_count.item(), 0)
+        self.assertEqual(result.all_pickups_above_all_placements_count.item(), 0)
+        self.assertEqual(result.worst_pickup_minus_best_placement_gap_sum.item(), -104.0)
+        self.assertEqual(result.best_pickup_minus_best_placement_gap_sum.item(), 1.0)
+
+    def test_move_continuation_loss_ignores_a_poor_tail_pickup(self):
+        sample = replace(
+            training_decision(3, 0, (0,), 0),
+            move_continuation_pickup_action_groups=((0,), (1,)),
+            move_continuation_placement_action_groups=((2,),),
+            move_continuation_pickup_depth=3,
+        )
+        first = move_continuation_family_ranking_loss(
+            torch.tensor([[4.0, -100.0, 5.0]]),
+            (sample,),
+        )
+        second = move_continuation_family_ranking_loss(
+            torch.tensor([[4.0, -10_000.0, 5.0]]),
+            (sample,),
+        )
+
+        self.assertEqual(first.loss.item(), 2.0)
+        self.assertEqual(second.loss.item(), first.loss.item())
+        self.assertNotEqual(
+            first.worst_pickup_minus_best_placement_gap_sum.item(),
+            second.worst_pickup_minus_best_placement_gap_sum.item(),
+        )
 
     def test_move_continuation_loss_is_meaned_per_state_and_preserves_aliases(self):
         one_placement = replace(
@@ -1751,7 +1874,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(torch.equal(ordinary_q_loss, case_a_q_loss))
         self.assertTrue(torch.equal(ordinary_policy_loss, case_a_policy_loss))
 
-    def test_move_continuation_loss_uses_the_same_strict_weight(self):
+    def test_move_continuation_loss_keeps_the_same_ranking_coefficient(self):
         trainer = SelfPlayTrainer(
             model=TinyDualHead().to(device),
             config=TrainingConfig(seed=8_152),
@@ -3379,6 +3502,102 @@ class SelfPlayTrainingTests(unittest.TestCase):
         for actual, expected in zip(accumulated.model.parameters(), unsplit.model.parameters()):
             self.assertTrue(torch.allclose(actual, expected, atol=1e-6, rtol=1e-5))
 
+    def test_independent_stream_clipping_matches_split_and_unsplit_effective_batch(self):
+        config = TrainingConfig(seed=8_155, max_gradient_norm=0.05)
+        split = SelfPlayTrainer(model=TinyDualHead().to(device), config=config)
+        unsplit = SelfPlayTrainer(model=TinyDualHead().to(device), config=config)
+        unsplit.model.load_state_dict(split.model.state_dict())
+        decisions = list(tiny_training_decisions(300))
+        decisions[0] = replace(decisions[0], reward_to_go=100_000.0)
+        decisions[299] = replace(
+            decisions[299],
+            reward_to_go=-100_000.0,
+            move_continuation_pickup_action_groups=((0,), (1,)),
+            move_continuation_placement_action_groups=((2,), (3,)),
+            move_continuation_pickup_depth=3,
+        )
+
+        captured = []
+
+        def capture(parameters, move_gradients, max_norm):
+            primary = tuple(
+                None if parameter.grad is None else parameter.grad.detach().clone()
+                for parameter in parameters
+            )
+            move = tuple(
+                None if gradient is None else gradient.detach().clone()
+                for gradient in move_gradients
+            )
+            metrics = independently_clip_and_combine_q_gradients(
+                parameters,
+                move_gradients,
+                max_norm,
+            )
+            final = tuple(
+                None if parameter.grad is None else parameter.grad.detach().clone()
+                for parameter in parameters
+            )
+            captured.append((primary, move, final, metrics))
+            return metrics
+
+        with mock.patch(
+            "training.self_play.independently_clip_and_combine_q_gradients",
+            side_effect=capture,
+        ):
+            split._optimize_effective_batch(decisions, microbatch_size=256)
+            unsplit._optimize_effective_batch(decisions, microbatch_size=len(decisions))
+
+        split_streams, unsplit_streams = captured
+        for stream_index in range(3):
+            for split_gradient, unsplit_gradient in zip(
+                split_streams[stream_index],
+                unsplit_streams[stream_index],
+            ):
+                if split_gradient is None or unsplit_gradient is None:
+                    self.assertIs(split_gradient, unsplit_gradient)
+                else:
+                    self.assertTrue(
+                        torch.allclose(split_gradient, unsplit_gradient, atol=1e-5, rtol=1e-5)
+                    )
+        for field_name in split_streams[3].__dataclass_fields__:
+            split_value = getattr(split_streams[3], field_name)
+            unsplit_value = getattr(unsplit_streams[3], field_name)
+            if split_value is None or unsplit_value is None:
+                self.assertIs(split_value, unsplit_value)
+            else:
+                self.assertAlmostEqual(split_value, unsplit_value, places=5)
+        for split_parameter, unsplit_parameter in zip(
+            split.model.parameters(), unsplit.model.parameters()
+        ):
+            self.assertTrue(
+                torch.allclose(split_parameter, unsplit_parameter, atol=1e-6, rtol=1e-5)
+            )
+
+    def test_below_threshold_split_stream_update_matches_combined_loss_update(self):
+        config = TrainingConfig(seed=8_156, max_gradient_norm=1_000_000.0)
+        split = SelfPlayTrainer(model=TinyDualHead().to(device), config=config)
+        combined = SelfPlayTrainer(model=TinyDualHead().to(device), config=config)
+        combined.model.load_state_dict(split.model.state_dict())
+        decisions = list(tiny_training_decisions(4))
+        decisions[1] = replace(
+            decisions[1],
+            move_continuation_pickup_action_groups=((0,), (1,)),
+            move_continuation_placement_action_groups=((2,), (3,)),
+            move_continuation_pickup_depth=2,
+        )
+
+        split._optimize_effective_batch(decisions, microbatch_size=len(decisions))
+        q_loss, policy_loss, _total_loss = combined._decision_batch_losses(decisions)
+        combined._backward_independent_losses(q_loss, policy_loss)
+        combined.optimizer.step()
+
+        for split_parameter, combined_parameter in zip(
+            split.model.parameters(), combined.model.parameters()
+        ):
+            self.assertTrue(
+                torch.allclose(split_parameter, combined_parameter, atol=1e-6, rtol=1e-5)
+            )
+
     def test_case_a_training_telemetry_counts_sampled_states_and_violations(self):
         trainer = SelfPlayTrainer(
             model=TinyDualHead().to(device),
@@ -3422,8 +3641,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(trainer.progress.last_move_pickup_ranking_holding_1_samples, 3)
         self.assertIsNotNone(trainer.progress.last_move_pickup_ranking_holding_1_loss)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_holding_2_samples, 0)
-        self.assertEqual(trainer.progress.last_base_q_included_samples, 3)
-        self.assertEqual(trainer.progress.last_base_q_excluded_samples, 0)
+        self.assertEqual(trainer.progress.last_base_q_samples, 3)
+        self.assertEqual(trainer.progress.last_move_continuation_base_q_samples, 0)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_eligible_effective_batches, 1)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_mean_present_depth_count, 1.0)
         self.assertAlmostEqual(
@@ -3488,6 +3707,10 @@ class SelfPlayTrainingTests(unittest.TestCase):
             1,
         )
         self.assertIsNotNone(trainer.progress.last_move_continuation_family_ranking_loss)
+        self.assertEqual(
+            trainer.progress.last_move_continuation_best_pickup_ranking_loss,
+            trainer.progress.last_move_continuation_family_ranking_loss,
+        )
         self.assertIsNotNone(
             trainer.progress.last_move_continuation_family_ranking_violation_fraction
         )
@@ -3495,17 +3718,28 @@ class SelfPlayTrainingTests(unittest.TestCase):
             trainer.progress.last_move_continuation_best_pickup_above_all_placements_fraction
         )
         self.assertIsNotNone(trainer.progress.last_move_continuation_q1_pickup_fraction)
+        self.assertIsNotNone(
+            trainer.progress.last_move_continuation_best_pickup_minus_best_placement_gap_mean
+        )
+        self.assertIsNotNone(
+            trainer.progress.last_move_continuation_best_pickup_margin_satisfied_fraction
+        )
+        self.assertIsNotNone(
+            trainer.progress.last_move_continuation_strict_worst_pickup_minus_best_placement_gap_mean
+        )
+        self.assertIsNotNone(
+            trainer.progress.last_move_continuation_strict_margin_satisfied_fraction
+        )
         self.assertEqual(trainer.progress.last_case_a_family_ranking_samples, 0)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_samples, 3)
         self.assertIsNotNone(trainer.progress.last_move_pickup_ranking_loss)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_eligible_effective_batches, 1)
         self.assertEqual(trainer.progress.last_move_pickup_ranking_mean_present_depth_count, 3.0)
-        self.assertEqual(trainer.progress.last_base_q_included_samples, 0)
-        self.assertEqual(trainer.progress.last_base_q_excluded_samples, 3)
-        self.assertEqual(trainer.progress.last_move_continuation_base_q_excluded_samples, 3)
-        self.assertEqual(trainer.progress.last_move_continuation_base_q_excluded_h2, 1)
-        self.assertEqual(trainer.progress.last_move_continuation_base_q_excluded_h3, 1)
-        self.assertEqual(trainer.progress.last_move_continuation_base_q_excluded_h4, 1)
+        self.assertEqual(trainer.progress.last_base_q_samples, 3)
+        self.assertEqual(trainer.progress.last_move_continuation_base_q_samples, 3)
+        self.assertEqual(trainer.progress.last_move_continuation_base_q_h2_samples, 1)
+        self.assertEqual(trainer.progress.last_move_continuation_base_q_h3_samples, 1)
+        self.assertEqual(trainer.progress.last_move_continuation_base_q_h4_samples, 1)
         self.assertIsNotNone(
             trainer.progress.last_move_pickup_ranking_all_pickups_above_all_placements_fraction
         )
@@ -3533,14 +3767,40 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     )
                 )
                 for metric in (
+                    "best_pickup_ranking_loss",
+                    "best_pickup_minus_best_placement_gap_mean",
+                    "best_pickup_margin_satisfied_fraction",
+                    "strict_worst_pickup_minus_best_placement_gap_mean",
+                    "strict_margin_satisfied_fraction",
+                ):
+                    self.assertIsNotNone(getattr(trainer.progress, f"{prefix}_{metric}"))
+                self.assertEqual(
+                    getattr(trainer.progress, f"{prefix}_loss"),
+                    getattr(trainer.progress, f"{prefix}_best_pickup_ranking_loss"),
+                )
+                self.assertEqual(
+                    getattr(
+                        trainer.progress,
+                        f"{prefix}_worst_pickup_minus_best_placement_gap_mean",
+                    ),
+                    getattr(
+                        trainer.progress,
+                        f"{prefix}_strict_worst_pickup_minus_best_placement_gap_mean",
+                    ),
+                )
+                self.assertEqual(
+                    getattr(trainer.progress, f"{prefix}_margin_satisfied_fraction"),
+                    getattr(trainer.progress, f"{prefix}_strict_margin_satisfied_fraction"),
+                )
+                for metric in (
                     "worst_pickup_q_mean",
                     "best_pickup_q_mean",
                     "best_placement_q_mean",
                     "selected_pickup_q_mean",
                     "ordinary_target_mean",
                     "selected_q_minus_ordinary_target_mean",
-                    "base_q_would_push_selected_up_fraction",
-                    "base_q_would_push_selected_down_fraction",
+                    "base_q_pushes_selected_up_fraction",
+                    "base_q_pushes_selected_down_fraction",
                     "selected_pickup_is_worst_fraction",
                     "ranking_hinge_active_fraction",
                     "base_q_ranking_direct_opposition_fraction",
@@ -5512,14 +5772,14 @@ class SelfPlayTrainingTests(unittest.TestCase):
         unchanged = torch.cat((model.values[:7], model.values[10:]))
         self.assertTrue(torch.equal(unchanged, torch.zeros_like(unchanged)))
 
-    def test_training_clips_q_path_and_detached_policy_head_independently(self):
+    def test_training_keeps_detached_policy_head_clipping_separate(self):
         trainer = self.trainer()
         trajectory = trainer.collect_game(STATE)
 
         with mock.patch("torch.nn.utils.clip_grad_norm_") as clip:
             trainer.update_model((trajectory,))
 
-        self.assertEqual(clip.call_count, trainer.progress.training_updates * 2)
+        self.assertEqual(clip.call_count, trainer.progress.training_updates)
         self.assertTrue(
             all(call.args[1] == trainer.config.max_gradient_norm for call in clip.call_args_list)
         )
