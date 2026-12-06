@@ -1,5 +1,6 @@
 import csv
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import random
@@ -541,6 +542,22 @@ class CurriculumTrainingTests(unittest.TestCase):
             runner.run()
 
             self.assertEqual(trainer.evaluation_rotations, [0, 1])
+
+    def test_evaluation_restores_trainer_config_progress_and_rng(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            trainer.config = replace(trainer.config, max_actions=12_345)
+            runner = self.runner(root, trainer)
+            original_config = trainer.config
+            original_progress = deepcopy(trainer.progress)
+            original_rng_state = trainer.rng.getstate()
+
+            runner._collect_evaluation(runner.config.stages[0], root / "evaluation-run")
+
+            self.assertIs(trainer.config, original_config)
+            self.assertEqual(trainer.progress, original_progress)
+            self.assertEqual(trainer.rng.getstate(), original_rng_state)
 
     def test_fresh_fixed_evaluation_is_distinct_and_never_updates_model(self):
         with tempfile.TemporaryDirectory() as directory:

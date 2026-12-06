@@ -51,6 +51,7 @@ from training.self_play import (
     TierRosterConfig,
     TrainingConfig,
     TrainingDecision,
+    TrainingRunError,
     TrainingRosterPolicy,
     ZERO_EPSILON_EXPLORATION_MODE,
     _file_sha256,
@@ -5239,6 +5240,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     )
                 )
             )
+            uninterrupted = trainer.collect_game(STATE)
+            resumed = restored.collect_game(STATE)
+            self.assertEqual(resumed.action_trace, uninterrupted.action_trace)
+            self.assertEqual(resumed.seat_tiers, uninterrupted.seat_tiers)
+            self.assertEqual(resumed.final_scores, uninterrupted.final_scores)
+            self.assertEqual(resumed.terminal_rewards, uninterrupted.terminal_rewards)
             restored.train((STATE,), episodes=1, batch_size=1)
             restored.save_checkpoint(checkpoint, (STATE,))
             self.assertEqual(
@@ -5351,6 +5358,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             checkpoint = root / "checkpoint.pth"
             trainer.save_checkpoint(checkpoint, (STATE,))
             previous = checkpoint.read_bytes()
+            successful_save_count = trainer.progress.checkpoint_saves
 
             with mock.patch(
                 "training.self_play.torch.save",
@@ -5360,6 +5368,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     trainer.save_checkpoint(checkpoint, (STATE,))
 
             self.assertEqual(checkpoint.read_bytes(), previous)
+            self.assertEqual(trainer.progress.checkpoint_saves, successful_save_count)
             self.assertEqual(
                 SelfPlayTrainer.from_checkpoint(checkpoint).source_state_sha256,
                 trainer.source_state_sha256,
@@ -5487,7 +5496,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         for key, expected in original_optimizer_tensors.items():
             self.assertTrue(
                 torch.equal(
-                    restored_layer1_state[key][:, :LEGACY_OBSERVATION_SIZE_V3],
+                    restored_layer1_state[key].cpu()[:, :LEGACY_OBSERVATION_SIZE_V3],
                     expected,
                 )
             )
@@ -5533,7 +5542,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         for key, expected in original_optimizer_tensors.items():
             self.assertTrue(
                 torch.equal(
-                    restored_layer1_state[key][:, :LEGACY_OBSERVATION_SIZE_V4],
+                    restored_layer1_state[key].cpu()[:, :LEGACY_OBSERVATION_SIZE_V4],
                     expected,
                 )
             )
@@ -5658,6 +5667,28 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertNotEqual(float(model.values[7]), 0)
         unchanged = torch.cat((model.values[:7], model.values[8:]))
         self.assertTrue(torch.equal(unchanged, torch.zeros_like(unchanged)))
+
+    def test_nonfinite_effective_batch_is_rejected_before_optimizer_step(self):
+        trainer = SelfPlayTrainer(
+            model=TinyDualHead().to(device),
+            config=TrainingConfig(seed=6_146),
+        )
+        sample = replace(tiny_training_decisions(1)[0], reward_to_go=float("nan"))
+        parameters_before = tuple(
+            parameter.detach().clone() for parameter in trainer.model.parameters()
+        )
+
+        with mock.patch.object(trainer.optimizer, "step", wraps=trainer.optimizer.step) as step:
+            with self.assertRaisesRegex(TrainingRunError, "non-finite effective-batch loss"):
+                trainer.update_model((mock.Mock(decisions=(sample,)),))
+
+        step.assert_not_called()
+        self.assertTrue(
+            all(
+                torch.equal(before, after)
+                for before, after in zip(parameters_before, trainer.model.parameters())
+            )
+        )
 
     def test_vectorized_q_loss_matches_legacy_loss_and_gradients(self):
         base_decision = tiny_training_decisions(1)[0]

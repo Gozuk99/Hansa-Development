@@ -1552,6 +1552,7 @@ class CurriculumRunner:
         incomplete = 0
         progress = deepcopy(self.trainer.progress)
         rng_state = self.trainer.rng.getstate()
+        trainer_config = self.trainer.config
         try:
             manifest_path = self.evaluation_suite_directory / "manifest.json"
             if manifest_path.is_file():
@@ -1709,6 +1710,7 @@ class CurriculumRunner:
         finally:
             self.trainer.progress = progress
             self.trainer.rng.setstate(rng_state)
+            self.trainer.config = trainer_config
         return rows, trajectories, incomplete
 
     def _should_promote(

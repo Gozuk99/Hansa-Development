@@ -12,6 +12,7 @@ from game.game_runner import (
     replay_game,
     select_progress_action,
 )
+from game.invariants import GameInvariantError, validate_game
 from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
 from map_data.map_attributes import BonusMarker
 
@@ -31,6 +32,47 @@ class ExhaustiveActionValidationTests(unittest.TestCase):
         game = create_headless_game(2, 3, seed=124)
         result = self.validate_quietly(game)
         self.assertEqual(result.legal_action_count, result.enabled_index_count)
+
+    def test_seeded_reachable_states_agree_across_maps_and_player_counts(self):
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    seed = 10_000 + map_num * 100 + player_count
+                    game = create_headless_game(map_num, player_count, seed=seed)
+                    policy_rng = random.Random(seed + 1)
+                    for _step in range(12):
+                        legal = legal_action_indices(game)
+                        game.apply_ai_action(select_progress_action(game, legal, policy_rng))
+
+                    before = state_fingerprint(game)
+                    result = self.validate_quietly(game)
+
+                    self.assertEqual(result.legal_action_count, result.enabled_index_count)
+                    self.assertEqual(state_fingerprint(game), before)
+
+    def test_runtime_invariants_reject_piece_on_wrong_required_shape(self):
+        game = create_headless_game(2, 3, seed=124)
+        player = game.current_player
+        post = next(
+            post
+            for route in game.selected_map.routes
+            for post in route.posts
+            if post.required_shape is None
+        )
+        post.claim(player, "square")
+        player.personal_supply_squares -= 1
+        post.required_shape = "circle"
+
+        with self.assertRaisesRegex(GameInvariantError, "required shape"):
+            validate_game(game)
+
+    def test_runtime_invariants_reject_piece_shape_on_empty_office(self):
+        game = create_headless_game(2, 3, seed=124)
+        office = next(office for city in game.selected_map.cities for office in city.offices)
+        office.owner_piece_shape = office.shape
+
+        with self.assertRaisesRegex(GameInvariantError, "empty office"):
+            validate_game(game)
 
     def test_route_office_upgrade_and_prestige_outcomes_execute(self):
         for special_prestige in (False, True):

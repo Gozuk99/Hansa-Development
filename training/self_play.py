@@ -3373,6 +3373,8 @@ def _gradient_stream_dot(left_gradients, right_gradients):
 def _gradient_clip_scale(norm, max_norm):
     if max_norm <= 0:
         raise ValueError("maximum gradient norm must be positive")
+    if not math.isfinite(norm):
+        raise TrainingRunError(f"Cannot optimize with a non-finite gradient norm: {norm}")
     return min(1.0, max_norm / (norm + 1e-6))
 
 
@@ -3498,6 +3500,7 @@ class SelfPlayTrainer:
         torch.nn.utils.clip_grad_norm_(
             self._q_and_trunk_parameters,
             self.config.max_gradient_norm,
+            error_if_nonfinite=True,
         )
 
     def _accumulate_move_ranking_gradients(self, loss, gradient_buffers):
@@ -3522,6 +3525,7 @@ class SelfPlayTrainer:
             torch.nn.utils.clip_grad_norm_(
                 self._policy_parameters,
                 self.config.max_gradient_norm,
+                error_if_nonfinite=True,
             )
 
     def _accumulate_independent_losses(
@@ -5595,6 +5599,8 @@ class SelfPlayTrainer:
                 pointless_final_counts[2] += pointless_final_result.multi_piece_count
                 pointless_final_counts[3] += pointless_final_result.exact_restoration_count
                 pointless_final_counts[4] += pointless_final_result.equivalent_rearrangement_count
+        if not bool(torch.isfinite(detached_losses).all().item()):
+            raise TrainingRunError("Cannot optimize a non-finite effective-batch loss")
         self._last_effective_batch_q_gradient_metrics = independently_clip_and_combine_q_gradients(
             self._q_and_trunk_parameters,
             move_ranking_gradient_buffers,
@@ -6310,7 +6316,9 @@ class SelfPlayTrainer:
             for source, cached in self._source_state_hash_cache.items()
             if source in active_paths
         }
-        self.progress.checkpoint_saves += 1
+        checkpoint_saves = self.progress.checkpoint_saves + 1
+        training_progress = asdict(self.progress)
+        training_progress["checkpoint_saves"] = checkpoint_saves
         checkpoint = {
             "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
             "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
@@ -6318,7 +6326,7 @@ class SelfPlayTrainer:
             "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
             "state_dict": self.model.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
-            "training_progress": asdict(self.progress),
+            "training_progress": training_progress,
             "training_config": asdict(self.config),
             "source_state_sha256": sources,
             "policy_rng_state": self.rng.getstate(),
@@ -6338,6 +6346,7 @@ class SelfPlayTrainer:
         finally:
             if temporary is not None and temporary.exists():
                 temporary.unlink()
+        self.progress.checkpoint_saves = checkpoint_saves
         self.source_state_sha256 = sources
         self.curriculum_state = curriculum_state
         return target
