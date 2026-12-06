@@ -83,7 +83,7 @@ class Map2(Map):
         self.cities.append(Malmo)
 
         Visby = City("Visby", 1348, 128, BLACKISH_BROWN)
-        Visby.add_office(Office("circle", "WHITE", 0))
+        Visby.add_office(Office("circle", "ORANGE", 0))
         self.cities.append(Visby)
 
         Danzig = City("Danzig", 1290, 310, DARK_RED)
@@ -94,9 +94,8 @@ class Map2(Map):
         self.cities.append(Danzig)
 
         Konigsberg = City("Konigsberg", 1627, 100, BLACKISH_BROWN)
-        Konigsberg.add_office(Office("circle", "WHITE", 0))
         Konigsberg.add_office(Office("square", "ORANGE", 0))
-        Konigsberg.add_office(Office("square", "PINK", 0))
+        Konigsberg.add_office(Office("square", "BLACK", 0))
         Konigsberg.assign_upgrade_type("SpecialPrestigePoints")
         self.cities.append(Konigsberg)
 
@@ -144,7 +143,6 @@ class Map2(Map):
         Kulm = City("Kulm", 1200, 670, BLACKISH_BROWN)
         Kulm.add_office(Office("square", "WHITE", 0))
         Kulm.add_office(Office("square", "PINK", 0))
-        Kulm.assign_upgrade_type("Privilege")
         self.cities.append(Kulm)
 
         Elbing = City("Elbing", 1391, 526, BLACKISH_BROWN)
@@ -209,7 +207,7 @@ class Map2(Map):
         Breslau = City("Breslau", 1290, 1000, BLACKISH_BROWN)
         Breslau.add_office(Office("square", "WHITE", 0))
         Breslau.add_office(Office("circle", "ORANGE", 0))
-        Breslau.add_office(Office("square", "PINK", 0))
+        Breslau.add_office(Office("square", "BLACK", 0))
         Breslau.assign_upgrade_type("Book")
         self.cities.append(Breslau)
 

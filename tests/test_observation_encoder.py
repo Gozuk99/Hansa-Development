@@ -463,8 +463,8 @@ class ObservationEncoderTests(unittest.TestCase):
                 "c8531bdae4e3e2663ce3c849c8ba9a77ea30bb4b7c6c7cc28366a08544ac2bc9",
             ),
             2: (
-                "3555589e010a79805cb080148144603179c2b77e9e9e9a881aa82fc9b1c69fc9",
-                "d4daaa7e4ae574b920c6066374aac15207a024ae3932e24380e4135321b05a37",
+                "45b5287799fe93aca4c70defd3c00a5593a307aa607ba4c52bb32fc30ff967a1",
+                "b19f18bfb12e51dcb78c5a7e944d8ae7adae5f78b2129ae9e465e20e5a7f7613",
             ),
             3: (
                 "1cc0d1eb2c86694d306f3b3b5af91f4d664a51d49c4bf171b048dc37cda4b581",

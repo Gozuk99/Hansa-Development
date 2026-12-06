@@ -47,6 +47,89 @@ class EasternHanseaticTests(unittest.TestCase):
     def game(self):
         return create_headless_game(2, 3, seed=124)
 
+    def test_printed_offices_and_upgrade_options_at_corrected_cities(self):
+        cities = {city.name: city for city in self.game().selected_map.cities}
+        cases = {
+            "Kulm": ([("square", "WHITE"), ("square", "PINK")], []),
+            "Konigsberg": (
+                [("square", "ORANGE"), ("square", "BLACK")],
+                ["SpecialPrestigePoints"],
+            ),
+            "Visby": ([("circle", "ORANGE")], []),
+            "Breslau": (
+                [("square", "WHITE"), ("circle", "ORANGE"), ("square", "BLACK")],
+                ["Book"],
+            ),
+        }
+        for name, (offices, upgrades) in cases.items():
+            with self.subTest(city=name):
+                city = cities[name]
+                self.assertEqual(
+                    [(office.shape, office.printed_privilege) for office in city.offices],
+                    offices,
+                )
+                self.assertEqual(city.upgrade_city_type, upgrades)
+
+    def test_only_magdeburg_offers_a_normal_route_privilege_upgrade(self):
+        game = self.game()
+        cities = game.selected_map.cities
+        self.assertEqual(
+            [city.name for city in cities if "Privilege" in city.upgrade_city_type],
+            ["Magdeburg"],
+        )
+        for name, neighbor, expected in (("Kulm", "Elbing", 0), ("Magdeburg", "Halle", 1)):
+            with self.subTest(city=name):
+                game = self.game()
+                route_index, route = next(
+                    (index, route)
+                    for index, route in enumerate(game.selected_map.routes)
+                    if {city.name for city in route.cities} == {name, neighbor}
+                )
+                endpoint = next(
+                    index for index, city in enumerate(route.cities) if city.name == name
+                )
+                occupy_route(game.current_player, route)
+                action = ROUTE_ACTION_START + ROUTE_UPGRADE_OFFSET + route_index * 4 + endpoint * 2
+                self.assertEqual(
+                    legal_action_mask(game)[action : action + 2].tolist(), [expected, 0]
+                )
+
+    def test_corrected_offices_use_printed_privilege_for_route_claims(self):
+        cases = (
+            ("Visby", "Malmo", 0, 0),
+            ("Konigsberg", "Danzig", 0, 0),
+            ("Konigsberg", "Danzig", 1, 2),
+            ("Breslau", "Frankfurt", 2, 2),
+        )
+        for name, neighbor, occupied, upgrades in cases:
+            with self.subTest(city=name, occupied=occupied):
+                game = self.game()
+                player, opponent = game.players[:2]
+                route_index, route = next(
+                    (index, route)
+                    for index, route in enumerate(game.selected_map.routes)
+                    if {city.name for city in route.cities} == {name, neighbor}
+                )
+                endpoint = next(
+                    index for index, city in enumerate(route.cities) if city.name == name
+                )
+                for office in route.cities[endpoint].offices[:occupied]:
+                    office.controller = opponent
+                    office.owner_piece_shape = office.shape
+                    office.color = opponent.color
+                    if office.shape == "circle":
+                        opponent.personal_supply_circles -= 1
+                    else:
+                        opponent.personal_supply_squares -= 1
+                for _ in range(upgrades):
+                    player.perform_upgrade("privilege")
+                occupy_route(player, route)
+                action = ROUTE_ACTION_START + ROUTE_OFFICE_OFFSET + route_index * 2 + endpoint
+                self.assertEqual(legal_action_mask(game)[action].item(), 0)
+
+                player.perform_upgrade("privilege")
+                self.assertEqual(legal_action_mask(game)[action].item(), 1)
+
     def test_waren_offers_bank_actions_or_additional_office_but_not_normal_office(self):
         game = self.game()
         player = game.current_player
