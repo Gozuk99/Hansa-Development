@@ -65,10 +65,54 @@ MOVEMENT_COUNT_FIELDS = (
     "under_effective_capacity_moves",
     *NORMAL_MOVE_CAPACITY_FIELDS,
 )
-MOVEMENT_READINESS_FIELDS = {
+TRAINING_MOVEMENT_DIAGNOSTIC_FIELDS = {
     "case_a_family_ranking_q1_pickup_fraction": "case_a_family_ranking_samples",
     "move_continuation_q1_pickup_fraction": "move_continuation_family_ranking_samples",
     "move1_scaffold_best_pickup_minus_best_placement_mean": "move1_scaffold_mask_states",
+    **{
+        f"move_pickup_ranking_holding_{depth}_q1_pickup_fraction": (
+            f"move_pickup_ranking_holding_{depth}_samples"
+        )
+        for depth in range(1, 5)
+    },
+    **{
+        f"move_pickup_ranking_holding_{depth}_best_pickup_minus_best_placement_gap_mean": (
+            f"move_pickup_ranking_holding_{depth}_samples"
+        )
+        for depth in range(2, 5)
+    },
+    **{
+        f"move_pickup_ranking_holding_{depth}_all_pickups_above_all_placements_fraction": (
+            f"move_pickup_ranking_holding_{depth}_samples"
+        )
+        for depth in range(1, 5)
+    },
+    "move_pickup_ranking_holding_1_worst_pickup_minus_best_placement_gap_mean": (
+        "move_pickup_ranking_holding_1_samples"
+    ),
+    "move_pickup_ranking_holding_1_margin_satisfied_fraction": (
+        "move_pickup_ranking_holding_1_samples"
+    ),
+    **{
+        f"move_pickup_ranking_holding_{depth}_strict_worst_pickup_minus_best_placement_gap_mean": (
+            f"move_pickup_ranking_holding_{depth}_samples"
+        )
+        for depth in range(2, 5)
+    },
+    **{
+        f"move_pickup_ranking_holding_{depth}_strict_margin_satisfied_fraction": (
+            f"move_pickup_ranking_holding_{depth}_samples"
+        )
+        for depth in range(2, 5)
+    },
+    "q_primary_grad_norm_preclip": None,
+    "q_primary_grad_clip_scale": None,
+    "q_primary_grad_norm_postclip": None,
+    "move_ranking_grad_norm_preclip": None,
+    "move_ranking_grad_clip_scale": None,
+    "move_ranking_grad_norm_postclip": None,
+    "q_primary_move_ranking_grad_cosine": None,
+    "q_combined_grad_norm_after_independent_clip": None,
 }
 
 
@@ -320,12 +364,14 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
   }
   const baseline = options.baseline || [];
   const scaleValues = [...available, ...baseline];
-  let minimum = 0;
+  let minimum = options.allowNegative && scaleValues.length
+    ? Math.min(0, ...scaleValues) : 0;
   let maximum = options.maximum || (scaleValues.length ? Math.max(...scaleValues) * 1.1 : 1);
   if (options.focusRange && scaleValues.length) {
     const low = Math.min(...scaleValues), high = Math.max(...scaleValues);
     const padding = Math.max((high - low) * .15, high * .05, 1);
-    minimum = Math.max(0, low - padding); maximum = high + padding;
+    minimum = options.allowNegative ? low - padding : Math.max(0, low - padding);
+    maximum = high + padding;
   }
   maximum = Math.max(maximum, minimum + 1);
   let tickStep = options.tickStep;
@@ -356,6 +402,12 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
       + `<text x="${x.toFixed(1)}" y="${height-10}" text-anchor="middle">batch ${ordered[index].batch}</text>`);
   });
   const lines = [], legend = [];
+  if (options.zeroReference && minimum <= 0 && maximum >= 0) {
+    const y = point(0, 0)[1];
+    lines.push(`<line x1="${left}" y1="${y.toFixed(1)}" x2="${width-right}" `
+      + `y2="${y.toFixed(1)}" stroke="#f97316" stroke-width="2" stroke-dasharray="8 5"/>`);
+    legend.push('<span style="color:#fb923c">Zero boundary</span>');
+  }
   series.forEach(item => {
     const coordinates = item.values.map((value, index) => Number.isFinite(value)
       ? [index, ...point(index, value), value] : null).filter(Boolean);
@@ -387,8 +439,7 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
 function renderEvaluationPanel(container) {
   const datasets = JSON.parse(container.querySelector('[data-evaluation-data]').textContent);
   const mode = container.querySelector('[data-evaluation-type]').value;
-  const dataset = datasets[mode];
-  const records = dataset.records;
+  const dataset = datasets[mode], records = dataset.records;
   const map = container.querySelector('[data-evaluation-map]').value;
   const players = container.querySelector('[data-evaluation-players]').value;
   const ordered = filteredEvaluationBatches(records, map, players);
@@ -396,7 +447,9 @@ function renderEvaluationPanel(container) {
   const labels = {standard:'Standard',fresh:'Fresh'};
   container.querySelector('[data-evaluation-title]').textContent =
     `Evaluation — ${labels[mode]} — suite version ${dataset.suiteVersion}`;
-  if (!ordered.length) { panel.innerHTML = '<p class="hint">No evaluation data matches these filters.</p>'; return; }
+  if (!ordered.length) {
+    panel.innerHTML = '<p class="hint">No evaluation data matches these filters.</p>'; return;
+  }
   const benchmark = mode === 'fresh';
   const tiers = [...new Set(ordered.flatMap(entry => Object.keys(entry.tierGames)))].sort();
   const tierColors = {'1':'#2563eb','2':'#16a34a','3':'#7c3aed','4':'#db2777','5':'#64748b'};
@@ -431,16 +484,11 @@ function renderEvaluationPanel(container) {
       ? entry.movementTotals[numerator] / denominator : null;
   };
   const moveRatio = entry => movementRatio(entry, 'move_action_count', 'spent_action_count');
-  const avoidableMove1Ratio = entry => movementRatioToSum(
-    entry,
-    'single_piece_moves_with_multiple_available',
-    [
-      'normal_move_effective_capacity_2_moves',
-      'normal_move_effective_capacity_3_moves',
-      'normal_move_effective_capacity_4_moves',
-      'normal_move_effective_capacity_5_moves',
-    ]
-  );
+  const avoidableMove1Ratio = entry => movementRatioToSum(entry,
+    'single_piece_moves_with_multiple_available', [
+      'normal_move_effective_capacity_2_moves', 'normal_move_effective_capacity_3_moves',
+      'normal_move_effective_capacity_4_moves', 'normal_move_effective_capacity_5_moves',
+    ]);
   const perHundredMoves = (entry, field) => {
     const value = movementRatio(entry, field, 'move_action_count');
     return value === null ? null : value*100;
@@ -450,39 +498,41 @@ function renderEvaluationPanel(container) {
   );
   const readinessValue = (entry, field) => entry.sampleTotals[field] > 0
     ? entry.weightedTotals[field] / entry.sampleTotals[field] : null;
-  const winSeries = tiers.map(tier => ({label:`Tier ${tier}`,color:tierColors[tier],values:evaluationRolling(
-    ordered.map(entry => entry.tierGames[tier] ? (entry.tierWins[tier] || 0) / entry.tierGames[tier] * 100 : null))}));
-  const scoreSeries = tiers.map(tier => ({label:`Tier ${tier}`,color:tierColors[tier],values:evaluationRolling(
-    ordered.map(entry => entry.tierScoreGames[tier] ? entry.tierScore[tier] / entry.tierScoreGames[tier] : null))}));
-  const latest = ordered[ordered.length - 1], tierOneGames = latest.tierGames['1'] || 0;
-  const tierOneScoreGames = latest.tierScoreGames['1'] || 0;
-  const averageInteractions = latest.games ? latest.allActions/latest.games : null;
-  const averagePaidActions = movementAveragePerGame(latest, 'spent_action_count');
-  const display = (value, percent = false) => value === null ? '&mdash;'
-    : percent ? `${(value*100).toFixed(1)}%` : value.toFixed(2);
+  const winSeries = tiers.map(tier => ({label:`Tier ${tier}`,color:tierColors[tier],
+    values:evaluationRolling(ordered.map(entry => entry.tierGames[tier]
+      ? (entry.tierWins[tier] || 0) / entry.tierGames[tier] * 100 : null))}));
+  const scoreSeries = tiers.map(tier => ({label:`Tier ${tier}`,color:tierColors[tier],
+    values:evaluationRolling(ordered.map(entry => entry.tierScoreGames[tier]
+      ? entry.tierScore[tier] / entry.tierScoreGames[tier] : null))}));
+  const latest = ordered[ordered.length - 1];
   const failures = Object.entries(latest.failureReasons).map(([reason,count]) =>
     `${reason === 'action_limit' ? 'interaction_limit' : reason}: ${count}`);
-  const summary = '<div class="statistics">'
-    + `<div><strong>Completed</strong><span>${latest.completed}/${latest.games}</span></div>`
-    + `<div><strong>Tier 1 win rate</strong><span>${tierOneGames ? (latest.tierWins['1']/tierOneGames*100).toFixed(1) : '0.0'}%</span></div>`
-    + `<div><strong>Tier 1 average score</strong><span>${tierOneScoreGames ? (latest.tierScore['1']/tierOneScoreGames).toFixed(1) : '0.0'}</span></div>`
-    + `<div><strong>Average interactions/game</strong><span>${averageInteractions === null ? '&mdash;' : Math.round(averageInteractions).toLocaleString()}</span></div>`
-    + `<div><strong>Average paid actions/game</strong><span>${averagePaidActions === null ? '&mdash;' : averagePaidActions.toFixed(1)}</span></div>`
-    + (benchmark ? `<div><strong>Interaction-limit rate</strong><span>${(latest.timeouts/latest.games*100).toFixed(1)}%</span></div>` : '')
-    + `<div><strong>Move %</strong><span>${display(moveRatio(latest), true)}</span></div>`
-    + `<div><strong>Pointless normal Moves / 100</strong><span>${display(perHundredMoves(latest,'pointless_normal_move_workflows'))}</span></div>`
-    + `<div><strong>Avoidable Move1 rate</strong><span>${display(avoidableMove1Ratio(latest), true)}</span></div>`
-    + `<div><strong>Avoidable extra Moves / 100</strong><span>${display(perHundredMoves(latest,'avoidable_extra_move_actions'))}</span></div>`
-    + `<div><strong>Move &rarr; Claim rate</strong><span>${display(movementRatio(latest,'move_claim_conversions','moves_creating_claimable_route'), true)}</span></div>`
-    + `<div><strong>Pickup #2 vs Placement score gap (training)</strong><span>${display(trainingReadiness.length ? readinessValue(trainingReadiness[trainingReadiness.length-1],'move1_scaffold_best_pickup_minus_best_placement_mean') : null)}</span></div></div>`;
-  const status = failures.length ? `<p class="evaluation-warning"><strong>Evaluation failures:</strong> ${evaluationEscape(failures.join(', '))}</p>`
+  const status = failures.length
+    ? `<p class="evaluation-warning"><strong>Latest-batch evaluation failures:</strong> ${evaluationEscape(failures.join(', '))}</p>`
     : '<p class="evaluation-success">All latest evaluation games completed normally.</p>';
+  const latestWindow = dataset.latestSummaries[`${map}|${players}`];
+  const windowDisplay = (field, percent = false) => {
+    const value = latestWindow ? latestWindow[field] : null;
+    if (!Number.isFinite(value)) return '&mdash;';
+    return percent ? `${(value*100).toFixed(1)}%` : value.toFixed(1);
+  };
+  const windowScope = latestWindow && latestWindow.batchCount
+    ? `${latestWindow.batchCount} complete batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
+      + `batches ${latestWindow.firstBatch}&ndash;${latestWindow.lastBatch}`
+    : 'No complete batches match these filters';
+  const latestSummary = '<section class="latest-window"><h3>Latest 10 complete batches</h3>'
+    + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators.</p>`
+    + '<div class="statistics latest-window-statistics">'
+    + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`
+    + `<div><strong>Average paid actions/game</strong><span>${windowDisplay('averagePaidActions')}</span></div>`
+    + `<div><strong>Interaction-limit rate</strong><span>${windowDisplay('interactionLimitRate',true)}</span></div>`
+    + `<div><strong>Under-capacity normal Move</strong><span>${windowDisplay('underCapacityMoveRate',true)}</span></div>`
+    + [2,3,4,5].map(capacity => `<div><strong>Move${capacity} full-capacity</strong>`
+      + `<span>${windowDisplay(`move${capacity}FullCapacityRate`,true)}</span></div>`).join('')
+    + '</div></section>';
   const randomBaseline = evaluationRolling(ordered.map(entry => entry.random/entry.games*100));
-  const interactionValues = ordered.map(entry => entry.games
-    ? entry.allActions/entry.games : null);
-  const paidActionValues = ordered.map(entry => movementAveragePerGame(
-    entry, 'spent_action_count'
-  ));
+  const interactionValues = ordered.map(entry => entry.games ? entry.allActions/entry.games : null);
+  const paidActionValues = ordered.map(entry => movementAveragePerGame(entry,'spent_action_count'));
   const pathologySeries = [
     ['Pointless normal Moves / 100','pointless_normal_move_workflows','#dc2626'],
     ['Immediate Q-Undo / 100','immediate_one_piece_q_undos','#f59e0b'],
@@ -491,44 +541,147 @@ function renderEvaluationPanel(container) {
     perHundredMoves(entry,field))}));
   const lossValues = ordered.map(entry => entry.lossGames ? entry.lossTotal/entry.lossGames : null);
   const evaluationLoss = mode === 'standard' ? evaluationLineChart(
-    'Evaluation loss by batch',
-    'Lower is better. Each point averages completed fixed evaluation boards.',
-    ordered,
-    [
-      {label:'Evaluation loss',color:'#2563eb',values:lossValues},
-      {label:'Five-batch average',color:'#16a34a',values:evaluationRolling(lossValues,5)},
-    ],'',{focusRange:true}) : '';
+    'Evaluation loss by batch','Each point averages completed fixed evaluation boards.',ordered,
+    [{label:'Evaluation loss',color:'#2563eb',values:lossValues},
+      {label:'Five-batch average',color:'#16a34a',values:evaluationRolling(lossValues,5)}],
+    '',{focusRange:true}) : '';
   const freshTierOne = mode === 'fresh' ? evaluationLineChart(
     'Tier 1 win rate by player count',
-    'Higher is better. Each line is a rolling 10-batch rate across the same fixed fresh positions.',
-    ordered,
-    ['3','4','5'].map((playerCount,index) => ({
-      label:`Tier 1 — ${playerCount}P`,
-      color:['#2563eb','#7c3aed','#16a34a'][index],
-      values:evaluationRolling((() => {
+    'Descriptive rolling 10-batch win share across the same fixed fresh positions; relative share is not a standalone measure of model strength.',
+    ordered,['3','4','5'].map((playerCount,index) => ({label:`Tier 1 — ${playerCount}P`,
+      color:['#2563eb','#7c3aed','#16a34a'][index],values:evaluationRolling((() => {
         const playerBatches = new Map(filteredEvaluationBatches(
-          records, map, players === 'all' ? playerCount : players
+          records,map,players === 'all' ? playerCount : players
         ).map(entry => [entry.batch,entry]));
         return ordered.map(({batch}) => {
           const entry = playerBatches.get(batch);
           return entry && entry.tierGames['1']
             ? entry.tierWins['1']/entry.tierGames['1']*100 : null;
         });
-      })()),
-    })).filter((_series,index) => players === 'all' || players === String(index+3)),
+      })())})).filter((_series,index) => players === 'all' || players === String(index+3)),
     '%',{maximum:100}) : '';
-  panel.innerHTML = summary + status + freshTierOne + evaluationLoss
-    + evaluationLineChart('Win rate by tier','Higher is better. Each colored line is a rolling 10-batch policy-tier rate.',ordered,winSeries,'%',{maximum:100,baseline:randomBaseline})
-    + (mode === 'fresh' ? '' : evaluationLineChart('Average final score by tier','Higher is generally better. Lines show rolling 10-batch averages across the same fixed positions.',ordered,scoreSeries,' points',{focusRange:true,tickStep:5}))
-    + evaluationLineChart('Average interactions per game','Counts every neural-network decision, including multi-step workflow clicks.',ordered,[{label:'Interactions/game',color:'#2563eb',values:interactionValues}],' interactions')
-    + evaluationLineChart('Average paid actions per game','Counts paid Hansa actions; multi-click workflows count once.',ordered,[{label:'Paid actions/game',color:'#16a34a',values:paidActionValues}],' paid actions')
-    + (benchmark ? evaluationLineChart('Fresh-game interaction-limit rate','Lower is better. The fixed position reached the evaluation interaction limit.',ordered,[{label:'Interaction-limit rate',color:'#dc2626',values:ordered.map(entry => entry.timeouts/entry.games*100)}],'%',{maximum:100}) : '')
-    + evaluationLineChart('Move usage','Normal Move actions as a percent of paid actions.',ordered,[{label:'Normal Move actions',color:'#2563eb',values:ordered.map(entry => { const value=moveRatio(entry); return value === null ? null : value*100; })}],'%',{maximum:100})
-    + evaluationLineChart('Avoidable Move1 %','Normal Moves that stopped after one piece even though effective capacity was at least two.',ordered,[{label:'Avoidable Move1',color:'#dc2626',values:ordered.map(entry => { const value=avoidableMove1Ratio(entry); return value === null ? null : value*100; })}],'%',{maximum:100})
-    + evaluationLineChart('Move capacity utilization by depth','When multiple pieces could actually be moved, how often the model used the full available capacity.',ordered,[2,3,4,5].map((capacity,index) => ({label:`Effective capacity ${capacity} — full use`,color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:ordered.map(entry => { const value=movementRatio(entry,`normal_move_capacity_${capacity}_moved_${capacity}`,`normal_move_effective_capacity_${capacity}_moves`); return value === null ? null : value*100; })})),'%',{maximum:100})
-    + evaluationLineChart('Movement pathology','Bad movement outcomes per 100 normal Moves.',ordered,pathologySeries,' / 100',{maximum:100})
-    + evaluationLineChart('Move → Claim effectiveness','Percent of route-creating Moves followed by an immediate Claim.',ordered,[{label:'Overall',color:'#2563eb',values:ordered.map(entry => { const value=movementRatio(entry,'move_claim_conversions','moves_creating_claimable_route'); return value === null ? null : value*100; })},{label:'Move1',color:'#f59e0b',values:ordered.map(entry => { const value=movementRatio(entry,'single_piece_move_claim_conversions','single_piece_moves_creating_claimable_route'); return value === null ? null : value*100; })},{label:'Move2+',color:'#16a34a',values:ordered.map(entry => { const value=movementDifferenceRatio(entry,'move_claim_conversions','single_piece_move_claim_conversions','moves_creating_claimable_route','single_piece_moves_creating_claimable_route'); return value === null ? null : value*100; })}],'%',{maximum:100})
-    + evaluationLineChart('Movement lesson readiness','Training telemetry: how often the model naturally ranks another pickup first before placement.',trainingReadiness,[{label:'Pickup #2 is Q1',color:'#2563eb',values:trainingReadiness.map(entry => { const value=readinessValue(entry,'case_a_family_ranking_q1_pickup_fraction'); return value === null ? null : value*100; })},{label:'Pickup #3+ continuation is Q1',color:'#7c3aed',values:trainingReadiness.map(entry => { const value=readinessValue(entry,'move_continuation_q1_pickup_fraction'); return value === null ? null : value*100; })}],'%',{maximum:100});
+  const gameQuality = '<section class="evaluation-group"><h3>Game quality / strength</h3>'
+    + '<p>Tier win shares are descriptive comparisons among policies from the same evolving model; a higher Tier 1 share is not automatically better.</p>'
+    + freshTierOne + evaluationLoss
+    + evaluationLineChart('Win share by tier','Rolling 10-batch policy-tier shares.',ordered,
+      winSeries,'%',{maximum:100,baseline:randomBaseline})
+    + evaluationLineChart('Average final score by tier',
+      'Rolling 10-batch averages across the same fixed positions.',ordered,scoreSeries,
+      ' points',{focusRange:true,tickStep:5})
+    + evaluationLineChart('Average interactions per game',
+      'Counts every neural-network decision, including multi-step workflow clicks.',ordered,
+      [{label:'Interactions/game',color:'#2563eb',values:interactionValues}],' interactions')
+    + evaluationLineChart('Average paid actions per game',
+      'Counts paid Hansa actions; multi-click workflows count once.',ordered,
+      [{label:'Paid actions/game',color:'#16a34a',values:paidActionValues}],' paid actions')
+    + (benchmark ? evaluationLineChart('Fresh-game interaction-limit rate',
+      'Percent of fixed positions that reached the evaluation interaction limit.',ordered,
+      [{label:'Interaction-limit rate',color:'#dc2626',values:ordered.map(entry =>
+        entry.timeouts/entry.games*100)}],'%',{maximum:100}) : '') + '</section>';
+  const moveExecution = '<section class="evaluation-group"><h3>Move execution</h3>'
+    + evaluationLineChart('Move capacity utilization by depth',
+      'In unmasked evaluation games, percent of normal Move workflows that used all pieces they were actually capable of moving.',ordered,
+      [2,3,4,5].map((capacity,index) => ({label:`Move${capacity}`,
+        color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:ordered.map(entry => {
+          const value=movementRatio(entry,`normal_move_capacity_${capacity}_moved_${capacity}`,
+            `normal_move_effective_capacity_${capacity}_moves`);
+          return value === null ? null : value*100;
+        })})),'%',{maximum:100})
+    + evaluationLineChart('Avoidable Move1 %',
+      'Normal Moves that stopped after one piece even though effective capacity was at least two.',
+      ordered,[{label:'Avoidable Move1',color:'#dc2626',values:ordered.map(entry => {
+        const value=avoidableMove1Ratio(entry); return value === null ? null : value*100;
+      })}],'%',{maximum:100})
+    + evaluationLineChart('Movement pathology','Bad movement outcomes per 100 normal Moves.',
+      ordered,pathologySeries,' / 100',{maximum:100})
+    + evaluationLineChart('Move → Claim effectiveness',
+      'Percent of route-creating Moves followed by an immediate Claim.',ordered,
+      [{label:'Overall',color:'#2563eb',values:ordered.map(entry => {
+        const value=movementRatio(entry,'move_claim_conversions','moves_creating_claimable_route');
+        return value === null ? null : value*100;
+      })},{label:'Move1',color:'#f59e0b',values:ordered.map(entry => {
+        const value=movementRatio(entry,'single_piece_move_claim_conversions',
+          'single_piece_moves_creating_claimable_route');
+        return value === null ? null : value*100;
+      })},{label:'Move2+',color:'#16a34a',values:ordered.map(entry => {
+        const value=movementDifferenceRatio(entry,'move_claim_conversions',
+          'single_piece_move_claim_conversions','moves_creating_claimable_route',
+          'single_piece_moves_creating_claimable_route');
+        return value === null ? null : value*100;
+      })}],'%',{maximum:100})
+    + evaluationLineChart('Move usage',
+      'Normal Move actions as a percent of paid actions. Higher usage is not inherently better; intelligent execution matters more than frequency.',ordered,
+      [{label:'Normal Move actions',color:'#2563eb',values:ordered.map(entry => {
+        const value=moveRatio(entry); return value === null ? null : value*100;
+      })}],'%',{maximum:100}) + '</section>';
+  const continuationQ1 = evaluationLineChart('Move continuation Q1 pickup by holding depth',
+    'Training telemetry showing how often a continuation pickup is the Q1 semantic family before placement at each holding depth.',
+    trainingReadiness,[1,2,3,4].map((depth,index) => ({label:`H${depth}`,
+      color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
+        const value=readinessValue(entry,`move_pickup_ranking_holding_${depth}_q1_pickup_fraction`);
+        return value === null ? null : value*100;
+      })})),'%',{maximum:100});
+  const continuationTarget = evaluationLineChart('Move continuation ranking target',
+    'Best pickup minus best premature placement. Above zero means a pickup is Q1; below zero means every pickup trails a placement.',
+    trainingReadiness,[2,3,4].map((depth,index) => ({label:`H${depth}`,
+      color:['#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry =>
+        readinessValue(entry,`move_pickup_ranking_holding_${depth}_best_pickup_minus_best_placement_gap_mean`))})),
+    '',{focusRange:true,allowNegative:true,zeroReference:true});
+  const strictGapField = depth => depth === 1
+    ? 'move_pickup_ranking_holding_1_worst_pickup_minus_best_placement_gap_mean'
+    : `move_pickup_ranking_holding_${depth}_strict_worst_pickup_minus_best_placement_gap_mean`;
+  const strictMarginField = depth => depth === 1
+    ? 'move_pickup_ranking_holding_1_margin_satisfied_fraction'
+    : `move_pickup_ranking_holding_${depth}_strict_margin_satisfied_fraction`;
+  const advancedMove = '<details class="diagnostic-section"><summary>Advanced Move diagnostics</summary>'
+    + '<p>H1 still optimizes the strict boundary. For H2/H3/H4 these retained strict-family measures are secondary diagnostics.</p>'
+    + evaluationLineChart('Strict worst-pickup boundary gap',
+      'Worst pickup minus best premature placement by holding depth.',trainingReadiness,
+      [1,2,3,4].map((depth,index) => ({label:`H${depth}`,
+        color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],
+        values:trainingReadiness.map(entry => readinessValue(entry,strictGapField(depth)))})),
+      '',{focusRange:true,allowNegative:true,zeroReference:true})
+    + evaluationLineChart('Strict margin satisfied',
+      'Percent of samples where the worst pickup leads the best placement by the full margin.',
+      trainingReadiness,[1,2,3,4].map((depth,index) => ({label:`H${depth}`,
+        color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
+          const value=readinessValue(entry,strictMarginField(depth));
+          return value === null ? null : value*100;
+        })})),'%',{maximum:100})
+    + evaluationLineChart('All pickups above all placements',
+      'Retained strict-family ordering diagnostic by holding depth.',trainingReadiness,
+      [1,2,3,4].map((depth,index) => ({label:`H${depth}`,
+        color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
+          const value=readinessValue(entry,
+            `move_pickup_ranking_holding_${depth}_all_pickups_above_all_placements_fraction`);
+          return value === null ? null : value*100;
+        })})),'%',{maximum:100}) + '</details>';
+  const optimizationDiagnostics = '<details class="diagnostic-section"><summary>Advanced optimization diagnostics</summary>'
+    + evaluationLineChart('Independent Q-gradient norms',
+      'Primary-Q and Move-ranking streams before and after independent clipping, plus their combined norm.',
+      trainingReadiness,[['Primary Q preclip','q_primary_grad_norm_preclip','#2563eb'],
+        ['Primary Q postclip','q_primary_grad_norm_postclip','#60a5fa'],
+        ['Move ranking preclip','move_ranking_grad_norm_preclip','#16a34a'],
+        ['Move ranking postclip','move_ranking_grad_norm_postclip','#4ade80'],
+        ['Combined after independent clip','q_combined_grad_norm_after_independent_clip','#7c3aed']]
+        .map(([label,field,color]) => ({label,color,values:trainingReadiness.map(entry =>
+          readinessValue(entry,field))})),'',{focusRange:true})
+    + evaluationLineChart('Independent Q-gradient clip scales',
+      'Fraction of each gradient stream retained by its independent clipping step.',trainingReadiness,
+      [['Primary Q','q_primary_grad_clip_scale','#2563eb'],
+        ['Move ranking','move_ranking_grad_clip_scale','#16a34a']]
+        .map(([label,field,color]) => ({label,color,values:trainingReadiness.map(entry => {
+          const value=readinessValue(entry,field); return value === null ? null : value*100;
+        })})),'%',{maximum:100})
+    + evaluationLineChart('Primary-Q / Move-ranking gradient cosine',
+      'Directional alignment of the independently accumulated gradient streams.',trainingReadiness,
+      [{label:'Gradient cosine',color:'#7c3aed',values:trainingReadiness.map(entry =>
+        readinessValue(entry,'q_primary_move_ranking_grad_cosine'))}],
+      '',{focusRange:true,allowNegative:true,zeroReference:true}) + '</details>';
+  panel.innerHTML = latestSummary + status + gameQuality + moveExecution
+    + '<section class="evaluation-group"><h3>Move continuation training</h3>'
+    + continuationQ1 + continuationTarget + '</section>' + advancedMove
+    + optimizationDiagnostics;
 }
 document.querySelectorAll('.evaluation-performance').forEach(container => {
   const update = () => renderEvaluationPanel(container);
@@ -653,9 +806,9 @@ def read_results(path: Path, max_points: int):
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
                 readiness_values = []
-                for field, sample_field in MOVEMENT_READINESS_FIELDS.items():
+                for field, sample_field in TRAINING_MOVEMENT_DIAGNOSTIC_FIELDS.items():
                     value = _row_value(row, field)
-                    samples = _row_value(row, sample_field)
+                    samples = 1.0 if sample_field is None else _row_value(row, sample_field)
                     if value is not None and samples is not None and samples > 0:
                         readiness_values.append((field, value, samples))
                 if readiness_values:
@@ -883,6 +1036,7 @@ def _tier_chart(games: Counter, wins: Counter):
         )
     return (
         "<section class='card'><h2>Winner percentage by tier</h2>"
+        "<p class='scope-note'>Cumulative across all training-history games in results.csv.</p>"
         "<table><tr><th>Tier</th><th>Win share / games</th><th>Win rate</th><th></th></tr>"
         + "".join(rows)
         + "</table></section>"
@@ -1102,6 +1256,7 @@ def _tier_player_count_charts(counts):
     )
     return (
         '<section class="card tier-performance"><h2>Tier performance by player count</h2>'
+        "<p class='scope-note'>Cumulative across all training-history games in results.csv.</p>"
         "<p>Blue bars are 3-player games, purple bars are 4-player games, and green bars "
         "are 5-player games. Orange ticks show the matching random-win baseline "
         "(33.3%, 25%, or 20%). Only tiers assigned at that player count are shown. "
@@ -1149,6 +1304,94 @@ def _evaluation_records(map_player_batches):
     return records
 
 
+def _latest_complete_evaluation_summary(records, map_value="all", player_value="all", limit=10):
+    """Aggregate a filtered latest window after identifying globally complete batches."""
+    batch_totals = {}
+    for record in records:
+        target = batch_totals.setdefault(record["batch"], {"games": 0, "expected": 0})
+        target["games"] += record["games"]
+        target["expected"] = max(target["expected"], record["expected"])
+    complete_batches = {
+        batch
+        for batch, values in batch_totals.items()
+        if values["expected"] > 0 and values["games"] >= values["expected"]
+    }
+    matching = [
+        record
+        for record in records
+        if record["batch"] in complete_batches
+        and (map_value == "all" or record["map"] == map_value)
+        and (player_value == "all" or record["players"] == player_value)
+    ]
+    latest_batches = sorted({record["batch"] for record in matching})[-limit:]
+    window = [record for record in matching if record["batch"] in latest_batches]
+    movement_totals = Counter()
+    movement_games = Counter()
+    tier_one_games = 0
+    tier_one_wins = 0.0
+    games = 0
+    timeouts = 0
+    for record in window:
+        games += record["games"]
+        timeouts += record["timeouts"]
+        tier_one_games += record["tierGames"].get("1", 0)
+        tier_one_wins += record["tierWins"].get("1", 0)
+        movement_totals.update(record["movementTotals"])
+        movement_games.update(record["movementGames"])
+
+    def covered_ratio(numerator, denominator):
+        coverage = movement_games[numerator]
+        if not coverage or coverage != movement_games[denominator]:
+            return None
+        denominator_value = movement_totals[denominator]
+        return movement_totals[numerator] / denominator_value if denominator_value > 0 else None
+
+    def covered_ratio_to_sum(numerator, denominator_fields):
+        coverage = movement_games[numerator]
+        if not coverage or any(movement_games[field] != coverage for field in denominator_fields):
+            return None
+        denominator_value = sum(movement_totals[field] for field in denominator_fields)
+        return movement_totals[numerator] / denominator_value if denominator_value > 0 else None
+
+    paid_action_games = movement_games["spent_action_count"]
+    return {
+        "batchCount": len(latest_batches),
+        "firstBatch": latest_batches[0] if latest_batches else None,
+        "lastBatch": latest_batches[-1] if latest_batches else None,
+        "gameCount": games,
+        "tierOneWinShare": tier_one_wins / tier_one_games if tier_one_games else None,
+        "averagePaidActions": (
+            movement_totals["spent_action_count"] / paid_action_games if paid_action_games else None
+        ),
+        "interactionLimitRate": timeouts / games if games else None,
+        "underCapacityMoveRate": covered_ratio_to_sum(
+            "under_effective_capacity_moves",
+            ("full_effective_capacity_moves", "under_effective_capacity_moves"),
+        ),
+        **{
+            f"move{capacity}FullCapacityRate": covered_ratio(
+                f"normal_move_capacity_{capacity}_moved_{capacity}",
+                f"normal_move_effective_capacity_{capacity}_moves",
+            )
+            for capacity in range(2, 6)
+        },
+    }
+
+
+def _evaluation_filter_summaries(records):
+    maps = sorted({record["map"] for record in records})
+    player_counts = sorted({record["players"] for record in records})
+    return {
+        f"{map_value}|{player_value}": _latest_complete_evaluation_summary(
+            records,
+            map_value,
+            player_value,
+        )
+        for map_value in ("all", *maps)
+        for player_value in ("all", *player_counts)
+    }
+
+
 def _training_readiness_records(map_player_batches):
     return [
         {
@@ -1163,14 +1406,18 @@ def _training_readiness_records(map_player_batches):
 
 
 def _evaluation_dashboard(counts):
+    standard_records = _evaluation_records(counts["evaluation_map_player_batches"])
+    fresh_records = _evaluation_records(counts["fresh_evaluation_map_player_batches"])
     datasets = {
         "standard": {
             "suiteVersion": counts["current_evaluation_suite_version"],
-            "records": _evaluation_records(counts["evaluation_map_player_batches"]),
+            "records": standard_records,
+            "latestSummaries": _evaluation_filter_summaries(standard_records),
         },
         "fresh": {
             "suiteVersion": counts["current_fresh_evaluation_suite_version"],
-            "records": _evaluation_records(counts["fresh_evaluation_map_player_batches"]),
+            "records": fresh_records,
+            "latestSummaries": _evaluation_filter_summaries(fresh_records),
         },
         "trainingMovementRecords": _training_readiness_records(
             counts["training_movement_readiness_batches"]
@@ -1182,10 +1429,10 @@ def _evaluation_dashboard(counts):
     return f"""
     <section class="card evaluation-performance">
       <div class="chart-heading">
-      <h2 data-evaluation-title>Evaluation — Standard</h2>
+      <h2 data-evaluation-title>Evaluation — Fresh</h2>
       <label>Evaluation type: <select data-evaluation-type>
-      <option value="standard">Standard</option>
-      <option value="fresh">Fresh</option></select></label>
+      <option value="fresh" selected>Fresh</option>
+      <option value="standard">Standard</option></select></label>
       <label>Board: <select data-evaluation-map><option value="all">All maps</option>
       <option value="1">Map 1</option><option value="2">Map 2</option>
       <option value="3">Map 3</option></select></label>
@@ -1262,6 +1509,16 @@ grid-template-columns:1fr; gap:20px; margin-top:18px; }}
 .evaluation-chart h3 {{ margin:0 0 4px; }}
 .evaluation-warning {{ color:#fecaca; background:#450a0a; padding:10px; border-radius:6px; }}
 .evaluation-success {{ color:#bbf7d0; background:#052e16; padding:10px; border-radius:6px; }}
+.scope-note {{ color:#94a3b8; font-size:12px; margin-top:-4px; }}
+.latest-window {{ margin:18px 0 8px; padding:14px; background:#172033; border-radius:8px;
+border:1px solid #334155; }} .latest-window h3 {{ margin:0 0 4px; }}
+.latest-window-statistics {{ margin-top:12px; }}
+.evaluation-group {{ margin-top:24px; padding-top:18px; border-top:1px solid #475569; }}
+.evaluation-group > h3 {{ margin:0 0 4px; font-size:18px; }}
+.diagnostic-section {{ margin-top:24px; padding:12px 14px; border:1px solid #475569;
+border-radius:8px; background:#172033; }}
+.diagnostic-section summary {{ cursor:pointer; font-weight:700; font-size:16px; }}
+.optimization-heading p {{ margin-bottom:0; }}
 .compact-summary {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }}
 .compact-summary div {{ background:#0f172a; padding:12px; border-radius:6px; }}
 .compact-summary strong,.compact-summary span {{ display:block; }}
@@ -1273,10 +1530,14 @@ grid-template-columns:1fr; gap:20px; margin-top:18px; }}
 <p>{row_count:,} rows read from {html.escape(str(source_path))}</p>
 <p class="legend"><span style="color:{COLORS["training"]}">Training</span>
 <span style="color:{COLORS["evaluation"]}">Evaluation</span></p>
+{summary}
 {_tier_chart(counts["tier_games"], counts["tier_wins"])}
 {_tier_player_count_charts(counts)}
 {_evaluation_dashboard(counts)}
-{charts}{summary}
+<section class="card optimization-heading"><h2>Optimization diagnostics</h2>
+<p>Raw loss remains available for optimization monitoring; gameplay and fixed evaluation
+metrics above are the primary model-quality views.</p></section>
+{charts}
 <script>{DASHBOARD_SCRIPT}</script></body></html>"""  # noqa: E501 - Embedded CSS/HTML.
 
 
