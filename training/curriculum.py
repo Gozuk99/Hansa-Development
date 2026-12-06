@@ -99,12 +99,25 @@ MOVE_PICKUP_RANKING_DEPTH_METRICS = (
     "weighted_contribution",
     *MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS,
 )
-MOVE_PICKUP_RANKING_CSV_FIELDS = tuple(
-    f"move_pickup_ranking_{metric}" for metric in MOVE_PICKUP_RANKING_AGGREGATE_METRICS
-) + tuple(
-    f"move_pickup_ranking_holding_{depth}_{metric}"
-    for depth in range(1, 5)
-    for metric in MOVE_PICKUP_RANKING_DEPTH_METRICS
+MOVE_PICKUP_RANKING_CONTINUATION_DEPTH_METRICS = (
+    "best_pickup_ranking_loss",
+    "best_pickup_minus_best_placement_gap_mean",
+    "best_pickup_margin_satisfied_fraction",
+    "strict_worst_pickup_minus_best_placement_gap_mean",
+    "strict_margin_satisfied_fraction",
+)
+MOVE_PICKUP_RANKING_CSV_FIELDS = (
+    tuple(f"move_pickup_ranking_{metric}" for metric in MOVE_PICKUP_RANKING_AGGREGATE_METRICS)
+    + tuple(
+        f"move_pickup_ranking_holding_{depth}_{metric}"
+        for depth in range(1, 5)
+        for metric in MOVE_PICKUP_RANKING_DEPTH_METRICS
+    )
+    + tuple(
+        f"move_pickup_ranking_holding_{depth}_{metric}"
+        for depth in range(2, 5)
+        for metric in MOVE_PICKUP_RANKING_CONTINUATION_DEPTH_METRICS
+    )
 )
 
 MOVE_FAMILY_RANKING_PROGRESS_FIELDS = (
@@ -126,10 +139,15 @@ MOVE_FAMILY_RANKING_PROGRESS_FIELDS = (
     "move_continuation_family_ranking_after_3_pickups",
     "move_continuation_family_ranking_after_4_pickups",
     "move_continuation_family_ranking_loss",
+    "move_continuation_best_pickup_ranking_loss",
     "move_continuation_family_ranking_violating_samples",
     "move_continuation_family_ranking_violation_fraction",
     "move_continuation_best_pickup_above_all_placements_fraction",
     "move_continuation_q1_pickup_fraction",
+    "move_continuation_best_pickup_minus_best_placement_gap_mean",
+    "move_continuation_best_pickup_margin_satisfied_fraction",
+    "move_continuation_strict_worst_pickup_minus_best_placement_gap_mean",
+    "move_continuation_strict_margin_satisfied_fraction",
 )
 POINTLESS_FINAL_PLACEMENT_PROGRESS_FIELDS = (
     "pointless_final_placement_ranking_samples",
@@ -142,13 +160,22 @@ POINTLESS_FINAL_PLACEMENT_PROGRESS_FIELDS = (
     "pointless_final_placement_exact_restoration_samples",
     "pointless_final_placement_equivalent_rearrangement_samples",
 )
-BASE_Q_EXCLUSION_PROGRESS_FIELDS = (
-    "base_q_included_samples",
-    "base_q_excluded_samples",
-    "move_continuation_base_q_excluded_samples",
-    "move_continuation_base_q_excluded_h2",
-    "move_continuation_base_q_excluded_h3",
-    "move_continuation_base_q_excluded_h4",
+BASE_Q_TRAINING_PROGRESS_FIELDS = (
+    "base_q_samples",
+    "move_continuation_base_q_samples",
+    "move_continuation_base_q_h2_samples",
+    "move_continuation_base_q_h3_samples",
+    "move_continuation_base_q_h4_samples",
+)
+Q_GRADIENT_STREAM_PROGRESS_FIELDS = (
+    "q_primary_grad_norm_preclip",
+    "q_primary_grad_clip_scale",
+    "q_primary_grad_norm_postclip",
+    "move_ranking_grad_norm_preclip",
+    "move_ranking_grad_clip_scale",
+    "move_ranking_grad_norm_postclip",
+    "q_primary_move_ranking_grad_cosine",
+    "q_combined_grad_norm_after_independent_clip",
 )
 
 
@@ -244,7 +271,8 @@ CSV_FIELDS = (
     "q_loss",
     "policy_loss",
     "total_loss",
-    *BASE_Q_EXCLUSION_PROGRESS_FIELDS,
+    *BASE_Q_TRAINING_PROGRESS_FIELDS,
+    *Q_GRADIENT_STREAM_PROGRESS_FIELDS,
     *MOVE_FAMILY_RANKING_PROGRESS_FIELDS,
     *MOVE_PICKUP_RANKING_CSV_FIELDS,
     *POINTLESS_FINAL_PLACEMENT_PROGRESS_FIELDS,
@@ -1178,7 +1206,11 @@ class CurriculumRunner:
             row[field_name] = (
                 getattr(self.trainer.progress, f"last_{field_name}") if is_training else None
             )
-        for field_name in BASE_Q_EXCLUSION_PROGRESS_FIELDS:
+        for field_name in BASE_Q_TRAINING_PROGRESS_FIELDS:
+            row[field_name] = (
+                getattr(self.trainer.progress, f"last_{field_name}") if is_training else None
+            )
+        for field_name in Q_GRADIENT_STREAM_PROGRESS_FIELDS:
             row[field_name] = (
                 getattr(self.trainer.progress, f"last_{field_name}") if is_training else None
             )
