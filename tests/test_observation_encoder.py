@@ -459,8 +459,8 @@ class ObservationEncoderTests(unittest.TestCase):
     def test_structural_cache_preserves_observation_contract_after_dynamic_changes(self):
         expected = {
             1: (
-                "84d220246145fb38026d37cd09e0a7fed07f6617c524086d1e436d3684088525",
-                "8f206d126436f924cbf0a44e23eeaf19f367e83347906045f06cb002bf7fb06a",
+                "df1f0dca48a1f38931ef75504b8ed51c0745e78edd7ce547ff448dd9d6c5eb97",
+                "c8531bdae4e3e2663ce3c849c8ba9a77ea30bb4b7c6c7cc28366a08544ac2bc9",
             ),
             2: (
                 "3555589e010a79805cb080148144603179c2b77e9e9e9a881aa82fc9b1c69fc9",

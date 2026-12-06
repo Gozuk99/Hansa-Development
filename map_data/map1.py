@@ -231,6 +231,7 @@ class Map1(Map):
 
         Perleberg = City("Perleberg", 1600, 308, BLACKISH_BROWN)
         Perleberg.add_office(Office("square", "WHITE", 0))
+        Perleberg.add_office(Office("square", "PINK", 0))
         Perleberg.add_office(Office("circle", "BLACK", 0))
         self.cities.append(Perleberg)
 
