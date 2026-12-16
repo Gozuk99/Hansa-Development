@@ -1,5 +1,8 @@
 # Import a game for analysis
 
+**Promo bonus markers are not yet supported by HTN import.** Use records with
+standard bonus markers. This limitation does not change normal gameplay.
+
 Run from the project root with the project Python environment. Use **HTN text**
 with the initial setup and moves so far, not a screenshot or a site's prose log.
 The importer builds a separate game in memory. It does not contact a server,

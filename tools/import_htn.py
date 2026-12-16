@@ -1,4 +1,4 @@
-"""Replay an HTN game or check a directory of records. No online or training actions."""
+"""Replay an HTN game or check a directory of records. Promo markers are not yet supported."""
 
 import argparse
 import json
@@ -9,32 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from game.action_codec import DEFAULT_ACTION_CODEC
-from game.structured_actions import PostInteraction, RouteInteraction
 from notation.htn import HTNError, parse
 from notation.replay import replay
-from notation.setup import board_addresses
-from tools.review_evaluation import describe_choice, suggestions
-
-
-def choice_label(result, index):
-    """Report external seats and addresses even when the local route runs backwards."""
-    game = result.game
-    action = DEFAULT_ACTION_CODEC.decode(index)
-    label = describe_choice(game, index)
-    routes, posts = board_addresses(game)
-    if isinstance(action, PostInteraction):
-        address = next(addr for addr, slot in posts.items() if slot == action.post_slot)
-        _, post = game.post_context(action.post_slot)
-        if label.startswith("Displace seat"):
-            label = f"Displace seat {result.seat(post.owner.order - 1)} with {action.shape.value}"
-        else:
-            label = label.rsplit(" ", 1)[0]
-        return f"{label} {address}"
-    if isinstance(action, RouteInteraction):
-        code = next(key for key, slot in routes.items() if slot == action.route_slot)
-        return f"{code}: {label}"
-    return label
+from notation.review import choice_label, suggestions
 
 
 def report(result, top, model_path):

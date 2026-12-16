@@ -14,8 +14,7 @@ from game.structured_actions import PostInteraction, RouteInteraction
 from map_data.constants import COLOR_NAMES
 from notation.htn import HTNError, Record, parse
 from notation.replay import Replay, replay
-from tools.import_htn import choice_label
-from tools.review_evaluation import suggestions
+from notation.review import choice_label, suggestions
 
 
 @dataclass
@@ -54,9 +53,9 @@ def import_dialog():
     ttk.Label(
         frame, text="Paste HTN setup and moves, or open a .htn file.", font=("Segoe UI", 13, "bold")
     ).pack(anchor="w")
-    ttk.Label(frame, text="Standard starts only. No promo markers or position snapshots.").pack(
-        anchor="w"
-    )
+    ttk.Label(
+        frame, text="Promo markers are not yet supported. Standard starts only (no snapshots)."
+    ).pack(anchor="w")
     editor = ScrolledText(frame, width=86, height=18, wrap="word", undo=True)
     editor.pack(fill="both", expand=True, pady=10)
     editor.focus_set()

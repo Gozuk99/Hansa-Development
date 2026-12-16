@@ -1,12 +1,17 @@
+import io
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from ai.ai_model import HansaNN
+from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_validation import state_fingerprint
+from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
 from notation.htn import HTNError, parse
 from notation.replay import replay
+from notation.review import choice_label, suggestions
 from notation.setup import board_addresses
-from tools.import_htn import choice_label
-from tools.review_evaluation import suggestions
+from tools.import_htn import main
 
 
 HEADER = """[Spec "0.1.0-draft"]
@@ -26,6 +31,31 @@ def post(game, address):
 
 
 class HTNTests(unittest.TestCase):
+    def test_cli_replays_stdin_without_a_model_or_evaluation_record(self):
+        text = HEADER + "1. 3: Pt GOT-QUE.1"
+        output = io.StringIO()
+        with (
+            patch("sys.stdin", io.TextIOWrapper(io.BytesIO(text.encode()))),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(["-"]), 0)
+        self.assertIn("Turn 1, active seat 3, actions, 1 action left for seat 3", output.getvalue())
+
+    def test_review_uses_record_seats_and_post_numbers(self):
+        result = replay(parse(HEADER + "1. 3: Pt GOT-QUE.1 Pt GOT-QUE.2\n2. 1:"))
+        _, posts = board_addresses(result.game)
+        action = PostInteraction(posts["GOT-QUE.1"], PieceShape.TRADER)
+        label = choice_label(result, DEFAULT_ACTION_CODEC.encode(action))
+        self.assertEqual(label, "Displace seat 3 with trader GOT-QUE.1")
+
+    def test_review_claim_distinguishes_no_reward_and_marker(self):
+        result = replay(parse(HEADER + "1. 3: Pt BRE-OSN.1 Pt BRE-OSN.2" + ROUND + "Pt BRE-OSN.3"))
+        routes, _ = board_addresses(result.game)
+        action = RouteInteraction(routes["BRE-OSN"], 0)
+        label = choice_label(result, DEFAULT_ACTION_CODEC.encode(action))
+        self.assertTrue(label.startswith("BRE-OSN: Claim "))
+        self.assertIn("no optional reward; take SwapOffice", label)
+
     def test_restricted_post_addresses(self):
         for board, markers, route, restricted in (
             ("HT-EAST", "ALL-BRN=M3g BRA-TAN=EXg KUL-STT=APg", "MAL-VIS", (2,)),
