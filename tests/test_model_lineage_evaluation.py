@@ -1,4 +1,6 @@
 import csv
+import inspect
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -11,13 +13,24 @@ from ai.ai_model import HansaNN
 from tests.action_helpers import evaluation_state
 from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
+    GAME_DETAIL_FIELDS,
+    HEAD_TO_HEAD_FIELDS,
+    RUN_CONFIG_FILENAME,
+    SUMMARY_FIELDS,
+    FixedTierHeadToHeadTrainer,
     GreedyHeadToHeadTrainer,
     ModelArtifact,
     T0_SELECTION_MODE,
+    T5_SELECTION_MODE,
+    TierFiveHeadToHeadTrainer,
+    _completed_head_to_head_states,
+    _lineage_run_config,
     _write_csv,
     discover_models,
     evaluate_head_to_head_pair,
     mirrored_seat_ownership,
+    run_lineage_evaluation,
+    summarize_head_to_head,
 )
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
 
@@ -25,7 +38,31 @@ from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingCon
 STATE = evaluation_state("map1_3p_near_score")
 
 
+def _write_test_evaluation_suite(directory):
+    directory.mkdir()
+    entry = {
+        "name": "state",
+        "suite_version": 10,
+        "save_file": "state.hansa",
+        "metadata_file": "state.json",
+    }
+    (directory / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+    (directory / entry["save_file"]).write_bytes(b"state-v10")
+    (directory / entry["metadata_file"]).write_text("{}", encoding="utf-8")
+    return (entry,)
+
+
 class ModelLineageEvaluationTests(unittest.TestCase):
+    def test_head_to_head_trainer_inherits_workflow_selection_and_matches_tier_hook(self):
+        self.assertIs(
+            FixedTierHeadToHeadTrainer._select_workflow_action,
+            SelfPlayTrainer._select_workflow_action,
+        )
+        self.assertEqual(
+            inspect.signature(FixedTierHeadToHeadTrainer._assign_evaluation_tiers),
+            inspect.signature(SelfPlayTrainer._assign_evaluation_tiers),
+        )
+
     def test_discovery_reports_ready_missing_and_ambiguous_archives_without_guessing(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -136,6 +173,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             (0, 1, 2, 3),
             tiers[0],
             (((0,), (1,)), ((2,), (3,))),
+            (1.0, 9.0, 4.0, 3.0),
         )
         self.assertEqual((paid.action_index, paid.model_rank, paid.used_epsilon), (1, 1, False))
         self.assertEqual(
@@ -165,6 +203,36 @@ class ModelLineageEvaluationTests(unittest.TestCase):
         self.assertEqual(first_result.final_scores, second_result.final_scores)
         for name, value in model.state_dict().items():
             self.assertTrue(torch.equal(value, before[name]), name)
+
+    def test_t5_uses_rank_weighted_top_ten_with_zero_epsilon(self):
+        trainer = TierFiveHeadToHeadTrainer(model=HansaNN(), config=TrainingConfig(seed=451))
+        tiers = trainer._assign_evaluation_tiers(5, 99)
+        self.assertEqual([tier.number for tier in tiers], [5] * 5)
+        self.assertEqual([tier.top_k for tier in tiers], [10] * 5)
+        self.assertEqual([tier.epsilon for tier in tiers], [0.0] * 5)
+
+        scores = torch.arange(12, dtype=torch.float32)
+        paid_ranks = set()
+        workflow_ranks = set()
+        for seed in range(20):
+            trainer.rng.seed(seed)
+            paid = trainer._select_action(scores, tuple(range(12)), tiers[0])
+            trainer.rng.seed(seed)
+            workflow = trainer._select_workflow_action(
+                scores,
+                tuple(range(12)),
+                tiers[0],
+                tuple(((index,),) for index in range(12)),
+                tuple(float(index) for index in range(12)),
+            )
+            self.assertFalse(paid.used_epsilon)
+            self.assertFalse(workflow.used_epsilon)
+            paid_ranks.add(paid.model_rank)
+            workflow_ranks.add(workflow.model_rank)
+
+        self.assertEqual(paid_ranks, workflow_ranks)
+        self.assertTrue(all(1 <= rank <= 10 for rank in paid_ranks))
+        self.assertTrue(any(rank > 1 for rank in paid_ranks))
 
     def test_normal_fixed_evaluation_tier_assignment_is_unchanged(self):
         trainer = SelfPlayTrainer(model=HansaNN(), config=TrainingConfig())
@@ -326,6 +394,321 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             self.assertEqual({row["selection_mode"] for row in details}, {T0_SELECTION_MODE})
             self.assertTrue(all("Top-1" in row["selection_configuration"] for row in details))
+
+    def test_head_to_head_details_are_labeled_t5_top_ten_zero_epsilon(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "state.hansa").touch()
+            (root / "manifest.json").write_text(
+                """[{"name":"state","save_file":"state.hansa","evaluation_set":"fresh",
+                "scenario":"fresh_game","map_num":1,"player_count":3,"seed":100}]""",
+                encoding="utf-8",
+            )
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
+            trajectory = SimpleNamespace(
+                winner_indices=(0,),
+                seat_tiers=(5, 5, 5),
+                final_scores=(30, 20, 10),
+                completion_reason="20_points",
+                action_trace=(1, 2),
+            )
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage._load_model",
+                    side_effect=(HansaNN(), HansaNN()),
+                ),
+                mock.patch.object(
+                    TierFiveHeadToHeadTrainer,
+                    "collect_game",
+                    side_effect=(trajectory, trajectory),
+                ),
+            ):
+                details = evaluate_head_to_head_pair(
+                    current,
+                    archive,
+                    root,
+                    selection_mode=T5_SELECTION_MODE,
+                    progress_callback=None,
+                )
+
+            self.assertEqual({row["selection_mode"] for row in details}, {T5_SELECTION_MODE})
+            self.assertEqual({row["seat_tiers"] for row in details}, {"[5, 5, 5]"})
+            self.assertTrue(all("Top-10" in row["selection_configuration"] for row in details))
+            self.assertTrue(all("epsilon=0" in row["selection_configuration"] for row in details))
+
+    def test_lineage_run_executes_separate_t0_and_t5_head_to_head_passes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
+            suite = root / "evaluation"
+            _write_test_evaluation_suite(suite)
+            observed_modes = []
+
+            def evaluate_pair(*_args, selection_mode, **_kwargs):
+                observed_modes.append(selection_mode)
+                return (
+                    {"selection_mode": selection_mode},
+                    {"selection_mode": selection_mode},
+                )
+
+            def summarize_pair(_current, _archive, details):
+                row = dict.fromkeys(HEAD_TO_HEAD_FIELDS, "")
+                row["selection_mode"] = details[0]["selection_mode"]
+                return row
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=((archive, current), ()),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model",
+                    return_value=((), 0, 0.0),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.standard_game_details",
+                    return_value=(),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_head_to_head_pair",
+                    side_effect=evaluate_pair,
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.summarize_head_to_head",
+                    side_effect=summarize_pair,
+                ),
+            ):
+                run_directory, _artifacts, _discovery = run_lineage_evaluation(
+                    archive_directory=root / "archive",
+                    current_model=root / "current.pth",
+                    evaluation_suite=suite,
+                    output_directory=root / "output",
+                    progress_callback=None,
+                )
+
+            self.assertEqual(observed_modes, [T0_SELECTION_MODE, T5_SELECTION_MODE])
+            self.assertTrue((run_directory / RUN_CONFIG_FILENAME).is_file())
+            with (run_directory / "head_to_head.csv").open(newline="", encoding="utf-8") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual(
+                [row["selection_mode"] for row in rows],
+                [T0_SELECTION_MODE, T5_SELECTION_MODE],
+            )
+
+    def test_failed_head_to_head_games_without_scores_are_summarized(self):
+        current = ModelArtifact("current", Path("current.pth"), "current-hash")
+        archive = ModelArtifact("v1", Path("v1.pth"), "archive-hash")
+        details = (
+            {
+                "selection_mode": T5_SELECTION_MODE,
+                "seat_ownership": '["current", "v1", "current"]',
+                "final_scores": "[]",
+                "winner_models": "[]",
+                "action_count": "",
+                "completion_reason": "no_replacement_route",
+            },
+            {
+                "selection_mode": T5_SELECTION_MODE,
+                "seat_ownership": '["v1", "current", "v1"]',
+                "final_scores": "[]",
+                "winner_models": "[]",
+                "action_count": "",
+                "completion_reason": "no_replacement_route",
+            },
+        )
+
+        summary = summarize_head_to_head(current, archive, details)
+
+        self.assertEqual(summary["games"], 2)
+        self.assertEqual(summary["failed_games"], 2)
+        self.assertEqual(summary["current_controlled_seats"], 3)
+        self.assertEqual(summary["archived_controlled_seats"], 3)
+        self.assertIsNone(summary["current_average_final_score"])
+        self.assertIsNone(summary["archived_average_final_score"])
+
+    def test_resume_state_validation_requires_complete_mirrored_pairs(self):
+        details = (
+            {"evaluation_state": "first"},
+            {"evaluation_state": "first"},
+            {"evaluation_state": "second"},
+            {"evaluation_state": "second"},
+        )
+        self.assertEqual(
+            _completed_head_to_head_states(details, {"first", "second"}),
+            {"first", "second"},
+        )
+        with self.assertRaisesRegex(RuntimeError, "both mirrors"):
+            _completed_head_to_head_states(details[:-1], {"first", "second"})
+
+    def test_resume_skips_completed_standard_and_head_to_head_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run_directory = root / "existing-run"
+            run_directory.mkdir()
+            suite = root / "evaluation"
+            entries = _write_test_evaluation_suite(suite)
+            (run_directory / RUN_CONFIG_FILENAME).write_text(
+                json.dumps(
+                    _lineage_run_config(
+                        suite,
+                        entries,
+                        evaluation_rotation=0,
+                        standard_limit=None,
+                        head_to_head_limit=None,
+                    )
+                ),
+                encoding="utf-8",
+            )
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
+            artifacts = (archive, current)
+            discovery_rows = (
+                {
+                    "model": artifact.name,
+                    "model_path": str(artifact.path),
+                    "model_hash": artifact.sha256,
+                    "status": "ready",
+                    "detail": "",
+                }
+                for artifact in artifacts
+            )
+            discovery_rows = tuple(discovery_rows)
+            summaries = tuple(
+                {
+                    "model": artifact.name,
+                    "model_hash": artifact.sha256,
+                    "standard_evaluation_games": 1,
+                }
+                for artifact in artifacts
+            )
+            standard_details = tuple(
+                {
+                    "comparison": "standard",
+                    "model": artifact.name,
+                    "evaluation_state": "state",
+                }
+                for artifact in artifacts
+            )
+            head_to_head_details = []
+            for selection_mode in (T0_SELECTION_MODE, T5_SELECTION_MODE):
+                for ownership in ('["current", "v1"]', '["v1", "current"]'):
+                    head_to_head_details.append(
+                        {
+                            "comparison": "head_to_head",
+                            "selection_mode": selection_mode,
+                            "archived_model": archive.name,
+                            "current_model": current.name,
+                            "evaluation_state": "state",
+                            "seat_ownership": ownership,
+                            "winner_models": "[]",
+                            "final_scores": "[]",
+                            "completion_reason": "no_replacement_route",
+                        }
+                    )
+
+            _write_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS, discovery_rows)
+            _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summaries)
+            _write_csv(run_directory / "head_to_head.csv", HEAD_TO_HEAD_FIELDS, ())
+            _write_csv(
+                run_directory / "game_details.csv",
+                GAME_DETAIL_FIELDS,
+                standard_details + tuple(head_to_head_details),
+            )
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=(artifacts, discovery_rows),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model"
+                ) as evaluate_standard,
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_head_to_head_pair"
+                ) as evaluate_pair,
+            ):
+                resumed_directory, _artifacts, _discovery = run_lineage_evaluation(
+                    archive_directory=root / "archive",
+                    current_model=root / "current.pth",
+                    evaluation_suite=suite,
+                    output_directory=root / "unused-output",
+                    resume_directory=run_directory,
+                    progress_callback=None,
+                )
+
+            self.assertEqual(resumed_directory, run_directory.resolve())
+            evaluate_standard.assert_not_called()
+            evaluate_pair.assert_not_called()
+            with (run_directory / "head_to_head.csv").open(newline="", encoding="utf-8") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual(
+                [row["selection_mode"] for row in rows],
+                [T0_SELECTION_MODE, T5_SELECTION_MODE],
+            )
+
+    def test_resume_rejects_unverifiable_or_changed_suite_and_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            entries = _write_test_evaluation_suite(suite)
+            run_directory = root / "existing-run"
+            run_directory.mkdir()
+            config_path = run_directory / RUN_CONFIG_FILENAME
+            _write_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS, ())
+            _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, ())
+            _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, ())
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            config = _lineage_run_config(
+                suite, entries, evaluation_rotation=0, standard_limit=None, head_to_head_limit=None
+            )
+
+            def resume(**settings):
+                return run_lineage_evaluation(
+                    evaluation_suite=suite,
+                    resume_directory=run_directory,
+                    progress_callback=None,
+                    **settings,
+                )
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models", return_value=((current,), ())
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model"
+                ) as evaluate_standard,
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_head_to_head_pair"
+                ) as evaluate_pair,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "original evaluation suite cannot be verified"
+                ):
+                    resume()
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                with self.assertRaisesRegex(
+                    RuntimeError, "original evaluation rotation and limits"
+                ):
+                    resume(evaluation_rotation=1)
+                with self.assertRaisesRegex(
+                    RuntimeError, "original evaluation rotation and limits"
+                ):
+                    resume(head_to_head_limit=1)
+                manifest = suite / "manifest.json"
+                original = manifest.read_text(encoding="utf-8")
+                manifest.write_text(
+                    json.dumps([{**entries[0], "suite_version": 11}]), encoding="utf-8"
+                )
+                with self.assertRaisesRegex(RuntimeError, "evaluation suite changed"):
+                    resume()
+                manifest.write_text(original, encoding="utf-8")
+                (suite / "state.hansa").write_bytes(b"changed without changing manifest")
+                with self.assertRaisesRegex(RuntimeError, "evaluation suite changed"):
+                    resume()
+                evaluate_standard.assert_not_called()
+                evaluate_pair.assert_not_called()
 
 
 if __name__ == "__main__":
