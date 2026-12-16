@@ -1,0 +1,74 @@
+# Import a game for analysis
+
+Run from the project root with the project Python environment. Use **HTN text**
+with the initial setup and moves so far, not a screenshot or a site's prose log.
+The importer builds a separate game in memory. It does not contact a server,
+save a game, train, or play a suggestion.
+
+```powershell
+python tools/import_htn.py game.htn --top 5
+Get-Clipboard -Raw | python tools/import_htn.py - --top 5
+python tools/import_htn.py game.htn --through-turn 5 --top 3
+```
+
+Try copying just this example to the clipboard:
+
+```text
+[Spec "0.1.0-draft"]
+[Board "HT-BASE-3"]
+[BoardVersion "1"]
+[Players "3"]
+[Modules "-"]
+[StartSeat "3"]
+[Markers "BRE-OSN=EXg GOS-HIL=M3g LUN-PER=APg"]
+
+1. 3: Pt GOT-QUE.1 Pm GOT-QUE.2
+2. 1: I1t
+3. 2: I1t
+4. 3: M GOT-QUE.1<>GOT-QUE.2
+```
+
+This leaves seat 3 with one action. The output uses HTN seats and post
+addresses. A response can belong to someone other than the turn owner.
+`--top` ranks **next legal interactions**, not whole turns or win probabilities.
+It uses the local `hansa_nn_model.pth`; only use `--model` with a trusted checkpoint.
+Omit `--top` for replay alone. A finished game shows local scores and winners.
+
+## Graphical review
+
+Run `python hansa_game.py`, select **Import HTN**, paste the example above
+or open a file, then choose **Review board**. Leave the turn blank for the
+latest position, or enter a turn number (0 for setup). For mission games use
+**Mission IDs JSON** to select the same mapping as the CLI.
+
+- Left / Right: step by recorded turn. Home / End: setup / latest.
+- Click a suggestion or use Up / Down to highlight its post or route.
+  A choice like Income has no location. Nothing is played.
+- The white outline and **TO ACT** identify who makes the next choice,
+  including out-of-turn responses. The colors are local; seat numbers
+  come from the record. Finished games show final scores instead of suggestions.
+- Escape or **Menu** returns to the launcher. To refresh a live record,
+  import the updated text again.
+
+## Scope
+
+- Targets Leo Balan's [HTN draft](https://github.com/leobalan/hansa-teutonica-notation/blob/1a363d4c96b7509e2c3892c39f75012f3e04745b/SPEC.md)
+  (0.1.0-draft, board version 1, HTBB-1). Standard starts on Base, East and
+  Britannia, 3–5 players. No promo markers or HTN-POS snapshots.
+- Mission games need `--missions cards.json`: a JSON object mapping each dealt
+  ID to its three city names using the spellings in `map_data/map1.py`. The
+  draft doesn't establish which card is M1, M2, etc. Don't use shuffled deck order.
+- Stop at a complete item, including immediately after a displacement awaiting
+  its response. A following turn header confirms an early voluntary end.
+  `--through-turn 0` means setup. The whole file must parse, but replay only
+  consumes choices and replacement draws through the requested turn. The
+  remaining hidden draw order is unknown; this isn't a continuation save.
+- Moves are translated into pickup-first interactions preserving piece identity.
+  Partial Income uses the engine's stock transfer rather than the AI's full-bank
+  shortcut. When the record and local rules disagree, inspect the reported
+  choice; don't assume either engine is necessarily correct. This is not a
+  conformance validator or an independent verification of final scores.
+
+Run `python tools/import_htn.py path/to/test/corpus` against a checkout of
+the notation repo to check all its `.htn` files. A blocked file gives the check
+a nonzero exit status. The upstream checkout isn't needed for normal use.

@@ -7,15 +7,21 @@ def main() -> int:
     pygame.init()
     try:
         from drawing.game_window import GameWindow
+        from drawing.htn_review import HTNReview, ReviewWindow
         from drawing.new_game_menu import run_new_game_menu
         from game.game_info import Game
 
-        selection = run_new_game_menu()
-        if selection is None:
+        while True:
+            selection = run_new_game_menu()
+            if selection is None:
+                return 0
+            if isinstance(selection, HTNReview):
+                if ReviewWindow(selection).run():
+                    continue
+                return 0
+            game = selection if isinstance(selection, Game) else selection.create_game()
+            GameWindow(game).run()
             return 0
-        game = selection if isinstance(selection, Game) else selection.create_game()
-        GameWindow(game).run()
-        return 0
     finally:
         pygame.quit()
 

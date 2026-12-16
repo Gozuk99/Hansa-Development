@@ -510,7 +510,7 @@ def draw_bonus_marker_pool(win, game):
     )
 
 
-def redraw_window(win, game, legal_actions=()):
+def redraw_window(win, game, legal_actions=(), *, show_scoreboard=True):
     selected_map = game.selected_map
     layout = DrawLayout()
     acting_player = game.players[game.active_player]
@@ -526,7 +526,10 @@ def redraw_window(win, game, legal_actions=()):
         selected_map.map_width + 500,
         selected_map.map_height - 170,
     )
-    draw_scoreboard(win, game.players, selected_map.map_width + 650, selected_map.map_height - 170)
+    if show_scoreboard:
+        draw_scoreboard(
+            win, game.players, selected_map.map_width + 650, selected_map.map_height - 170
+        )
     draw_completed_cities_indicator(win, game)
 
     for player in game.players:
@@ -569,10 +572,10 @@ def draw_player_board(window, board, current_player, game=None, legal_actions=()
     draw_tiles_section(window, board)
     draw_actiones_section(window, board)
     draw_bank_section(window, board)
-    show_private_information = player == current_player and getattr(
-        current_player.control,
-        "is_human",
-        True,
+    # Imported review seats have no controller; display their public boards only.
+    control = getattr(current_player, "control", None)
+    show_private_information = (
+        player == current_player and control is not None and getattr(control, "is_human", True)
     )
     draw_used_bm_section(
         window,
