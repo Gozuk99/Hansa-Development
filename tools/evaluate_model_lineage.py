@@ -39,7 +39,10 @@ DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
 DEFAULT_OUTPUT_DIRECTORY = ROOT / "training_output/model_lineage_evaluation"
 MODEL_GLOB = f"{Path(SHARED_MODEL_FILE).stem}*{Path(SHARED_MODEL_FILE).suffix}"
 T0_SELECTION_MODE = "T0"
+T5_SELECTION_MODE = "T5"
+HEAD_TO_HEAD_SELECTION_MODES = (T0_SELECTION_MODE, T5_SELECTION_MODE)
 EVALUATION_ACTION_LIMIT = 10_000
+RUN_CONFIG_FILENAME = "run_config.json"
 
 DISCOVERY_FIELDS = ("model", "model_path", "model_hash", "status", "detail")
 SUMMARY_FIELDS = (
@@ -333,32 +336,37 @@ def standard_game_details(artifact, rows, entries):
     return tuple(details)
 
 
-class GreedyHeadToHeadTrainer(SelfPlayTrainer):
-    """Use greedy semantic Q selection for every independent player seat."""
+class FixedTierHeadToHeadTrainer(SelfPlayTrainer):
+    """Use one fixed zero-epsilon semantic-Q tier for every independent seat."""
 
-    _greedy_tier = PolicyTier(number=0, top_k=1, epsilon=0.0)
+    _selection_tier = None
 
-    def _assign_evaluation_tiers(self, player_count, _rotation):
-        return (self._greedy_tier,) * player_count
+    def _assign_evaluation_tiers(self, player_count, rotation):
+        return (self._selection_tier,) * player_count
 
-    def _select_workflow_action(
-        self,
-        scores,
-        legal_indices,
-        _tier,
-        exploration_categories=None,
-    ):
-        equivalent_groups = (
-            None
-            if exploration_categories is None
-            else tuple(group for category in exploration_categories for group in category)
-        )
-        return self._select_action(
-            scores,
-            legal_indices,
-            self._greedy_tier,
-            equivalent_groups,
-        )
+
+class GreedyHeadToHeadTrainer(FixedTierHeadToHeadTrainer):
+    """Use greedy semantic Q Top-1 selection for every independent player seat."""
+
+    _selection_tier = PolicyTier(number=0, top_k=1, epsilon=0.0)
+
+
+class TierFiveHeadToHeadTrainer(FixedTierHeadToHeadTrainer):
+    """Use rank-weighted semantic Q Top-10 selection with no epsilon exploration."""
+
+    _selection_tier = PolicyTier(number=5, top_k=10, epsilon=0.0)
+
+
+HEAD_TO_HEAD_TRAINERS = {
+    T0_SELECTION_MODE: GreedyHeadToHeadTrainer,
+    T5_SELECTION_MODE: TierFiveHeadToHeadTrainer,
+}
+HEAD_TO_HEAD_SELECTION_CONFIGURATIONS = {
+    T0_SELECTION_MODE: "all seats T0 greedy semantic Q Top-1; epsilon=0; policy unused",
+    T5_SELECTION_MODE: (
+        "all seats T5 inverse-sqrt rank-weighted semantic Q Top-10; epsilon=0; policy unused"
+    ),
+}
 
 
 def mirrored_seat_ownership(player_count, current_name="current", archived_name="archive"):
@@ -374,14 +382,25 @@ def evaluate_head_to_head_pair(
     archived_artifact,
     evaluation_suite,
     *,
+    selection_mode=T0_SELECTION_MODE,
     limit=None,
+    skip_evaluation_states=(),
     progress_callback=None,
     completed_pair_callback=None,
 ):
-    entries = load_evaluation_manifest(evaluation_suite, limit=limit)
+    skipped_states = frozenset(skip_evaluation_states)
+    entries = tuple(
+        entry
+        for entry in load_evaluation_manifest(evaluation_suite, limit=limit)
+        if entry["name"] not in skipped_states
+    )
     current_model = _load_model(current_artifact.path)
     archived_model = _load_model(archived_artifact.path)
-    trainer = GreedyHeadToHeadTrainer(
+    try:
+        trainer_class = HEAD_TO_HEAD_TRAINERS[selection_mode]
+    except KeyError as error:
+        raise ValueError(f"Unknown head-to-head selection mode: {selection_mode}") from error
+    trainer = trainer_class(
         model=current_model,
         config=TrainingConfig(
             max_actions=EVALUATION_ACTION_LIMIT,
@@ -408,7 +427,7 @@ def evaluate_head_to_head_pair(
                 if progress_callback is not None:
                     retry = "" if retry_count == 0 else f", retry {retry_count}"
                     progress_callback(
-                        f"Head-to-head {T0_SELECTION_MODE} {archived_artifact.name}, "
+                        f"Head-to-head {selection_mode} {archived_artifact.name}, "
                         f"{entry['name']}, "
                         f"mirror {mirror_index}/2{retry}"
                     )
@@ -436,7 +455,7 @@ def evaluate_head_to_head_pair(
             if progress_callback is not None and retry_count < EVALUATION_RETRY_LIMIT:
                 detail = f": {failure_detail}" if failure_detail else ""
                 progress_callback(
-                    f"Head-to-head {T0_SELECTION_MODE} {archived_artifact.name}, "
+                    f"Head-to-head {selection_mode} {archived_artifact.name}, "
                     f"{entry['name']}: "
                     f"{failure_reason}{detail}; retrying both mirrors"
                 )
@@ -454,6 +473,7 @@ def evaluate_head_to_head_pair(
                         ownership,
                         action_seed,
                         retry_count,
+                        selection_mode,
                         trajectory=trajectory,
                         winner_players=winner_players,
                         winner_models=winner_models,
@@ -463,7 +483,7 @@ def evaluate_head_to_head_pair(
             if progress_callback is not None:
                 detail = f": {failure_detail}" if failure_detail else ""
                 progress_callback(
-                    f"Head-to-head {T0_SELECTION_MODE} {archived_artifact.name}, "
+                    f"Head-to-head {selection_mode} {archived_artifact.name}, "
                     f"{entry['name']}: "
                     f"recording {failure_reason}{detail} after {retry_count} retries"
                 )
@@ -475,6 +495,7 @@ def evaluate_head_to_head_pair(
                     ownership,
                     action_seed,
                     retry_count,
+                    selection_mode,
                     failure_reason=failure_reason,
                     failure_detail=failure_detail,
                 )
@@ -493,6 +514,7 @@ def _head_to_head_detail(
     ownership,
     action_seed,
     retry_count,
+    selection_mode,
     *,
     trajectory=None,
     winner_players=(),
@@ -502,7 +524,7 @@ def _head_to_head_detail(
 ):
     return {
         "comparison": "head_to_head",
-        "selection_mode": T0_SELECTION_MODE,
+        "selection_mode": selection_mode,
         "model": "",
         "archived_model": archived_artifact.name,
         "current_model": current_artifact.name,
@@ -515,9 +537,12 @@ def _head_to_head_detail(
         "action_seed": action_seed,
         "seat_ownership": json.dumps(ownership),
         "seat_tiers": json.dumps(
-            trajectory.seat_tiers if trajectory is not None else (0,) * entry["player_count"]
+            trajectory.seat_tiers
+            if trajectory is not None
+            else (HEAD_TO_HEAD_TRAINERS[selection_mode]._selection_tier.number,)
+            * entry["player_count"]
         ),
-        "selection_configuration": "all seats T0 greedy semantic Q Top-1; epsilon=0; policy unused",
+        "selection_configuration": HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[selection_mode],
         "winner_players": json.dumps(winner_players),
         "winner_models": json.dumps(winner_models),
         "final_scores": json.dumps(trajectory.final_scores if trajectory is not None else ()),
@@ -541,11 +566,16 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
         ownership = _json_values(row["seat_ownership"])
         scores = _json_values(row["final_scores"])
         winners = _json_values(row["winner_models"])
-        for owner, score in zip(ownership, scores, strict=True):
-            score_totals[owner] += score
-            scored_seats[owner] += 1
         for owner in ownership:
             seats[owner] += 1
+        if scores:
+            if len(scores) != len(ownership):
+                raise ValueError(
+                    "Completed head-to-head result has a different number of scores and seats"
+                )
+            for owner, score in zip(ownership, scores, strict=True):
+                score_totals[owner] += score
+                scored_seats[owner] += 1
         if len(winners) > 1:
             draws += 1
         for winner in winners:
@@ -608,6 +638,90 @@ def _write_csv(path, fields, rows):
             temporary.unlink()
 
 
+def _read_csv(path, fields):
+    path = Path(path)
+    if not path.is_file():
+        raise RuntimeError(f"Cannot resume: missing {path}")
+    with path.open(newline="", encoding="utf-8") as source:
+        reader = csv.DictReader(source)
+        if tuple(reader.fieldnames or ()) != fields:
+            raise RuntimeError(f"Cannot resume: incompatible CSV schema in {path}")
+        return list(reader)
+
+
+def _lineage_run_config(
+    evaluation_suite, entries, *, evaluation_rotation, standard_limit, head_to_head_limit
+):
+    suite = Path(evaluation_suite)
+    digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8"))
+    for entry in entries:
+        for field in ("save_file", "metadata_file"):
+            digest.update(bytes.fromhex(_sha256(suite / entry[field])))
+    return {
+        "evaluation_suite_sha256": digest.hexdigest(),
+        "evaluation_rotation": evaluation_rotation,
+        "standard_limit": standard_limit,
+        "head_to_head_limit": head_to_head_limit,
+    }
+
+
+def _validate_resume_config(path, current_config):
+    if not path.is_file():
+        raise RuntimeError(
+            f"Cannot resume: missing {path.name}. Start a new run; the original evaluation "
+            "suite cannot be verified."
+        )
+    try:
+        saved_config = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Cannot resume: invalid {path.name}") from error
+    if not isinstance(saved_config, dict):
+        raise RuntimeError(f"Cannot resume: invalid {path.name}")
+    if saved_config.get("evaluation_suite_sha256") != current_config["evaluation_suite_sha256"]:
+        raise RuntimeError(
+            "Cannot resume: evaluation suite changed since the run started. "
+            "Use the original suite or start a new run."
+        )
+    if saved_config != current_config:
+        raise RuntimeError("Cannot resume: use the original evaluation rotation and limits")
+
+
+def _validate_resume_discovery(saved_rows, current_rows):
+    def identity(rows):
+        return tuple(
+            (
+                row["model"],
+                row["model_path"],
+                row["model_hash"],
+                row["status"],
+            )
+            for row in rows
+        )
+
+    if identity(saved_rows) != identity(current_rows):
+        raise RuntimeError(
+            "Cannot resume: discovered models or model hashes changed since the run started"
+        )
+
+
+def _completed_head_to_head_states(details, expected_state_names):
+    counts = {}
+    for row in details:
+        state = row["evaluation_state"]
+        if state not in expected_state_names:
+            raise RuntimeError(
+                f"Cannot resume: head-to-head details contain unexpected state {state!r}"
+            )
+        counts[state] = counts.get(state, 0) + 1
+    malformed = {state: count for state, count in counts.items() if count != 2}
+    if malformed:
+        raise RuntimeError(
+            "Cannot resume: each persisted head-to-head state must contain both mirrors; "
+            f"found {malformed}"
+        )
+    return frozenset(counts)
+
+
 def run_lineage_evaluation(
     *,
     archive_directory=DEFAULT_ARCHIVE_DIRECTORY,
@@ -617,16 +731,28 @@ def run_lineage_evaluation(
     evaluation_rotation=0,
     standard_limit=None,
     head_to_head_limit=None,
+    resume_directory=None,
     progress_callback=print,
 ):
     artifacts, discovery_rows = discover_models(archive_directory, current_model)
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-    run_directory = Path(output_directory) / timestamp
-    run_directory.mkdir(parents=True, exist_ok=False)
-    _write_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS, discovery_rows)
-    _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, ())
-    _write_csv(run_directory / "head_to_head.csv", HEAD_TO_HEAD_FIELDS, ())
-    _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, ())
+    if resume_directory is None:
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        run_directory = Path(output_directory) / timestamp
+        run_directory.mkdir(parents=True, exist_ok=False)
+        _write_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS, discovery_rows)
+        _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, ())
+        _write_csv(run_directory / "head_to_head.csv", HEAD_TO_HEAD_FIELDS, ())
+        _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, ())
+        summary_rows = []
+        game_details = []
+    else:
+        run_directory = Path(resume_directory).resolve()
+        if not run_directory.is_dir():
+            raise RuntimeError(f"Cannot resume: run directory does not exist: {run_directory}")
+        saved_discovery_rows = _read_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS)
+        _validate_resume_discovery(saved_discovery_rows, discovery_rows)
+        summary_rows = _read_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS)
+        game_details = _read_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS)
     current = next((artifact for artifact in artifacts if artifact.name == "current"), None)
     if current is None:
         raise RuntimeError(
@@ -634,10 +760,43 @@ def run_lineage_evaluation(
             f"see {run_directory / 'model_discovery.csv'}"
         )
 
-    entries = load_evaluation_manifest(evaluation_suite, limit=standard_limit)
-    summary_rows = []
-    game_details = []
+    all_entries = load_evaluation_manifest(evaluation_suite)
+    run_config = _lineage_run_config(
+        evaluation_suite,
+        all_entries,
+        evaluation_rotation=evaluation_rotation,
+        standard_limit=standard_limit,
+        head_to_head_limit=head_to_head_limit,
+    )
+    run_config_path = run_directory / RUN_CONFIG_FILENAME
+    if resume_directory is None:
+        run_config_path.write_text(json.dumps(run_config, indent=2) + "\n", encoding="utf-8")
+    else:
+        _validate_resume_config(run_config_path, run_config)
+
+    entries = all_entries[:standard_limit]
+    summaries_by_model = {row["model"]: row for row in summary_rows}
     for artifact in artifacts:
+        existing_summary = summaries_by_model.get(artifact.name)
+        if existing_summary is not None:
+            existing_details = [
+                row
+                for row in game_details
+                if row["comparison"] == "standard" and row["model"] == artifact.name
+            ]
+            if (
+                int(existing_summary["standard_evaluation_games"]) != len(entries)
+                or len(existing_details) != len(entries)
+                or existing_summary["model_hash"] != artifact.sha256
+            ):
+                raise RuntimeError(
+                    f"Cannot resume: incomplete or incompatible standard results for {artifact.name}"
+                )
+            if progress_callback is not None:
+                progress_callback(
+                    f"Resume: standard fixed evaluation already complete: {artifact.name}"
+                )
+            continue
         if progress_callback is not None:
             progress_callback(f"Standard fixed evaluation: {artifact.name}")
         with tempfile.TemporaryDirectory(dir=run_directory) as temporary:
@@ -654,27 +813,58 @@ def run_lineage_evaluation(
         _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summary_rows)
         _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
 
+    head_to_head_entries = all_entries[:head_to_head_limit]
+    expected_head_to_head_states = frozenset(entry["name"] for entry in head_to_head_entries)
+    if len(expected_head_to_head_states) != len(head_to_head_entries):
+        raise RuntimeError("Evaluation state names must be unique for resumable head-to-head runs")
     head_to_head_rows = []
     for archived in (artifact for artifact in artifacts if artifact.name != "current"):
+        for selection_mode in HEAD_TO_HEAD_SELECTION_MODES:
+            existing_details = [
+                row
+                for row in game_details
+                if row["comparison"] == "head_to_head"
+                and row["archived_model"] == archived.name
+                and row["current_model"] == current.name
+                and row["selection_mode"] == selection_mode
+            ]
+            completed_states = _completed_head_to_head_states(
+                existing_details, expected_head_to_head_states
+            )
 
-        def save_completed_pair(pair_details):
-            game_details.extend(pair_details)
-            _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
+            def save_completed_pair(pair_details):
+                game_details.extend(pair_details)
+                _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
 
-        details = evaluate_head_to_head_pair(
-            current,
-            archived,
-            evaluation_suite,
-            limit=head_to_head_limit,
-            progress_callback=progress_callback,
-            completed_pair_callback=save_completed_pair,
-        )
-        head_to_head_rows.append(summarize_head_to_head(current, archived, details))
-        _write_csv(
-            run_directory / "head_to_head.csv",
-            HEAD_TO_HEAD_FIELDS,
-            head_to_head_rows,
-        )
+            if completed_states == expected_head_to_head_states:
+                if progress_callback is not None:
+                    progress_callback(
+                        f"Resume: head-to-head {selection_mode} {archived.name} already complete"
+                    )
+                details = tuple(existing_details)
+            else:
+                new_details = evaluate_head_to_head_pair(
+                    current,
+                    archived,
+                    evaluation_suite,
+                    selection_mode=selection_mode,
+                    limit=head_to_head_limit,
+                    skip_evaluation_states=completed_states,
+                    progress_callback=progress_callback,
+                    completed_pair_callback=save_completed_pair,
+                )
+                details = tuple(existing_details) + new_details
+            if len(details) != len(head_to_head_entries) * 2:
+                raise RuntimeError(
+                    f"Head-to-head {selection_mode} {archived.name} did not produce both mirrors "
+                    "for every evaluation state"
+                )
+            head_to_head_rows.append(summarize_head_to_head(current, archived, details))
+            _write_csv(
+                run_directory / "head_to_head.csv",
+                HEAD_TO_HEAD_FIELDS,
+                head_to_head_rows,
+            )
 
     return run_directory, artifacts, discovery_rows
 
@@ -698,6 +888,12 @@ def parse_args(argv=None):
         default=None,
         help="Limit fixed states per archive comparison for a smoke test (default: complete suite)",
     )
+    parser.add_argument(
+        "--resume-run",
+        type=Path,
+        default=None,
+        help="Resume a timestamped output directory with the same models, suite and settings",
+    )
     return parser.parse_args(argv)
 
 
@@ -711,6 +907,7 @@ def main(argv=None):
         evaluation_rotation=args.evaluation_rotation,
         standard_limit=args.standard_limit,
         head_to_head_limit=args.head_to_head_limit,
+        resume_directory=args.resume_run,
     )
     ready = ", ".join(artifact.name for artifact in artifacts)
     unavailable = [row for row in discovery_rows if row["status"] != "ready"]
