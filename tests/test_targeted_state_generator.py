@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from game.action_validation import state_fingerprint, validate_action_state
+from game.game_runner import create_headless_game
 from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game
@@ -134,17 +135,7 @@ class TargetedStateGeneratorTests(unittest.TestCase):
                 for field in ("save_file", "metadata_file")
             )
         )
-        self.assertTrue(
-            all(
-                entry["suite_version"] == EVALUATION_SUITE_VERSION
-                for entry in manifest
-                if entry["evaluation_set"] == "fresh"
-            )
-        )
-        self.assertEqual(
-            {entry["suite_version"] for entry in manifest if entry["evaluation_set"] != "fresh"},
-            {9},
-        )
+        self.assertEqual({entry["suite_version"] for entry in manifest}, {EVALUATION_SUITE_VERSION})
         self.assertEqual(
             Counter(entry["evaluation_set"] for entry in manifest),
             {"mid_late_end": 27, "fresh": 27},
@@ -181,6 +172,37 @@ class TargetedStateGeneratorTests(unittest.TestCase):
         for entry in fresh_entries:
             game = load_game(evaluation_directory / entry["save_file"])
             self._assert_fresh_evaluation_game(game)
+
+    def test_fixed_evaluation_saves_use_current_printed_boards(self):
+        evaluation_directory = Path("training_data/generated/evaluation")
+        manifest = json.loads((evaluation_directory / "manifest.json").read_text(encoding="utf-8"))
+
+        def printed_board(game):
+            return {
+                city.name: (
+                    tuple(
+                        (office.shape, office.printed_privilege, office.awards_points)
+                        for office in city.offices
+                        if not office.place_adjacent_office
+                    ),
+                    tuple(city.upgrade_city_type),
+                )
+                for city in game.selected_map.cities
+                # East's green-city slots are placeholders repurposed during play.
+                if game.map_num != 2 or city.name not in {"Belgard", "Dresden", "Waren"}
+            }
+
+        expected = {
+            (map_num, players): printed_board(create_headless_game(map_num, players, seed=1))
+            for map_num in (1, 2, 3)
+            for players in (3, 4, 5)
+        }
+        for entry in manifest:
+            with self.subTest(state=entry["name"]):
+                game = load_game(evaluation_directory / entry["save_file"])
+                self.assertEqual(
+                    printed_board(game), expected[entry["map_num"], entry["player_count"]]
+                )
 
     def _assert_fresh_evaluation_game(self, game):
         validate_game(game)

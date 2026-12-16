@@ -1,0 +1,58 @@
+{
+  "generator_version": 9,
+  "seed": 1000000025,
+  "attempt_seed": 1035000130,
+  "map_num": 3,
+  "player_count": 5,
+  "ending_condition": "near_bonus_markers",
+  "score_range": [
+    15,
+    16
+  ],
+  "strategic_focus": "east_west",
+  "bonus_markers_remaining": 2,
+  "completed_cities_below_limit": 2,
+  "starting_position": "one_round_before",
+  "prepared_routes_one_short": true,
+  "development_range": [
+    9,
+    11
+  ],
+  "prepare_ending_condition": true,
+  "round_range": [
+    8,
+    20
+  ],
+  "move_continuation_scenario": null,
+  "move_capacity": null,
+  "move_held_piece_count": null,
+  "bonus_marker_setup": "mixed",
+  "regional_focus": "britannia_scotland",
+  "options": [
+    false,
+    false,
+    "mixed"
+  ],
+  "state_id": "state-c8fc2cd1fc37ad72",
+  "strategic_focuses": [
+    "east_west:short",
+    "britannia_scotland:Scotland"
+  ],
+  "prepared_player_index": 2,
+  "starting_score_by_seat": [
+    1,
+    18,
+    14,
+    9,
+    13
+  ],
+  "starting_development_by_seat": [
+    11,
+    11,
+    10,
+    11,
+    10
+  ],
+  "move_target_route_index": null,
+  "save_file": "state-c8fc2cd1fc37ad72.hansa"
+}

@@ -66,7 +66,8 @@ class EvaluationSpec:
     round_range: tuple[int, int] = (8, 20)
 
 
-EVALUATION_SUITE_VERSION = 10
+# Version 11 rebuilds the fixed suite on the corrected Base and East boards.
+EVALUATION_SUITE_VERSION = 11
 RETIRED_EARLY_EVALUATION_SEED_COUNT = 27
 
 

@@ -12,10 +12,12 @@ generated/evaluation/<map-player-scenario>/<scenario>/map_<number>/<player-count
 
 Each position has an exact `.hansa` save and a searchable `.json` summary. The evaluation manifest records the fixed suite used to compare model versions consistently.
 
-Generate the fixed evaluation suite in an empty evaluation directory with:
+Version 11 uses the corrected Base and East boards and the five-piece second Bank level. It keeps the same 54 scenario definitions and seeds. Compare checkpoints on the same suite version, since recreating a saved position with corrected rules can change its starting board. New learning positions already use the engine's current board definitions.
+
+Reproduce the fixed evaluation suite in a separate empty output directory with:
 
 ```powershell
-python tools/generate_training_states.py --eval --seed 1
+python tools/generate_training_states.py --eval --seed 1000000000 --output training_data/generated/rebuilt-v11
 ```
 
 Run training with:

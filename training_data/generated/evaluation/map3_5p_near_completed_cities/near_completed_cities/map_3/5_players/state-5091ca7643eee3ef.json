@@ -1,0 +1,57 @@
+{
+  "generator_version": 9,
+  "seed": 1000000026,
+  "attempt_seed": 1006000044,
+  "map_num": 3,
+  "player_count": 5,
+  "ending_condition": "near_completed_cities",
+  "score_range": [
+    17,
+    18
+  ],
+  "strategic_focus": "none",
+  "bonus_markers_remaining": 0,
+  "completed_cities_below_limit": 1,
+  "starting_position": "immediate_finish",
+  "prepared_routes_one_short": false,
+  "development_range": [
+    9,
+    11
+  ],
+  "prepare_ending_condition": true,
+  "round_range": [
+    8,
+    20
+  ],
+  "move_continuation_scenario": null,
+  "move_capacity": null,
+  "move_held_piece_count": null,
+  "bonus_marker_setup": "default",
+  "regional_focus": "britannia_isle_of_man",
+  "options": [
+    false,
+    true,
+    "default"
+  ],
+  "state_id": "state-5091ca7643eee3ef",
+  "strategic_focuses": [
+    "britannia_isle_of_man:Wales+Scotland"
+  ],
+  "prepared_player_index": 4,
+  "starting_score_by_seat": [
+    19,
+    14,
+    6,
+    18,
+    19
+  ],
+  "starting_development_by_seat": [
+    9,
+    11,
+    11,
+    10,
+    9
+  ],
+  "move_target_route_index": null,
+  "save_file": "state-5091ca7643eee3ef.hansa"
+}

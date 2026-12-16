@@ -25,10 +25,10 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score",
     "starting_score_by_seat": [
-      17,
+      18,
       18,
       18
     ],
@@ -38,8 +38,8 @@
       12
     ],
     "seed": 1000000000,
-    "save_file": "map1_3p_near_score/near_score/map_1/3_players/state-d1c0c2756aaa29d9.hansa",
-    "metadata_file": "map1_3p_near_score/near_score/map_1/3_players/state-d1c0c2756aaa29d9.json"
+    "save_file": "map1_3p_near_score/near_score/map_1/3_players/state-143de33714cd3e92.hansa",
+    "metadata_file": "map1_3p_near_score/near_score/map_1/3_players/state-143de33714cd3e92.json"
   },
   {
     "name": "map1_3p_near_bonus_markers",
@@ -67,7 +67,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers+east_west",
     "starting_score_by_seat": [
       5,
@@ -80,8 +80,8 @@
       12
     ],
     "seed": 1000000001,
-    "save_file": "map1_3p_near_bonus_markers/near_bonus_markers/map_1/3_players/state-086dfbe3250c2d2f.hansa",
-    "metadata_file": "map1_3p_near_bonus_markers/near_bonus_markers/map_1/3_players/state-086dfbe3250c2d2f.json"
+    "save_file": "map1_3p_near_bonus_markers/near_bonus_markers/map_1/3_players/state-77be054ff491a957.hansa",
+    "metadata_file": "map1_3p_near_bonus_markers/near_bonus_markers/map_1/3_players/state-77be054ff491a957.json"
   },
   {
     "name": "map1_3p_near_completed_cities",
@@ -109,21 +109,21 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities",
     "starting_score_by_seat": [
       16,
-      15,
-      15
+      16,
+      16
     ],
     "starting_development_by_seat": [
       11,
-      13,
-      12
+      12,
+      13
     ],
     "seed": 1000000002,
-    "save_file": "map1_3p_near_completed_cities/near_completed_cities/map_1/3_players/state-04d4af1c38a465fe.hansa",
-    "metadata_file": "map1_3p_near_completed_cities/near_completed_cities/map_1/3_players/state-04d4af1c38a465fe.json"
+    "save_file": "map1_3p_near_completed_cities/near_completed_cities/map_1/3_players/state-b2103919dcad3031.hansa",
+    "metadata_file": "map1_3p_near_completed_cities/near_completed_cities/map_1/3_players/state-b2103919dcad3031.json"
   },
   {
     "name": "map1_4p_near_score",
@@ -151,10 +151,10 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score",
     "starting_score_by_seat": [
-      16,
+      15,
       16,
       15,
       16
@@ -162,12 +162,12 @@
     "starting_development_by_seat": [
       7,
       9,
-      9,
+      7,
       9
     ],
     "seed": 1000000003,
-    "save_file": "map1_4p_near_score/near_score/map_1/4_players/state-7efad079e7a30b21.hansa",
-    "metadata_file": "map1_4p_near_score/near_score/map_1/4_players/state-7efad079e7a30b21.json"
+    "save_file": "map1_4p_near_score/near_score/map_1/4_players/state-e7924a8d348ee093.hansa",
+    "metadata_file": "map1_4p_near_score/near_score/map_1/4_players/state-e7924a8d348ee093.json"
   },
   {
     "name": "map1_4p_near_bonus_markers",
@@ -195,7 +195,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers",
     "starting_score_by_seat": [
       16,
@@ -210,8 +210,8 @@
       11
     ],
     "seed": 1000000004,
-    "save_file": "map1_4p_near_bonus_markers/near_bonus_markers/map_1/4_players/state-16c9d875b95ef364.hansa",
-    "metadata_file": "map1_4p_near_bonus_markers/near_bonus_markers/map_1/4_players/state-16c9d875b95ef364.json"
+    "save_file": "map1_4p_near_bonus_markers/near_bonus_markers/map_1/4_players/state-a39392bf17c5c31e.hansa",
+    "metadata_file": "map1_4p_near_bonus_markers/near_bonus_markers/map_1/4_players/state-a39392bf17c5c31e.json"
   },
   {
     "name": "map1_4p_near_completed_cities",
@@ -239,7 +239,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities+east_west",
     "starting_score_by_seat": [
       9,
@@ -254,8 +254,8 @@
       11
     ],
     "seed": 1000000005,
-    "save_file": "map1_4p_near_completed_cities/near_completed_cities/map_1/4_players/state-e8b876e28c01d224.hansa",
-    "metadata_file": "map1_4p_near_completed_cities/near_completed_cities/map_1/4_players/state-e8b876e28c01d224.json"
+    "save_file": "map1_4p_near_completed_cities/near_completed_cities/map_1/4_players/state-aa174520bdd17629.hansa",
+    "metadata_file": "map1_4p_near_completed_cities/near_completed_cities/map_1/4_players/state-aa174520bdd17629.json"
   },
   {
     "name": "map1_5p_near_score",
@@ -283,7 +283,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score+east_west",
     "starting_score_by_seat": [
       12,
@@ -300,8 +300,8 @@
       9
     ],
     "seed": 1000000006,
-    "save_file": "map1_5p_near_score/near_score/map_1/5_players/state-0f4db98901d45ee6.hansa",
-    "metadata_file": "map1_5p_near_score/near_score/map_1/5_players/state-0f4db98901d45ee6.json"
+    "save_file": "map1_5p_near_score/near_score/map_1/5_players/state-9bbca5b7064ce167.hansa",
+    "metadata_file": "map1_5p_near_score/near_score/map_1/5_players/state-9bbca5b7064ce167.json"
   },
   {
     "name": "map1_5p_near_bonus_markers",
@@ -329,7 +329,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers",
     "starting_score_by_seat": [
       16,
@@ -346,8 +346,8 @@
       9
     ],
     "seed": 1000000007,
-    "save_file": "map1_5p_near_bonus_markers/near_bonus_markers/map_1/5_players/state-db864955d3d3d073.hansa",
-    "metadata_file": "map1_5p_near_bonus_markers/near_bonus_markers/map_1/5_players/state-db864955d3d3d073.json"
+    "save_file": "map1_5p_near_bonus_markers/near_bonus_markers/map_1/5_players/state-490f0697aef9ce7d.hansa",
+    "metadata_file": "map1_5p_near_bonus_markers/near_bonus_markers/map_1/5_players/state-490f0697aef9ce7d.json"
   },
   {
     "name": "map1_5p_near_completed_cities",
@@ -375,25 +375,25 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities",
     "starting_score_by_seat": [
       16,
-      15,
       16,
-      15,
+      16,
+      16,
       16
     ],
     "starting_development_by_seat": [
-      13,
-      13,
-      11,
       12,
-      13
+      13,
+      12,
+      13,
+      12
     ],
     "seed": 1000000008,
-    "save_file": "map1_5p_near_completed_cities/near_completed_cities/map_1/5_players/state-5b4101d77452e0f8.hansa",
-    "metadata_file": "map1_5p_near_completed_cities/near_completed_cities/map_1/5_players/state-5b4101d77452e0f8.json"
+    "save_file": "map1_5p_near_completed_cities/near_completed_cities/map_1/5_players/state-dcba2972f8a2705b.hansa",
+    "metadata_file": "map1_5p_near_completed_cities/near_completed_cities/map_1/5_players/state-dcba2972f8a2705b.json"
   },
   {
     "name": "map2_3p_near_score",
@@ -421,21 +421,21 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score",
     "starting_score_by_seat": [
       15,
-      15,
+      16,
       16
     ],
     "starting_development_by_seat": [
       12,
-      13,
+      12,
       11
     ],
     "seed": 1000000009,
-    "save_file": "map2_3p_near_score/near_score/map_2/3_players/state-5b7c9a4e6ae131d9.hansa",
-    "metadata_file": "map2_3p_near_score/near_score/map_2/3_players/state-5b7c9a4e6ae131d9.json"
+    "save_file": "map2_3p_near_score/near_score/map_2/3_players/state-0b57374cc961281a.hansa",
+    "metadata_file": "map2_3p_near_score/near_score/map_2/3_players/state-0b57374cc961281a.json"
   },
   {
     "name": "map2_3p_near_bonus_markers",
@@ -463,7 +463,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers",
     "starting_score_by_seat": [
       16,
@@ -473,11 +473,11 @@
     "starting_development_by_seat": [
       9,
       11,
-      10
+      9
     ],
     "seed": 1000000010,
-    "save_file": "map2_3p_near_bonus_markers/near_bonus_markers/map_2/3_players/state-c4b145a6befb854e.hansa",
-    "metadata_file": "map2_3p_near_bonus_markers/near_bonus_markers/map_2/3_players/state-c4b145a6befb854e.json"
+    "save_file": "map2_3p_near_bonus_markers/near_bonus_markers/map_2/3_players/state-e60bf77352f5b818.hansa",
+    "metadata_file": "map2_3p_near_bonus_markers/near_bonus_markers/map_2/3_players/state-e60bf77352f5b818.json"
   },
   {
     "name": "map2_3p_near_completed_cities",
@@ -505,21 +505,21 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities+east_west",
     "starting_score_by_seat": [
-      1,
-      7,
-      9
+      14,
+      17,
+      11
     ],
     "starting_development_by_seat": [
-      13,
+      11,
       12,
       13
     ],
     "seed": 1000000011,
-    "save_file": "map2_3p_near_completed_cities/near_completed_cities/map_2/3_players/state-c3b9b7a419d29bd1.hansa",
-    "metadata_file": "map2_3p_near_completed_cities/near_completed_cities/map_2/3_players/state-c3b9b7a419d29bd1.json"
+    "save_file": "map2_3p_near_completed_cities/near_completed_cities/map_2/3_players/state-b8fd10de6f6132f6.hansa",
+    "metadata_file": "map2_3p_near_completed_cities/near_completed_cities/map_2/3_players/state-b8fd10de6f6132f6.json"
   },
   {
     "name": "map2_4p_near_score",
@@ -547,23 +547,23 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score+east_west",
     "starting_score_by_seat": [
-      4,
-      18,
+      2,
+      16,
       16,
       16
     ],
     "starting_development_by_seat": [
       11,
       11,
-      13,
+      11,
       11
     ],
     "seed": 1000000012,
-    "save_file": "map2_4p_near_score/near_score/map_2/4_players/state-cec9744e384889c1.hansa",
-    "metadata_file": "map2_4p_near_score/near_score/map_2/4_players/state-cec9744e384889c1.json"
+    "save_file": "map2_4p_near_score/near_score/map_2/4_players/state-b28318c18c1d3da1.hansa",
+    "metadata_file": "map2_4p_near_score/near_score/map_2/4_players/state-b28318c18c1d3da1.json"
   },
   {
     "name": "map2_4p_near_bonus_markers",
@@ -591,7 +591,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers",
     "starting_score_by_seat": [
       18,
@@ -606,8 +606,8 @@
       8
     ],
     "seed": 1000000013,
-    "save_file": "map2_4p_near_bonus_markers/near_bonus_markers/map_2/4_players/state-f261a20206736cd1.hansa",
-    "metadata_file": "map2_4p_near_bonus_markers/near_bonus_markers/map_2/4_players/state-f261a20206736cd1.json"
+    "save_file": "map2_4p_near_bonus_markers/near_bonus_markers/map_2/4_players/state-c2e740f9d8934df3.hansa",
+    "metadata_file": "map2_4p_near_bonus_markers/near_bonus_markers/map_2/4_players/state-c2e740f9d8934df3.json"
   },
   {
     "name": "map2_4p_near_completed_cities",
@@ -635,23 +635,23 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities",
     "starting_score_by_seat": [
       16,
-      16,
-      16,
+      15,
+      15,
       16
     ],
     "starting_development_by_seat": [
       11,
-      10,
-      10,
+      11,
+      11,
       11
     ],
     "seed": 1000000014,
-    "save_file": "map2_4p_near_completed_cities/near_completed_cities/map_2/4_players/state-bc019720558f54a6.hansa",
-    "metadata_file": "map2_4p_near_completed_cities/near_completed_cities/map_2/4_players/state-bc019720558f54a6.json"
+    "save_file": "map2_4p_near_completed_cities/near_completed_cities/map_2/4_players/state-9740d96fdc44fa17.hansa",
+    "metadata_file": "map2_4p_near_completed_cities/near_completed_cities/map_2/4_players/state-9740d96fdc44fa17.json"
   },
   {
     "name": "map2_5p_near_score",
@@ -679,25 +679,25 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score",
     "starting_score_by_seat": [
-      16,
       15,
       15,
       16,
-      15
+      15,
+      16
     ],
     "starting_development_by_seat": [
+      12,
       11,
-      9,
-      11,
-      9,
-      9
+      12,
+      12,
+      11
     ],
     "seed": 1000000015,
-    "save_file": "map2_5p_near_score/near_score/map_2/5_players/state-ebee1e85890958ac.hansa",
-    "metadata_file": "map2_5p_near_score/near_score/map_2/5_players/state-ebee1e85890958ac.json"
+    "save_file": "map2_5p_near_score/near_score/map_2/5_players/state-c40534a8d080befd.hansa",
+    "metadata_file": "map2_5p_near_score/near_score/map_2/5_players/state-c40534a8d080befd.json"
   },
   {
     "name": "map2_5p_near_bonus_markers",
@@ -725,25 +725,25 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers+east_west",
     "starting_score_by_seat": [
-      6,
-      15,
-      17,
-      17,
-      17
+      9,
+      14,
+      16,
+      19,
+      19
     ],
     "starting_development_by_seat": [
       9,
       7,
-      7,
-      7,
-      9
+      8,
+      8,
+      7
     ],
     "seed": 1000000016,
-    "save_file": "map2_5p_near_bonus_markers/near_bonus_markers/map_2/5_players/state-c5c2f3e02b863278.hansa",
-    "metadata_file": "map2_5p_near_bonus_markers/near_bonus_markers/map_2/5_players/state-c5c2f3e02b863278.json"
+    "save_file": "map2_5p_near_bonus_markers/near_bonus_markers/map_2/5_players/state-22fdaf39647c9639.hansa",
+    "metadata_file": "map2_5p_near_bonus_markers/near_bonus_markers/map_2/5_players/state-22fdaf39647c9639.json"
   },
   {
     "name": "map2_5p_near_completed_cities",
@@ -771,25 +771,25 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities",
     "starting_score_by_seat": [
       16,
+      15,
       16,
-      16,
-      16,
+      15,
       16
     ],
     "starting_development_by_seat": [
       13,
-      12,
       11,
       13,
-      12
+      11,
+      13
     ],
     "seed": 1000000017,
-    "save_file": "map2_5p_near_completed_cities/near_completed_cities/map_2/5_players/state-c4ee1eb49e60d65f.hansa",
-    "metadata_file": "map2_5p_near_completed_cities/near_completed_cities/map_2/5_players/state-c4ee1eb49e60d65f.json"
+    "save_file": "map2_5p_near_completed_cities/near_completed_cities/map_2/5_players/state-09c40cb386a64d97.hansa",
+    "metadata_file": "map2_5p_near_completed_cities/near_completed_cities/map_2/5_players/state-09c40cb386a64d97.json"
   },
   {
     "name": "map3_3p_near_score",
@@ -817,7 +817,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score+east_west",
     "starting_score_by_seat": [
       13,
@@ -830,8 +830,8 @@
       11
     ],
     "seed": 1000000018,
-    "save_file": "map3_3p_near_score/near_score/map_3/3_players/state-3ff688abfa92532c.hansa",
-    "metadata_file": "map3_3p_near_score/near_score/map_3/3_players/state-3ff688abfa92532c.json"
+    "save_file": "map3_3p_near_score/near_score/map_3/3_players/state-143b6729311e7c9a.hansa",
+    "metadata_file": "map3_3p_near_score/near_score/map_3/3_players/state-143b6729311e7c9a.json"
   },
   {
     "name": "map3_3p_near_bonus_markers",
@@ -859,7 +859,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers+britannia_wales",
     "starting_score_by_seat": [
       16,
@@ -872,8 +872,8 @@
       7
     ],
     "seed": 1000000019,
-    "save_file": "map3_3p_near_bonus_markers/near_bonus_markers/map_3/3_players/state-b0f6de43fdea753a.hansa",
-    "metadata_file": "map3_3p_near_bonus_markers/near_bonus_markers/map_3/3_players/state-b0f6de43fdea753a.json"
+    "save_file": "map3_3p_near_bonus_markers/near_bonus_markers/map_3/3_players/state-0ac0bb6e26edeff5.hansa",
+    "metadata_file": "map3_3p_near_bonus_markers/near_bonus_markers/map_3/3_players/state-0ac0bb6e26edeff5.json"
   },
   {
     "name": "map3_3p_near_completed_cities",
@@ -901,7 +901,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities",
     "starting_score_by_seat": [
       16,
@@ -914,8 +914,8 @@
       13
     ],
     "seed": 1000000020,
-    "save_file": "map3_3p_near_completed_cities/near_completed_cities/map_3/3_players/state-10fef7b0b3cf229c.hansa",
-    "metadata_file": "map3_3p_near_completed_cities/near_completed_cities/map_3/3_players/state-10fef7b0b3cf229c.json"
+    "save_file": "map3_3p_near_completed_cities/near_completed_cities/map_3/3_players/state-121f97a3cea65d29.hansa",
+    "metadata_file": "map3_3p_near_completed_cities/near_completed_cities/map_3/3_players/state-121f97a3cea65d29.json"
   },
   {
     "name": "map3_4p_near_score",
@@ -943,7 +943,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score+east_west+britannia_wales",
     "starting_score_by_seat": [
       6,
@@ -958,8 +958,8 @@
       11
     ],
     "seed": 1000000021,
-    "save_file": "map3_4p_near_score/near_score/map_3/4_players/state-138ab3c066cfdaf4.hansa",
-    "metadata_file": "map3_4p_near_score/near_score/map_3/4_players/state-138ab3c066cfdaf4.json"
+    "save_file": "map3_4p_near_score/near_score/map_3/4_players/state-93dfbf2524bc667e.hansa",
+    "metadata_file": "map3_4p_near_score/near_score/map_3/4_players/state-93dfbf2524bc667e.json"
   },
   {
     "name": "map3_4p_near_bonus_markers",
@@ -987,7 +987,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers+britannia_isle_of_man",
     "starting_score_by_seat": [
       19,
@@ -1002,8 +1002,8 @@
       11
     ],
     "seed": 1000000022,
-    "save_file": "map3_4p_near_bonus_markers/near_bonus_markers/map_3/4_players/state-4bf566c76db7fb0a.hansa",
-    "metadata_file": "map3_4p_near_bonus_markers/near_bonus_markers/map_3/4_players/state-4bf566c76db7fb0a.json"
+    "save_file": "map3_4p_near_bonus_markers/near_bonus_markers/map_3/4_players/state-4ceabd2c1881f1d5.hansa",
+    "metadata_file": "map3_4p_near_bonus_markers/near_bonus_markers/map_3/4_players/state-4ceabd2c1881f1d5.json"
   },
   {
     "name": "map3_4p_near_completed_cities",
@@ -1031,7 +1031,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities+britannia_scotland",
     "starting_score_by_seat": [
       16,
@@ -1046,8 +1046,8 @@
       13
     ],
     "seed": 1000000023,
-    "save_file": "map3_4p_near_completed_cities/near_completed_cities/map_3/4_players/state-1590c11b520887b9.hansa",
-    "metadata_file": "map3_4p_near_completed_cities/near_completed_cities/map_3/4_players/state-1590c11b520887b9.json"
+    "save_file": "map3_4p_near_completed_cities/near_completed_cities/map_3/4_players/state-42b1805245c775bf.hansa",
+    "metadata_file": "map3_4p_near_completed_cities/near_completed_cities/map_3/4_players/state-42b1805245c775bf.json"
   },
   {
     "name": "map3_5p_near_score",
@@ -1075,7 +1075,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_score+britannia_wales",
     "starting_score_by_seat": [
       14,
@@ -1092,8 +1092,8 @@
       9
     ],
     "seed": 1000000024,
-    "save_file": "map3_5p_near_score/near_score/map_3/5_players/state-f4fc3db9cb264730.hansa",
-    "metadata_file": "map3_5p_near_score/near_score/map_3/5_players/state-f4fc3db9cb264730.json"
+    "save_file": "map3_5p_near_score/near_score/map_3/5_players/state-943d8fcdf4549a3c.hansa",
+    "metadata_file": "map3_5p_near_score/near_score/map_3/5_players/state-943d8fcdf4549a3c.json"
   },
   {
     "name": "map3_5p_near_bonus_markers",
@@ -1121,7 +1121,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_bonus_markers+east_west+britannia_scotland",
     "starting_score_by_seat": [
       1,
@@ -1138,8 +1138,8 @@
       10
     ],
     "seed": 1000000025,
-    "save_file": "map3_5p_near_bonus_markers/near_bonus_markers/map_3/5_players/state-6c86d9809843e71c.hansa",
-    "metadata_file": "map3_5p_near_bonus_markers/near_bonus_markers/map_3/5_players/state-6c86d9809843e71c.json"
+    "save_file": "map3_5p_near_bonus_markers/near_bonus_markers/map_3/5_players/state-c8fc2cd1fc37ad72.hansa",
+    "metadata_file": "map3_5p_near_bonus_markers/near_bonus_markers/map_3/5_players/state-c8fc2cd1fc37ad72.json"
   },
   {
     "name": "map3_5p_near_completed_cities",
@@ -1167,7 +1167,7 @@
       8,
       20
     ],
-    "suite_version": 9,
+    "suite_version": 11,
     "scenario": "near_completed_cities+britannia_isle_of_man",
     "starting_score_by_seat": [
       19,
@@ -1184,8 +1184,8 @@
       9
     ],
     "seed": 1000000026,
-    "save_file": "map3_5p_near_completed_cities/near_completed_cities/map_3/5_players/state-1ad9fc07fcf5b64a.hansa",
-    "metadata_file": "map3_5p_near_completed_cities/near_completed_cities/map_3/5_players/state-1ad9fc07fcf5b64a.json"
+    "save_file": "map3_5p_near_completed_cities/near_completed_cities/map_3/5_players/state-5091ca7643eee3ef.hansa",
+    "metadata_file": "map3_5p_near_completed_cities/near_completed_cities/map_3/5_players/state-5091ca7643eee3ef.json"
   },
   {
     "name": "map1_3p_fresh_default",
@@ -1216,7 +1216,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1229,8 +1229,8 @@
       0
     ],
     "seed": 1000000054,
-    "save_file": "fresh_game/map_1/3_players/state-f2b9ae795848624c.hansa",
-    "metadata_file": "fresh_game/map_1/3_players/state-f2b9ae795848624c.json"
+    "save_file": "fresh_game/map_1/3_players/state-de678c5538b6f4e1.hansa",
+    "metadata_file": "fresh_game/map_1/3_players/state-de678c5538b6f4e1.json"
   },
   {
     "name": "map1_3p_fresh_all_promos",
@@ -1261,7 +1261,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1274,8 +1274,8 @@
       0
     ],
     "seed": 1000000055,
-    "save_file": "fresh_game/map_1/3_players/state-6a561ac390708af3.hansa",
-    "metadata_file": "fresh_game/map_1/3_players/state-6a561ac390708af3.json"
+    "save_file": "fresh_game/map_1/3_players/state-c2edf26b93ccac24.hansa",
+    "metadata_file": "fresh_game/map_1/3_players/state-c2edf26b93ccac24.json"
   },
   {
     "name": "map1_3p_fresh_mixed",
@@ -1306,7 +1306,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1319,8 +1319,8 @@
       0
     ],
     "seed": 1000000056,
-    "save_file": "fresh_game/map_1/3_players/state-8b0e5ba2aba04224.hansa",
-    "metadata_file": "fresh_game/map_1/3_players/state-8b0e5ba2aba04224.json"
+    "save_file": "fresh_game/map_1/3_players/state-fa8b1cc30619ca84.hansa",
+    "metadata_file": "fresh_game/map_1/3_players/state-fa8b1cc30619ca84.json"
   },
   {
     "name": "map1_4p_fresh_default",
@@ -1351,7 +1351,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1366,8 +1366,8 @@
       0
     ],
     "seed": 1000000057,
-    "save_file": "fresh_game/map_1/4_players/state-f01fe686f8c045d4.hansa",
-    "metadata_file": "fresh_game/map_1/4_players/state-f01fe686f8c045d4.json"
+    "save_file": "fresh_game/map_1/4_players/state-bbd84b46118b8326.hansa",
+    "metadata_file": "fresh_game/map_1/4_players/state-bbd84b46118b8326.json"
   },
   {
     "name": "map1_4p_fresh_all_promos",
@@ -1398,7 +1398,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1413,8 +1413,8 @@
       0
     ],
     "seed": 1000000058,
-    "save_file": "fresh_game/map_1/4_players/state-78a1ea2be99febf5.hansa",
-    "metadata_file": "fresh_game/map_1/4_players/state-78a1ea2be99febf5.json"
+    "save_file": "fresh_game/map_1/4_players/state-eef9ee67cb823f48.hansa",
+    "metadata_file": "fresh_game/map_1/4_players/state-eef9ee67cb823f48.json"
   },
   {
     "name": "map1_4p_fresh_mixed",
@@ -1445,7 +1445,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1460,8 +1460,8 @@
       0
     ],
     "seed": 1000000059,
-    "save_file": "fresh_game/map_1/4_players/state-6b5dccd5c9b8a558.hansa",
-    "metadata_file": "fresh_game/map_1/4_players/state-6b5dccd5c9b8a558.json"
+    "save_file": "fresh_game/map_1/4_players/state-009003a503dfee23.hansa",
+    "metadata_file": "fresh_game/map_1/4_players/state-009003a503dfee23.json"
   },
   {
     "name": "map1_5p_fresh_default",
@@ -1492,7 +1492,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1509,8 +1509,8 @@
       0
     ],
     "seed": 1000000060,
-    "save_file": "fresh_game/map_1/5_players/state-bfdfc514fc72e6cd.hansa",
-    "metadata_file": "fresh_game/map_1/5_players/state-bfdfc514fc72e6cd.json"
+    "save_file": "fresh_game/map_1/5_players/state-a3b24ae9b7149db1.hansa",
+    "metadata_file": "fresh_game/map_1/5_players/state-a3b24ae9b7149db1.json"
   },
   {
     "name": "map1_5p_fresh_all_promos",
@@ -1541,7 +1541,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1558,8 +1558,8 @@
       0
     ],
     "seed": 1000000061,
-    "save_file": "fresh_game/map_1/5_players/state-8eef2e1d0d25198f.hansa",
-    "metadata_file": "fresh_game/map_1/5_players/state-8eef2e1d0d25198f.json"
+    "save_file": "fresh_game/map_1/5_players/state-da91cf252079da87.hansa",
+    "metadata_file": "fresh_game/map_1/5_players/state-da91cf252079da87.json"
   },
   {
     "name": "map1_5p_fresh_mixed",
@@ -1590,7 +1590,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1607,8 +1607,8 @@
       0
     ],
     "seed": 1000000062,
-    "save_file": "fresh_game/map_1/5_players/state-2a80514069f8d27e.hansa",
-    "metadata_file": "fresh_game/map_1/5_players/state-2a80514069f8d27e.json"
+    "save_file": "fresh_game/map_1/5_players/state-6fabc4016da87d78.hansa",
+    "metadata_file": "fresh_game/map_1/5_players/state-6fabc4016da87d78.json"
   },
   {
     "name": "map2_3p_fresh_default",
@@ -1639,7 +1639,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1652,8 +1652,8 @@
       0
     ],
     "seed": 1000000063,
-    "save_file": "fresh_game/map_2/3_players/state-1e9f78c057bbab1d.hansa",
-    "metadata_file": "fresh_game/map_2/3_players/state-1e9f78c057bbab1d.json"
+    "save_file": "fresh_game/map_2/3_players/state-3c43f4e928cdaba0.hansa",
+    "metadata_file": "fresh_game/map_2/3_players/state-3c43f4e928cdaba0.json"
   },
   {
     "name": "map2_3p_fresh_all_promos",
@@ -1684,7 +1684,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1697,8 +1697,8 @@
       0
     ],
     "seed": 1000000064,
-    "save_file": "fresh_game/map_2/3_players/state-a3ca9c350511d5db.hansa",
-    "metadata_file": "fresh_game/map_2/3_players/state-a3ca9c350511d5db.json"
+    "save_file": "fresh_game/map_2/3_players/state-52188a9eb60d1a4f.hansa",
+    "metadata_file": "fresh_game/map_2/3_players/state-52188a9eb60d1a4f.json"
   },
   {
     "name": "map2_3p_fresh_mixed",
@@ -1729,7 +1729,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1742,8 +1742,8 @@
       0
     ],
     "seed": 1000000065,
-    "save_file": "fresh_game/map_2/3_players/state-2a2fba5b89fd888e.hansa",
-    "metadata_file": "fresh_game/map_2/3_players/state-2a2fba5b89fd888e.json"
+    "save_file": "fresh_game/map_2/3_players/state-71ef7d366c001ebf.hansa",
+    "metadata_file": "fresh_game/map_2/3_players/state-71ef7d366c001ebf.json"
   },
   {
     "name": "map2_4p_fresh_default",
@@ -1774,7 +1774,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1789,8 +1789,8 @@
       0
     ],
     "seed": 1000000066,
-    "save_file": "fresh_game/map_2/4_players/state-fe7f8e59350773bb.hansa",
-    "metadata_file": "fresh_game/map_2/4_players/state-fe7f8e59350773bb.json"
+    "save_file": "fresh_game/map_2/4_players/state-273c4ead59968e7c.hansa",
+    "metadata_file": "fresh_game/map_2/4_players/state-273c4ead59968e7c.json"
   },
   {
     "name": "map2_4p_fresh_all_promos",
@@ -1821,7 +1821,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1836,8 +1836,8 @@
       0
     ],
     "seed": 1000000067,
-    "save_file": "fresh_game/map_2/4_players/state-7ee2a0077075f0b7.hansa",
-    "metadata_file": "fresh_game/map_2/4_players/state-7ee2a0077075f0b7.json"
+    "save_file": "fresh_game/map_2/4_players/state-cf59d14585a46352.hansa",
+    "metadata_file": "fresh_game/map_2/4_players/state-cf59d14585a46352.json"
   },
   {
     "name": "map2_4p_fresh_mixed",
@@ -1868,7 +1868,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1883,8 +1883,8 @@
       0
     ],
     "seed": 1000000068,
-    "save_file": "fresh_game/map_2/4_players/state-0e45e67810fa4af9.hansa",
-    "metadata_file": "fresh_game/map_2/4_players/state-0e45e67810fa4af9.json"
+    "save_file": "fresh_game/map_2/4_players/state-05f81916b0e6fe6e.hansa",
+    "metadata_file": "fresh_game/map_2/4_players/state-05f81916b0e6fe6e.json"
   },
   {
     "name": "map2_5p_fresh_default",
@@ -1915,7 +1915,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1932,8 +1932,8 @@
       0
     ],
     "seed": 1000000069,
-    "save_file": "fresh_game/map_2/5_players/state-8af3468bb3f2e6e4.hansa",
-    "metadata_file": "fresh_game/map_2/5_players/state-8af3468bb3f2e6e4.json"
+    "save_file": "fresh_game/map_2/5_players/state-c52a9dc5792e720c.hansa",
+    "metadata_file": "fresh_game/map_2/5_players/state-c52a9dc5792e720c.json"
   },
   {
     "name": "map2_5p_fresh_all_promos",
@@ -1964,7 +1964,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -1981,8 +1981,8 @@
       0
     ],
     "seed": 1000000070,
-    "save_file": "fresh_game/map_2/5_players/state-591c05a18f6742bc.hansa",
-    "metadata_file": "fresh_game/map_2/5_players/state-591c05a18f6742bc.json"
+    "save_file": "fresh_game/map_2/5_players/state-8828aec5f613879d.hansa",
+    "metadata_file": "fresh_game/map_2/5_players/state-8828aec5f613879d.json"
   },
   {
     "name": "map2_5p_fresh_mixed",
@@ -2013,7 +2013,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2030,8 +2030,8 @@
       0
     ],
     "seed": 1000000071,
-    "save_file": "fresh_game/map_2/5_players/state-52f273c5fd3e1d7c.hansa",
-    "metadata_file": "fresh_game/map_2/5_players/state-52f273c5fd3e1d7c.json"
+    "save_file": "fresh_game/map_2/5_players/state-e414f254a8ba6643.hansa",
+    "metadata_file": "fresh_game/map_2/5_players/state-e414f254a8ba6643.json"
   },
   {
     "name": "map3_3p_fresh_default",
@@ -2062,7 +2062,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2075,8 +2075,8 @@
       0
     ],
     "seed": 1000000072,
-    "save_file": "fresh_game/map_3/3_players/state-913146e945e6dddc.hansa",
-    "metadata_file": "fresh_game/map_3/3_players/state-913146e945e6dddc.json"
+    "save_file": "fresh_game/map_3/3_players/state-46d3863062c6c074.hansa",
+    "metadata_file": "fresh_game/map_3/3_players/state-46d3863062c6c074.json"
   },
   {
     "name": "map3_3p_fresh_all_promos",
@@ -2107,7 +2107,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2120,8 +2120,8 @@
       0
     ],
     "seed": 1000000073,
-    "save_file": "fresh_game/map_3/3_players/state-ce69f02313752b61.hansa",
-    "metadata_file": "fresh_game/map_3/3_players/state-ce69f02313752b61.json"
+    "save_file": "fresh_game/map_3/3_players/state-c74577c6c2b7b234.hansa",
+    "metadata_file": "fresh_game/map_3/3_players/state-c74577c6c2b7b234.json"
   },
   {
     "name": "map3_3p_fresh_mixed",
@@ -2152,7 +2152,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2165,8 +2165,8 @@
       0
     ],
     "seed": 1000000074,
-    "save_file": "fresh_game/map_3/3_players/state-4ee4f8a6fe07a526.hansa",
-    "metadata_file": "fresh_game/map_3/3_players/state-4ee4f8a6fe07a526.json"
+    "save_file": "fresh_game/map_3/3_players/state-884d63715bd8ca89.hansa",
+    "metadata_file": "fresh_game/map_3/3_players/state-884d63715bd8ca89.json"
   },
   {
     "name": "map3_4p_fresh_default",
@@ -2197,7 +2197,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2212,8 +2212,8 @@
       0
     ],
     "seed": 1000000075,
-    "save_file": "fresh_game/map_3/4_players/state-4000c8591dda2978.hansa",
-    "metadata_file": "fresh_game/map_3/4_players/state-4000c8591dda2978.json"
+    "save_file": "fresh_game/map_3/4_players/state-1a94b08229812486.hansa",
+    "metadata_file": "fresh_game/map_3/4_players/state-1a94b08229812486.json"
   },
   {
     "name": "map3_4p_fresh_all_promos",
@@ -2244,7 +2244,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2259,8 +2259,8 @@
       0
     ],
     "seed": 1000000076,
-    "save_file": "fresh_game/map_3/4_players/state-ed9af0082cc2898f.hansa",
-    "metadata_file": "fresh_game/map_3/4_players/state-ed9af0082cc2898f.json"
+    "save_file": "fresh_game/map_3/4_players/state-d1905c7c94ac2a74.hansa",
+    "metadata_file": "fresh_game/map_3/4_players/state-d1905c7c94ac2a74.json"
   },
   {
     "name": "map3_4p_fresh_mixed",
@@ -2291,7 +2291,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2306,8 +2306,8 @@
       0
     ],
     "seed": 1000000077,
-    "save_file": "fresh_game/map_3/4_players/state-8656db9572494c6c.hansa",
-    "metadata_file": "fresh_game/map_3/4_players/state-8656db9572494c6c.json"
+    "save_file": "fresh_game/map_3/4_players/state-721038aa29ad22ea.hansa",
+    "metadata_file": "fresh_game/map_3/4_players/state-721038aa29ad22ea.json"
   },
   {
     "name": "map3_5p_fresh_default",
@@ -2338,7 +2338,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2355,8 +2355,8 @@
       0
     ],
     "seed": 1000000078,
-    "save_file": "fresh_game/map_3/5_players/state-ae50608a5da572db.hansa",
-    "metadata_file": "fresh_game/map_3/5_players/state-ae50608a5da572db.json"
+    "save_file": "fresh_game/map_3/5_players/state-0ae6afa9cfe981bf.hansa",
+    "metadata_file": "fresh_game/map_3/5_players/state-0ae6afa9cfe981bf.json"
   },
   {
     "name": "map3_5p_fresh_all_promos",
@@ -2387,7 +2387,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2404,8 +2404,8 @@
       0
     ],
     "seed": 1000000079,
-    "save_file": "fresh_game/map_3/5_players/state-495e68e1608b07c0.hansa",
-    "metadata_file": "fresh_game/map_3/5_players/state-495e68e1608b07c0.json"
+    "save_file": "fresh_game/map_3/5_players/state-b2edec5183e17bfe.hansa",
+    "metadata_file": "fresh_game/map_3/5_players/state-b2edec5183e17bfe.json"
   },
   {
     "name": "map3_5p_fresh_mixed",
@@ -2436,7 +2436,7 @@
       1,
       1
     ],
-    "suite_version": 10,
+    "suite_version": 11,
     "scenario": "fresh_game",
     "starting_score_by_seat": [
       0,
@@ -2453,7 +2453,7 @@
       0
     ],
     "seed": 1000000080,
-    "save_file": "fresh_game/map_3/5_players/state-2b6a70506dc4aaa1.hansa",
-    "metadata_file": "fresh_game/map_3/5_players/state-2b6a70506dc4aaa1.json"
+    "save_file": "fresh_game/map_3/5_players/state-f253da50d447921a.hansa",
+    "metadata_file": "fresh_game/map_3/5_players/state-f253da50d447921a.json"
   }
 ]
