@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import random
-from pathlib import Path
 
 import pygame
 import torch
 
-from ai.ai_model import SHARED_MODEL_FILE, HansaNN
+from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
@@ -21,7 +20,7 @@ from game.action_schema import (
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
 )
-from game.game_config import PlayerControl, choose_ranked_ai_action
+from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import save_game
 from game.structured_actions import (
     ControlInteraction,
@@ -152,12 +151,13 @@ class GameWindow:
             return
         try:
             if self.suggestion_model is None:
-                model_path = Path(__file__).resolve().parents[1] / SHARED_MODEL_FILE
-                if not model_path.is_file():
-                    self.suggestion = "Install trusted hansa_nn_model.pth"
-                    return
                 model = self.game.ai_model
                 if model is None:
+                    try:
+                        model_path = ai_model_path()
+                    except ValueError:
+                        self.suggestion = "Install trusted hansa_nn_model.pth"
+                        return
                     model = HansaNN()
                     model.load_model(model_path)
                 self.suggestion_model = model
