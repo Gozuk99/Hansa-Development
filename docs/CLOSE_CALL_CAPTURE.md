@@ -18,7 +18,9 @@ runner-up. Q is a model return estimate in its training units, **not a percent
 or win probability**. Threshold 2 is illustrative, not calibrated. Use
 `--min-best-q` if you have a calibrated minimum value. Every legal choice is
 scored without sampling or noise; engine-recognized aliases are averaged and
-each alias retains its structured action.
+each alias retains its structured action and its own `raw_q` from that same
+inference pass. The group mean determines the rank and top gap. Previously
+saved captures may have group means only; repeats do not rewrite discovery.
 
 The pilot only inspects nonterminal normal action phases. A position must be
 within the configured gap of the engine's score goal (`--score-gap`, default 4),
