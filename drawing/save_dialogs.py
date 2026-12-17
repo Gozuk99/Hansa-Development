@@ -1,4 +1,4 @@
-"""Native file pickers for exact Hansa save files."""
+"""Native file pickers for Hansa saves and exports."""
 
 from __future__ import annotations
 
@@ -37,6 +37,24 @@ def choose_save_file(game) -> Path | None:
             initialfile=suggested_save_name(game),
             defaultextension=SAVE_EXTENSION,
             filetypes=(("Hansa saved games", f"*{SAVE_EXTENSION}"),),
+        )
+    finally:
+        root.destroy()
+    return Path(filename) if filename else None
+
+
+def choose_htn_file() -> Path | None:
+    from tkinter import filedialog
+
+    root = _dialog_root()
+    try:
+        filename = filedialog.asksaveasfilename(
+            parent=root,
+            title="Export Completed Game as HTN",
+            initialdir=_initial_directory(),
+            initialfile="game.htn",
+            defaultextension=".htn",
+            filetypes=(("Hansa Teutonica Notation", "*.htn"),),
         )
     finally:
         root.destroy()

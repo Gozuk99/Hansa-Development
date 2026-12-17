@@ -13,7 +13,7 @@ from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, redraw_window
-from drawing.save_dialogs import choose_save_file
+from drawing.save_dialogs import choose_htn_file, choose_save_file
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
@@ -34,8 +34,9 @@ from map_data.constants import TAN
 
 
 class GameWindow:
-    def __init__(self, game):
+    def __init__(self, game, *, record_htn=False):
         self.game = game
+        self._htn_actions = [] if record_htn else None
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
         self.display = ScaledDisplay((self.width, self.height), "Hansa Teutonica")
@@ -54,12 +55,19 @@ class GameWindow:
         self.action_rects: list[tuple[pygame.Rect, int]] = []
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
+        self.htn_rect = pygame.Rect(0, 0, 0, 0)
+        self.htn_status = ""
         self.suggest_rect = pygame.Rect(0, 0, 0, 0)
         self.suggestion = ()
         self.suggestion_model = None
         self.layout = None
         self.show_score_panel = False
         self.score_panel_seat = 0
+
+    def _apply_action(self, index):
+        self.game.apply_action(index)
+        if self._htn_actions is not None:
+            self._htn_actions.append(index)
 
     def legal_actions(self) -> list[int]:
         return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
@@ -111,6 +119,17 @@ class GameWindow:
                         self.font.render(status, True, (30, 25, 20)),
                         (panel.x + 10, panel.y + 326 + row * 18),
                     )
+
+        self.htn_rect = pygame.Rect(0, 0, 0, 0)
+        if self.game.game_end:
+            self.htn_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
+            pygame.draw.rect(self.screen, (70, 110, 75), self.htn_rect, border_radius=5)
+            label = self.font.render("Export HTN…", True, (255, 255, 255))
+            self.screen.blit(label, label.get_rect(center=self.htn_rect.center))
+            status = fit_text(self.font, self.htn_status, panel.width - 20)
+            self.screen.blit(
+                self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
+            )
 
         if not actions:
             return
@@ -251,6 +270,53 @@ class GameWindow:
             self.save_status = f"Save failed: {error}"
         else:
             self.save_status = f"Saved: {saved_path.name}"
+
+    def export_completed_htn(self):
+        from game.game_runner import ReplayRecord
+        from notation.export_base import _public_outcome, export_base_game
+        from notation.export_file import write_htn
+        from notation.htn import HTNError, parse
+        from notation.replay import replay
+
+        if not self.game.game_end:
+            self.htn_status = "HTN export requires a finished game"
+            return
+        if self._htn_actions is None:
+            self.htn_status = "Start a fresh standard Base game to export"
+            return
+        try:
+            record = ReplayRecord(
+                self.game.map_num, len(self.game.players), self.game.seed, tuple(self._htn_actions)
+            )
+            text = export_base_game(record)
+            imported = replay(parse(text)).game
+
+            def finished_result(game):
+                return (
+                    tuple(player.final_score for player in game.players),
+                    tuple(player.order for player in game.end_the_game()),
+                )
+
+            if _public_outcome(imported) != _public_outcome(self.game) or finished_result(
+                imported
+            ) != finished_result(self.game):
+                raise HTNError("Replay does not match the finished game")
+            try:
+                filename = choose_htn_file()
+            except Exception as error:
+                raise HTNError(f"Couldn't open the file picker: {error}") from error
+            if filename is None:
+                return
+            if filename.suffix.lower() != ".htn":
+                self.htn_status = "Use a .htn filename"
+                return
+            write_htn(filename, text)
+        except FileExistsError:
+            self.htn_status = "HTN export won't overwrite an existing file"
+        except (HTNError, OSError, RuntimeError) as error:
+            self.htn_status = f"HTN export failed: {error}"
+        else:
+            self.htn_status = f"HTN saved: {filename.name}"
 
     @property
     def acting_player(self):
@@ -445,6 +511,13 @@ class GameWindow:
                 ):
                     self.save_current_game()
                 elif (
+                    self.game.game_end
+                    and event.type == pygame.MOUSEBUTTONUP
+                    and event.button == 1
+                    and self.htn_rect.collidepoint(self.display.to_logical(event.pos))
+                ):
+                    self.export_completed_htn()
+                elif (
                     control.is_human
                     and not action_applied
                     and event.type == pygame.KEYDOWN
@@ -463,10 +536,10 @@ class GameWindow:
                             (action for action in controls if action in actions), None
                         )
                         if control_action is not None:
-                            self.game.apply_action(control_action)
+                            self._apply_action(control_action)
                             action_applied = True
                     elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        self.game.apply_action(actions[self.selected % len(actions)])
+                        self._apply_action(actions[self.selected % len(actions)])
                         action_applied = True
                 elif (
                     control.is_human
@@ -481,12 +554,12 @@ class GameWindow:
                         continue
                     action = self.action_for_click(position, event.button, actions)
                     if action is not None:
-                        self.game.apply_action(action)
+                        self._apply_action(action)
                         action_applied = True
 
             if action_applied:
                 self.suggestion = ()
 
             if running and not control.is_human and not self.game.game_end and actions:
-                self.game.apply_ai_action(self.choose_ai_action(actions))
+                self._apply_action(self.choose_ai_action(actions))
             self.clock.tick(30)
