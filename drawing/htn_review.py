@@ -1,6 +1,6 @@
 """Read-only board review. Never dispatch imported games to the play loop."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 
@@ -23,6 +23,7 @@ class HTNReview:
     missions: dict | None
     through: int
     result: Replay
+    item: int | None = None
 
     @classmethod
     def open(cls, text, through=None, missions=None):
@@ -33,10 +34,32 @@ class HTNReview:
             record, missions, through, replay(record, through_turn=through, missions=missions)
         )
 
-    def seek(self, through):
+    @property
+    def items(self):
+        return self.record.turns[self.through - 1].items if self.through else ()
+
+    @property
+    def items_shown(self):
+        return len(self.items) if self.item is None else self.item
+
+    def seek(self, through, *, item=None):
+        record = self.record
+        if item is not None:
+            if not 1 <= through <= len(record.turns):
+                raise HTNError("Select a recorded turn before stepping through actions")
+            turn = record.turns[through - 1]
+            if not 0 <= item <= len(turn.items):
+                raise HTNError("Action is outside the selected turn")
+            # Include the header at step zero: it can end the preceding turn implicitly.
+            record = replace(
+                record,
+                turns=record.turns[: through - 1] + (replace(turn, items=turn.items[:item]),),
+            )
+
         # A failed replay must leave both the board and the cursor at the last good position.
-        self.result = replay(self.record, through_turn=through, missions=self.missions)
+        self.result = replay(record, through_turn=through, missions=self.missions)
         self.through = through
+        self.item = item
 
 
 def import_dialog():
@@ -169,15 +192,22 @@ class ReviewWindow:
             # A missing or incompatible local checkpoint shouldn't prevent board review.
             self.error = f"AI unavailable: {error}"
 
-    def seek(self, through):
-        if not 0 <= through <= len(self.review.record.turns) or through == self.review.through:
+    def seek(self, through, *, item=None):
+        if not 0 <= through <= len(self.review.record.turns):
+            return
+        if (through, item) == (self.review.through, self.review.item):
             return
         try:
-            self.review.seek(through)
+            self.review.seek(through, item=item)
         except HTNError as error:
             self.error = f"Still at {self.review.through}. {error}"
         else:
             self.refresh()
+
+    def step_item(self, delta):
+        count = self.review.items_shown + delta
+        if self.review.through and 0 <= count <= len(self.review.items):
+            self.seek(self.review.through, item=count)
 
     def highlight(self, index):
         game = self.review.result.game
@@ -228,6 +258,10 @@ class ReviewWindow:
         self.button("back", "Menu", x + 382, 16, 128)
         count = len(self.review.record.turns)
         self.text(f"Recorded turns: {self.review.through} / {count}", x, 82, self.title)
+        if self.review.through:
+            shown = self.review.items_shown
+            choice = self.review.items[shown - 1].text if shown else "Start of turn"
+            self.text(f"Item {shown}/{len(self.review.items)}: {choice}", x, 116, self.small, MUTED)
         self.button("previous", "< Previous", x, 140, 166, self.review.through > 0)
         self.button("next", "Next >", x + 176, 140, 158, self.review.through < count)
         self.button("last", "Latest", x + 344, 140, 166, self.review.through < count)
@@ -282,6 +316,7 @@ class ReviewWindow:
             self.text("Go back a turn to see AI suggestions.", x, y, self.font, GREEN, lines=2)
         if self.error:
             self.text(self.error, x, self.height - 170, self.small, ERROR, lines=5)
+        self.text("[ / ]: step within the selected turn", x, self.height - 72, self.small, MUTED)
         self.text(
             "Left / Right: turn     Up / Down: choice     Esc: menu",
             x,
@@ -310,6 +345,8 @@ class ReviewWindow:
                         pygame.K_HOME: "first",
                         pygame.K_END: "last",
                     }.get(event.key)
+                    if event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                        self.step_item(-1 if event.key == pygame.K_LEFTBRACKET else 1)
                     if self.choices and event.key in (pygame.K_UP, pygame.K_DOWN):
                         delta = 1 if event.key == pygame.K_DOWN else -1
                         self.selected = (self.selected + delta) % len(self.choices)
