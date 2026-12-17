@@ -23,6 +23,21 @@ def _question_kind(question):
     raise ValueError(f"For now, try “{_COUNT}” or “{_WINS}”")
 
 
+def _replay_key(record):
+    # Match notation.setup's optional defaults. Retain all other headers rather
+    # than guessing whether a distinguishing tag identifies a separate game.
+    headers = {"Ruleset": "HTBB-1", "StartSeat": "1", **record.headers}
+    # Marker assignments are keyed by route, not by their order in the header.
+    headers["Markers"] = " ".join(sorted(headers["Markers"].split()))
+    return (
+        tuple(sorted(headers.items())),
+        tuple(
+            (turn.number, turn.seat, tuple(item.text for item in turn.items))
+            for turn in record.turns
+        ),
+    )
+
+
 def answer_question(folder, question):
     kind = _question_kind(question)
     files = []
@@ -48,20 +63,15 @@ def answer_question(folder, question):
                 excluded += 1
                 continue
             record = parse(data.decode("utf-8-sig"))
-            # Same headers and moves, ignoring annotations and source locations.
-            key = (
-                tuple(sorted(record.headers.items())),
-                tuple(
-                    (turn.number, turn.seat, tuple(item.text for item in turn.items))
-                    for turn in record.turns
-                ),
-            )
-            if key in seen:
-                duplicates += 1
-                continue
+            # Validate before deduplication: an unsupported input is not a copy
+            # of a valid game merely because their moves or apparent setup match.
             result = replay(record)
+            key = _replay_key(record)
         except (OSError, UnicodeError, HTNError):
             excluded += 1
+            continue
+        if key in seen:
+            duplicates += 1
             continue
         seen.add(key)
         game = result.game
