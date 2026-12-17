@@ -19,6 +19,7 @@ from drawing.drawing_utils import (
     redraw_window,
 )
 from drawing.game_window import GameWindow
+from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import GameConfiguration, PlayerControl
 
 
@@ -173,7 +174,11 @@ class DrawingTests(unittest.TestCase):
                 ],
             ),
             patch.object(window, "_rank_legal_actions", return_value=[(a, 0.0) for a in legal]),
-            patch.object(window.display, "to_logical", side_effect=lambda point: point),
+            patch.object(
+                window.display,
+                "to_logical",
+                side_effect=lambda point: (point[0] + WIN_ODDS_WIDTH, point[1]),
+            ),
         ):
             window.run()
         self.assertTrue(window.show_score_panel)
