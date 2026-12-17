@@ -121,6 +121,8 @@ def _missions(game, header, start, mapping):
 def setup(headers, missions):
     if "Position" in headers:
         raise HTNError("HTN-POS starts are not supported; provide the initial setup and history")
+    if "SilverPool" in headers:
+        raise HTNError("Custom SilverPool is not supported; provide a standard marker pool")
     if headers.get("Ruleset", "HTBB-1") != "HTBB-1":
         raise HTNError("Unsupported HTN ruleset")
     if headers["Board"] not in BOARDS:
@@ -135,6 +137,8 @@ def setup(headers, missions):
     modules = headers["Modules"]
     if modules not in ("-", "MC", "EF", "MC+EF") or any("promo" in key.lower() for key in headers):
         raise HTNError("Unsupported modules (promo markers are not supported)")
+    if "MC" in modules and map_num != 1:
+        raise HTNError("Mission Cards are supported only on the Base map")
     if ("EF" in modules) != ("Favours" in headers) or ("MC" in modules) != ("Missions" in headers):
         raise HTNError("Missions/Favours headers do not match Modules")
     game = create_headless_game(
