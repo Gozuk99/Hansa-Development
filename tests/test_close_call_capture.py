@@ -415,6 +415,79 @@ class CaptureCloseCallTests(unittest.TestCase):
                 expected_q,
             )
 
+    def test_lists_verified_late_steps_without_model_or_output(self):
+        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self._archive(root, witness.game, witness.action_indices)
+            original_files = set(root.rglob("*"))
+            listing = [
+                "--evaluation-record",
+                str(archive),
+                "--list-late-steps",
+                "--max-inputs",
+                "1",
+            ]
+            with patch("ai.ai_model.HansaNN") as model, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(main(listing), 0)
+            model.assert_not_called()
+            steps = json.loads(stdout.getvalue())
+            self.assertEqual(len(steps), 1)
+            self.assertEqual(steps[0]["after_interactions"], 0)
+            self.assertIn("near_score_limit", steps[0]["reasons"])
+            self.assertEqual(set(root.rglob("*")), original_files)
+
+            with redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(main(listing[:-2]), 0)
+            all_steps = json.loads(stdout.getvalue())
+            # The three intermediate decisions are Move responses, not normal actions.
+            self.assertEqual(
+                [item["after_interactions"] for item in all_steps],
+                [0, len(witness.action_indices) - 1],
+            )
+            self.assertEqual(all_steps[0], steps[0])
+
+            for options in (
+                ["--list-late-steps"],
+                listing + ["--after-interactions", "0"],
+                listing + ["some-save.hansa"],
+                listing + ["--max-inputs", "0"],
+            ):
+                with (
+                    self.subTest(options=options),
+                    redirect_stdout(io.StringIO()) as stdout,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    main(options)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), "")
+
+            invalid = self._archive(root, witness.game, witness.action_indices[:-1])
+            listing[1] = str(invalid)
+            with (
+                patch("ai.ai_model.HansaNN") as model,
+                redirect_stdout(io.StringIO()) as stdout,
+                self.assertRaises(SystemExit) as error,
+            ):
+                main(listing)
+            model.assert_not_called()
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_late_step_listing_rejects_invalid_archive_fields_without_a_traceback(self):
+        options = ["--evaluation-record", "unused.json.gz", "--list-late-steps"]
+        with (
+            patch.object(Path, "read_bytes", return_value=b"fixture"),
+            patch("tools.capture_close_calls.load_evaluation_record", return_value=({}, None)),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            main(options)
+        self.assertEqual(exit_status.exception.code, 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("Evaluation archive has invalid or missing fields", errors.getvalue())
+
     def test_evaluation_bridge_rejects_partial_corrupt_and_mission_inputs_before_scoring(self):
         witness = generate_near_term_win(14_000_042, max_attempts=2)
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):

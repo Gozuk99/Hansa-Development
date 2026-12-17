@@ -80,7 +80,7 @@ def review(path, *, step=None, emit=print):
     return replay_record(record, game, step=step, emit=emit)
 
 
-def replay_record(record, game, *, step=None, emit=print):
+def replay_record(record, game, *, step=None, emit=print, before_interaction=None):
     """Replay a loaded record and verify its recorded result."""
     trace = record["action_trace"]
     stop = len(trace) if step is None else step
@@ -91,6 +91,8 @@ def replay_record(record, game, *, step=None, emit=print):
     for number, index in enumerate(trace[:stop], 1):
         if type(index) is not int or game.game_end:
             raise ValueError(f"Unexpected interaction at step {number}")
+        if before_interaction is not None:
+            before_interaction(number - 1, game)
         if emit is None:
             game.apply_ai_action(index)
             continue
