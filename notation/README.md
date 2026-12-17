@@ -63,6 +63,8 @@ latest position, or enter a turn number (0 for setup). For mission games use
 **Mission IDs JSON** to select the same mapping as the CLI.
 
 - Left / Right: step by recorded turn. Home / End: setup / latest.
+- `[` / `]`: step through the selected turn's recorded HTN items, including
+  grouped responses. Item 0 shows the board at the start of that turn.
 - Click a suggestion or use Up / Down to highlight its post or route.
   A choice like Income has no location. Nothing is played.
 - The white outline and **TO ACT** identify who makes the next choice,
