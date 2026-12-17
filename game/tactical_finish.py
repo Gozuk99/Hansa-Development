@@ -63,9 +63,7 @@ def _outcomes(game, actions, stopped, can_expand, *, empty_green_only=False):
                 continue
             if (
                 empty_green_only
-                and cities[choice.city_interaction_slot - GREEN_CITY_SLOT_START][
-                    0
-                ].city_is_full()
+                and cities[choice.city_interaction_slot - GREEN_CITY_SLOT_START][0].city_is_full()
             ):
                 continue
             if not can_expand():
@@ -161,18 +159,14 @@ def _lines(game, stopped):
         (
             slot,
             route,
-            PieceShape.MERCHANT
-            if post.owner_piece_shape == "circle"
-            else PieceShape.TRADER,
+            PieceShape.MERCHANT if post.owner_piece_shape == "circle" else PieceShape.TRADER,
         )
         for slot, (route, post) in enumerate(catalogue)
         if post.owner is actor
     ]
     targets = sorted(
         enumerate(routes),
-        key=lambda pair: -sum(
-            city.determine_controller() is actor for city in pair[1].cities
-        ),
+        key=lambda pair: -sum(city.determine_controller() is actor for city in pair[1].cities),
     )
     stock_lines = []
     for route_slot, route in targets:
@@ -180,9 +174,7 @@ def _lines(game, stopped):
             return
         if route.bonus_marker is not None or route.has_permanent_bm_type:
             continue
-        if any(
-            post.owner is not None and post.owner is not actor for post in route.posts
-        ):
+        if any(post.owner is not None and post.owner is not actor for post in route.posts):
             continue
         empty = [
             (slot, post)
@@ -241,9 +233,7 @@ def _green_move_lines(game, route_slot, office, prefix, stopped):
         (
             slot,
             source,
-            PieceShape.MERCHANT
-            if post.owner_piece_shape == "circle"
-            else PieceShape.TRADER,
+            PieceShape.MERCHANT if post.owner_piece_shape == "circle" else PieceShape.TRADER,
         )
         for slot, (source, post) in enumerate(catalogue)
         if post.owner is actor
@@ -282,9 +272,7 @@ def _double_green(game, stopped, can_expand):
     route = routes[route_slot]
     actor = game.current_player
     seat = game.current_player_index
-    if route.bonus_marker is not None or any(
-        post.owner is not None for post in route.posts
-    ):
+    if route.bonus_marker is not None or any(post.owner is not None for post in route.posts):
         return None
     if any(
         sum(office.controller is None for office in city.offices) != 1
@@ -300,9 +288,7 @@ def _double_green(game, stopped, can_expand):
         prefix = (grant,)
     for office in (2, 1):
         for first in _green_move_lines(game, route_slot, office, prefix, stopped):
-            for branch, trace in _outcomes(
-                game, first, stopped, can_expand, empty_green_only=True
-            ):
+            for branch, trace in _outcomes(game, first, stopped, can_expand, empty_green_only=True):
                 if branch.game_end:
                     result = _finished(branch, seat, trace)
                     if result is not None:
@@ -316,9 +302,7 @@ def _double_green(game, stopped, can_expand):
                     or branch.current_player.actions_remaining < 2
                 ):
                     continue
-                for second in _green_move_lines(
-                    branch, route_slot, 3 - office, (), stopped
-                ):
+                for second in _green_move_lines(branch, route_slot, 3 - office, (), stopped):
                     for end, suffix in _outcomes(
                         branch, second, stopped, can_expand, empty_green_only=True
                     ):
@@ -330,11 +314,7 @@ def _double_green(game, stopped, can_expand):
 
 def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.4):
     """Try a Claim, one Move, or a stock fill before Claim, with at most one grant."""
-    if (
-        game.game_end
-        or game.turn_phase is not TurnPhase.ACTIONS
-        or game.use_mission_cards
-    ):
+    if game.game_end or game.turn_phase is not TurnPhase.ACTIONS or game.use_mission_cards:
         return None
     deadline = monotonic() + max_seconds
 

@@ -1,4 +1,4 @@
-"""Small, model-free estimates under the Hansa progress policy (not calibrated odds)."""
+"""Verify same-turn finishes and summarize public scores off the live board."""
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -7,11 +7,7 @@ from random import Random
 from threading import Event
 from time import monotonic
 
-from game.game_runner import legal_action_indices, select_progress_action
 from game.tactical_finish import TacticalFinish, find_tactical_finish
-
-TRIALS = 8
-MAX_ACTIONS = 800
 
 
 @dataclass(frozen=True)
@@ -48,44 +44,19 @@ def snapshot_for_rollout(game):
     return snapshot
 
 
-def winner_orders(snapshot, trial_seed, max_actions, stop):
-    game = deepcopy(snapshot)
-    draw_rng = Random(trial_seed)
-    game.rng = game.selected_map.rng = draw_rng
-    draw_rng.shuffle(game.selected_map.bonus_marker_pool)
-    policy_rng = Random(trial_seed ^ 0x10000)
-    for _ in range(max_actions):
-        if game.game_end or (stop is not None and stop.is_set()):
-            break
-        legal = legal_action_indices(game)
-        if not legal:
-            break
-        game.apply_action(select_progress_action(game, legal, policy_rng))
-    return tuple(p.order for p in game.end_the_game()) if game.game_end else ()
-
-
-def run_rollouts(snapshot, revision, *, seed=0, trials=TRIALS, max_actions=MAX_ACTIONS, stop=None):
-    """Safe to run in a background worker; report no estimate if any trial is capped."""
-    if snapshot.use_emperors_favour:
-        return RolloutResult(revision, trials, 0, None)
-    rng = Random(seed)
-    credits = dict.fromkeys((p.order for p in snapshot.players), 0.0)
-    completed = 0
-    for _ in range(trials):
-        if stop is not None and stop.is_set():
-            break
-        winners = winner_orders(snapshot, rng.getrandbits(64), max_actions, stop)
-        if not winners:
-            continue
-        completed += 1
-        for order in winners:
-            credits[order] += 1 / len(winners)
-    shares = (
-        tuple(credits[p.order] / completed for p in snapshot.players)
-        if completed == trials and trials > 0
-        else None
+def score_outlook(game, revision):
+    regions = game.calculate_britannia_region_points() if game.map_num == 3 else {}
+    weights = tuple(
+        max(
+            0, sum(game.projected_score_breakdown(player, regions, include_missions=False).values())
+        )
+        for player in game.players
     )
-    return RolloutResult(revision, trials, completed, shares)
+    total = sum(weights)
+    shares = (
+        tuple(weight / total for weight in weights) if total else (1 / len(weights),) * len(weights)
+    )
+    return RolloutResult(revision, 0, 0, shares)
 
 
 def analyze_position(snapshot, revision, *, stop):
@@ -93,7 +64,7 @@ def analyze_position(snapshot, revision, *, stop):
     finish = find_tactical_finish(snapshot, should_stop=stop.is_set)
     if finish is not None:
         return RolloutResult(revision, 0, 0, None, finish)
-    return run_rollouts(snapshot, revision, stop=stop)
+    return score_outlook(snapshot, revision)
 
 
 class LiveRollouts:
@@ -131,14 +102,16 @@ class LiveRollouts:
                 self.result.finish is not None or self.result.shares_for(self.revision) is not None
             ):
                 return "ready", self.result
-            return "unavailable", None
+            self.result = score_outlook(game, self.revision)
+            return "ready", self.result
         if monotonic() < self.ready_at:
             return "running", None
 
         self.attempted = self.revision
         snapshot = snapshot_for_rollout(game)
         if snapshot is None:
-            return "unavailable", None
+            self.result = score_outlook(game, self.revision)
+            return "ready", self.result
         self.stop = Event()
         self.future = self.executor.submit(
             analyze_position, snapshot, self.revision, stop=self.stop
