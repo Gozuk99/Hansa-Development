@@ -2,29 +2,46 @@
 
 from pathlib import Path
 from queue import SimpleQueue
+import re
 from threading import Thread
 
+from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from notation.htn import HTNError, parse
 from notation.replay import replay
 
-_COUNT = "How many completed games?"
-_WINS = "How often did player 2 win?"
-_NO_UPGRADE = "How often did Player 2 win without upgrading Actions?"
-_QUESTIONS = "\n".join((_COUNT, _WINS, _NO_UPGRADE))
+_HELP = (
+    "For now, try a completed-game count or a win question about HTN seats 1 to 5.\n"
+    "Examples: How many completed games? How often did Player 3 win without upgrading Keys?\n"
+    "You can filter wins by upgrading or not upgrading Actions, Keys, Book, Privilege, or Bank."
+)
+_WIN_QUESTION = re.compile(
+    r"(?:how often did|how many games did|what percentage of games did) "
+    r"(?:player|seat) ([1-5]) win"
+    r"(?: (after|with|without) upgrading (?:their )?(actions|keys|book(?: of knowledge)?|privilege|bank))?"
+)
+_UPGRADE_STARTS = {
+    "actions": ("actions_index", 0),
+    "keys": ("keys_index", 0),
+    "book": ("book", BOOK_OF_KNOWLEDGE_MAX_VALUES[0]),
+    "privilege": ("privilege", PRIVILEGE_COLORS[0]),
+    "bank": ("bank", BANK_MAX_VALUES[0]),
+}
 MAX_FILES = 30
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
 
 
-def _question_kind(question):
+def _parse_question(question):
     normalized = " ".join(question.lower().split()).rstrip("?!.")
     if normalized in ("how many completed games", "how many games were completed"):
-        return "count"
-    if normalized in ("how often did player 2 win", "how many games did player 2 win"):
-        return "wins"
-    if normalized == _NO_UPGRADE.lower().rstrip("?"):
-        return "no_upgrade"
-    raise ValueError(f"For now, try one of these questions:\n{_QUESTIONS}")
+        return None, None, None
+    match = _WIN_QUESTION.fullmatch(normalized)
+    if match:
+        seat, condition, track = match.groups()
+        if track == "book of knowledge":
+            track = "book"
+        return int(seat), condition, track
+    raise ValueError(_HELP)
 
 
 def _replay_key(record):
@@ -43,7 +60,7 @@ def _replay_key(record):
 
 
 def answer_question(folder, question):
-    kind = _question_kind(question)
+    seat, condition, track = _parse_question(question)
     files = []
     # Refuse oversized folders rather than present a sample as a full-folder result.
     for index, path in enumerate(Path(folder).iterdir(), 1):
@@ -54,7 +71,7 @@ def answer_question(folder, question):
             if len(files) > MAX_FILES:
                 raise ValueError(f"Choose a smaller folder with at most {MAX_FILES} HTN files.")
 
-    completed = eligible = outright = shared = unfinished = excluded = duplicates = 0
+    completed = seated = eligible = outright = shared = unfinished = excluded = duplicates = 0
     seen = set()
     for path in sorted(files):
         try:
@@ -83,16 +100,20 @@ def answer_question(folder, question):
             unfinished += 1
             continue
         completed += 1
-        if kind == "count":
+        if seat is None or seat > len(game.players):
             continue
-        player_two = next(
-            player for index, player in enumerate(game.players) if result.seat(index) == 2
+        seated += 1
+        player = next(
+            player for index, player in enumerate(game.players) if result.seat(index) == seat
         )
-        if kind == "no_upgrade" and player_two.actions_index != 0:
-            continue
+        if track:
+            attribute, starting_value = _UPGRADE_STARTS[track]
+            upgraded = getattr(player, attribute) != starting_value
+            if upgraded != (condition != "without"):
+                continue
         eligible += 1
         winners = game.end_the_game()
-        if player_two in winners:
+        if player in winners:
             if len(winners) == 1:
                 outright += 1
             else:
@@ -104,22 +125,28 @@ def answer_question(folder, question):
         f"Excluded: {unfinished} unfinished, {excluded} unreadable or unsupported, "
         f"{duplicates} duplicate HTN."
     )
-    if kind == "count":
+    if seat is None:
         return coverage
-    if kind == "no_upgrade":
+    label = f"Player {seat}"
+    if not seated:
+        if not completed:
+            return f"No completed games to calculate {label}’s win rate. {coverage}"
+        return f"No completed games had HTN seat {seat}. {coverage}"
+    if seated < completed:
+        coverage += f" {completed - seated} completed games did not include HTN seat {seat}."
+    if track:
+        verb = "upgraded" if condition != "without" else "never upgraded"
         if not eligible:
-            return f"No completed games where Player 2 never upgraded Actions. {coverage}"
+            return f"No completed games where {label} {verb} {track.title()}. {coverage}"
+        bonus = " Temporary bonus actions do not count as upgrades." if track == "actions" else ""
         return (
-            f"Player 2 never upgraded Actions in {eligible} of {completed} completed games. "
-            f"Of those {eligible}, Player 2 won outright in {outright} "
-            f"({outright / eligible:.1%}) and shared the win in {shared}. "
-            f"Temporary bonus actions do not count as upgrades.\n\n{coverage}"
+            f"{label} {verb} {track.title()} in {eligible} of {seated} completed games. "
+            f"Of those {eligible}, {label} won outright in {outright} "
+            f"({outright / eligible:.1%}) and shared the win in {shared}.{bonus}\n\n{coverage}"
         )
-    if not completed:
-        return f"No completed games to calculate Player 2’s win rate. {coverage}"
     return (
-        f"Player 2 won outright in {outright} of {completed} completed games "
-        f"({outright / completed:.1%}) and shared the win in {shared}.\n\n{coverage}"
+        f"{label} won outright in {outright} of {seated} completed games "
+        f"({outright / seated:.1%}) and shared the win in {shared}.\n\n{coverage}"
     )
 
 
@@ -131,12 +158,10 @@ def start_question():
     root = tk.Tk()
     root.withdraw()
     try:
-        question = simpledialog.askstring(
-            title, f"Type one of these questions:\n{_QUESTIONS}", parent=root
-        )
+        question = simpledialog.askstring(title, _HELP, parent=root)
         if question is None:
             return None
-        _question_kind(question)
+        _parse_question(question)
         folder = filedialog.askdirectory(
             parent=root, title="Choose a local HTN folder", mustexist=True
         )
