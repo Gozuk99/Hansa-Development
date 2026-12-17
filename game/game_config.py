@@ -7,6 +7,8 @@ import random
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from pathlib import Path
+from pickle import UnpicklingError
 
 from game.action_schema import TILE_TYPES
 from game.game_info import Game
@@ -14,6 +16,15 @@ from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
 from map_data.map_attributes import Map
 
 EMPERORS_FAVOUR_TILES = TILE_TYPES
+AI_MODEL_PATH = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
+
+
+def ai_model_path():
+    if not AI_MODEL_PATH.is_file():
+        raise ValueError(
+            f"Missing AI model: {AI_MODEL_PATH.name}. Choose Human or install your model."
+        )
+    return AI_MODEL_PATH
 
 
 class PlayerControl(str, Enum):
@@ -218,9 +229,15 @@ class GameConfiguration:
     @staticmethod
     def _load_ai_model():
         # AI models are optional; human-only games must not import PyTorch.
-        from ai.ai_model import SHARED_MODEL_FILE, HansaNN
+        path = ai_model_path()
+        from ai.ai_model import HansaNN
 
-        return HansaNN(model_file=SHARED_MODEL_FILE)
+        try:
+            return HansaNN(model_file=path)
+        except (EOFError, OSError, RuntimeError, UnpicklingError, ValueError) as error:
+            raise ValueError(
+                f"Could not load AI model {path.name}. Choose Human or install a compatible model."
+            ) from error
 
 
 def choose_ranked_ai_action(

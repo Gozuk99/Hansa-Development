@@ -1,7 +1,9 @@
 import random
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests.action_helpers import legal_action_mask
 from unittest import mock
@@ -22,6 +24,56 @@ from map_data.map_attributes import Map
 
 
 class GameConfigurationTests(unittest.TestCase):
+    def test_missing_ai_weights_do_not_start_a_random_model(self):
+        state = NewGameMenuState()
+        state.player_controls[1] = PlayerControl.EASY
+        menu = object.__new__(NewGameMenu)
+        menu.state = state
+        menu.result = None
+        menu.running = True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hansa_nn_model.pth"
+            with mock.patch("game.game_config.AI_MODEL_PATH", path, create=True):
+                with self.assertRaisesRegex(ValueError, "Missing AI model"):
+                    state.build_configuration().create_game()
+                menu._start()
+        self.assertIsNone(menu.result)
+        self.assertTrue(menu.running)
+        self.assertIn("Missing AI model", menu.error)
+
+    def test_invalid_present_checkpoint_keeps_menu_open(self):
+        state = NewGameMenuState()
+        state.player_controls[1] = PlayerControl.EASY
+        menu = object.__new__(NewGameMenu)
+        menu.state = state
+        menu.result = None
+        menu.running = True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hansa_nn_model.pth"
+            path.write_bytes(b"not a checkpoint")
+            with mock.patch("game.game_config.AI_MODEL_PATH", path):
+                menu._start()
+        self.assertIsNone(menu.result)
+        self.assertTrue(menu.running)
+        self.assertIn("Could not load AI model hansa_nn_model.pth", menu.error)
+        self.assertIn("Choose Human", menu.error)
+
+    def test_menu_start_returns_constructed_game_and_loads_ai_once(self):
+        state = NewGameMenuState()
+        state.player_controls[1] = PlayerControl.EASY
+        menu = object.__new__(NewGameMenu)
+        menu.state = state
+        menu.result = None
+        menu.running = True
+        shared_model = object()
+        with mock.patch.object(
+            GameConfiguration, "_load_ai_model", return_value=shared_model
+        ) as load_model:
+            menu._start()
+        load_model.assert_called_once_with()
+        self.assertFalse(menu.running)
+        self.assertIs(menu.result.ai_model, shared_model)
+
     def test_defaults_assign_every_active_player_to_human(self):
         configuration = GameConfiguration()
 
@@ -155,7 +207,8 @@ class GameConfigurationTests(unittest.TestCase):
             seed=124,
         )
 
-        game = configuration.create_game()
+        with mock.patch.object(GameConfiguration, "_load_ai_model", return_value=object()):
+            game = configuration.create_game()
 
         self.assertIs(game.configuration, configuration)
         self.assertTrue(game.use_mission_cards)
