@@ -53,6 +53,33 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["mean_score_margin_per_seat"], 3)
         self.assertIsNone(report(cutoff, "v9", "T0")["mean_score_margin_per_seat"])
 
+    def test_breakdown_shows_margins_and_incomplete_pair_counts(self):
+        first = self.pair("first", [12, 12, 6], [9, 21, 15])
+        second = self.pair("second", [5, 5, 5], [5, 5, 5])
+        for row in second:
+            row["map"] = "2"
+        partial = self.pair("partial", [99, 10, 95], [2, 80, 3])[:1]
+        actual = report(first + second + partial, "v9", "T0")
+        self.assertEqual(
+            actual["by_map_and_player_count"],
+            [
+                {
+                    "map": 1,
+                    "player_count": 3,
+                    "recorded_pairs": 2,
+                    "complete_pairs": 1,
+                    "mean_score_margin_per_seat": 3,
+                },
+                {
+                    "map": 2,
+                    "player_count": 3,
+                    "recorded_pairs": 1,
+                    "complete_pairs": 1,
+                    "mean_score_margin_per_seat": 0,
+                },
+            ],
+        )
+
     def test_cli_reads_csv_and_ignores_other_modes(self):
         rows = self.pair("first", [12, 12, 6], [9, 21, 15])
         rows.append({**rows[0], "selection_mode": "T5"})
@@ -150,6 +177,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
         actual = report(rows, "v9", "T0", expected=expected)
         self.assertTrue(actual["coverage_complete"])
         self.assertEqual(actual["expected_pairs"], 9)
+        self.assertEqual(len(actual["by_map_and_player_count"]), 9)
         self.assertEqual(actual["mean_score_margin_per_seat"], 0)
         mixed = rows[:-2] + [{**row, "current_model": "other"} for row in rows[-2:]]
         with self.assertRaisesRegex(ValueError, "one current model"):
@@ -158,6 +186,10 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertFalse(missing["coverage_complete"])
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
+        breakdown = missing["by_map_and_player_count"]
+        self.assertTrue(all(row["mean_score_margin_per_seat"] is None for row in breakdown))
+        self.assertEqual(breakdown[-1]["expected_pairs"], 1)
+        self.assertEqual(breakdown[-1]["recorded_pairs"], 0)
         rows[-1]["state_seed"] = "51"
         with self.assertRaisesRegex(ValueError, "does not match its holdout fixture"):
             report(rows, "v9", "T0", expected=expected)
