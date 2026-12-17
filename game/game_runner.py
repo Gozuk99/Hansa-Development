@@ -27,6 +27,9 @@ class GameRunResult:
     terminal_reason: str
     final_scores: tuple
     action_trace: tuple
+    use_mission_cards: bool = False
+    use_emperors_favour: bool = False
+    bonus_marker_supply: tuple[str, ...] | None = None
 
     def replay_record(self):
         return ReplayRecord(
@@ -34,6 +37,9 @@ class GameRunResult:
             num_players=self.num_players,
             seed=self.seed,
             action_trace=self.action_trace,
+            use_mission_cards=self.use_mission_cards,
+            use_emperors_favour=self.use_emperors_favour,
+            bonus_marker_supply=self.bonus_marker_supply,
         )
 
 
@@ -43,6 +49,21 @@ class ReplayRecord:
     num_players: int
     seed: int
     action_trace: tuple[int, ...]
+    use_mission_cards: bool = False
+    use_emperors_favour: bool = False
+    bonus_marker_supply: tuple[str, ...] | None = None
+
+    def replay(self):
+        """Reconstruct the game with the setup captured alongside its trace."""
+        return replay_game(
+            self.action_trace,
+            self.map_num,
+            self.num_players,
+            self.seed,
+            use_mission_cards=self.use_mission_cards,
+            use_emperors_favour=self.use_emperors_favour,
+            bonus_marker_supply=self.bonus_marker_supply,
+        )
 
     def to_dict(self):
         return {**action_schema_metadata(), **vars(self), "action_trace": list(self.action_trace)}
@@ -50,11 +71,24 @@ class ReplayRecord:
     @classmethod
     def from_dict(cls, data):
         validate_action_schema_metadata(data, "Replay")
+        missions = data.get("use_mission_cards", False)
+        favour = data.get("use_emperors_favour", False)
+        supply = data.get("bonus_marker_supply")
+        if not isinstance(missions, bool) or not isinstance(favour, bool):
+            raise ValueError("Replay module options must be boolean")
+        if supply is not None and (
+            not isinstance(supply, (list, tuple))
+            or not all(isinstance(marker, str) for marker in supply)
+        ):
+            raise ValueError("Replay bonus-marker supply must be a list of marker names")
         return cls(
             map_num=data["map_num"],
             num_players=data["num_players"],
             seed=data["seed"],
             action_trace=tuple(data["action_trace"]),
+            use_mission_cards=missions,
+            use_emperors_favour=favour,
+            bonus_marker_supply=None if supply is None else tuple(supply),
         )
 
 
@@ -201,6 +235,8 @@ def run_game(
     bonus_marker_supply=None,
 ):
     """Run a deterministic legal-action baseline until terminal or a safety limit."""
+    if bonus_marker_supply is not None:
+        bonus_marker_supply = tuple(bonus_marker_supply)
     game = create_headless_game(
         map_num,
         num_players,
@@ -222,6 +258,9 @@ def run_game(
                 terminal_reason="game_end",
                 final_scores=tuple(player.final_score for player in game.players),
                 action_trace=tuple(action_trace),
+                use_mission_cards=use_mission_cards,
+                use_emperors_favour=use_emperors_favour,
+                bonus_marker_supply=bonus_marker_supply,
             )
 
         legal_actions = legal_action_indices(game)
