@@ -1,5 +1,7 @@
 import io
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
@@ -101,6 +103,38 @@ class HTNTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(HTNError):
                 replay(parse(text))
+
+    def test_silver_pool_is_rejected_instead_of_using_default_inventory(self):
+        record = parse(HEADER + '[SilverPool "TR1"]\n')
+        with self.assertRaisesRegex(HTNError, "SilverPool"):
+            replay(record)
+
+    def test_corpus_continues_after_missions_on_incompatible_map(self):
+        invalid = (
+            HEADER.replace("HT-BASE-3", "HT-EAST")
+            .replace('Players "3"', 'Players "4"')
+            .replace('Modules "-"', 'Modules "MC"')
+            .replace("BRE-OSN=EXg GOS-HIL=M3g LUN-PER=APg", "ALL-BRN=M3g BRA-TAN=EXg KUL-STT=APg")
+            + '[Missions "1=M1 2=M2 3=M3 4=M4"]\n'
+        )
+        with self.assertRaisesRegex(HTNError, "Mission Cards.*Base"):
+            replay(parse(invalid))
+        output = io.StringIO()
+        with TemporaryDirectory() as folder, redirect_stdout(output):
+            (Path(folder) / "a-invalid.htn").write_text(invalid, encoding="utf-8")
+            (Path(folder) / "b-valid.htn").write_text(HEADER, encoding="utf-8")
+            self.assertEqual(main([folder]), 1)
+        self.assertIn("a-invalid.htn: Mission Cards", output.getvalue())
+        self.assertIn("b-valid.htn in progress", output.getvalue())
+        self.assertIn("1 blocked", output.getvalue())
+
+    def test_parse_reports_invalid_quoted_value_at_source(self):
+        with self.assertRaisesRegex(HTNError, r"line 9:13: Invalid Event header value"):
+            parse(HEADER + '[Event "here\tthere"]\n')
+
+    def test_parse_reports_oversized_turn_at_source(self):
+        with self.assertRaisesRegex(HTNError, r"line 9:1: Invalid turn number"):
+            parse(HEADER + "9" * 5000 + ". 3: I1t\n")
 
     def test_missing_missions_never_guessed(self):
         record = parse(

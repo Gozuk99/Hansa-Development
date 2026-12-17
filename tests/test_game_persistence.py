@@ -429,6 +429,36 @@ class ExactGamePersistenceTests(unittest.TestCase):
         with self.assertRaisesRegex(GameInvariantError, "active game contains final scoring"):
             validate_loaded_game(game)
 
+    def test_finished_save_validates_final_score_and_breakdown(self):
+        game = self.configured_game()
+        game.current_player.score = 20
+        game.check_for_game_end()
+        self.assertTrue(validate_loaded_game(game))
+
+        player = game.current_player
+        player.final_score_breakdown.pop("Britannia Region Points")
+        self.assertTrue(validate_loaded_game(game))
+        player.final_score += 1
+        with self.assertRaisesRegex(GameInvariantError, "final score"):
+            validate_loaded_game(game)
+
+        player.final_score -= 1
+        player.final_score_breakdown["Largest Network Points"] += 1
+        player.final_score_breakdown["Initial Points"] -= 1
+        with self.assertRaisesRegex(GameInvariantError, "final scoring breakdown"):
+            validate_loaded_game(game)
+
+    def test_saved_state_validation_rejects_missing_board_route(self):
+        game = self.configured_game()
+        routes = game.selected_map.routes
+        route = next(route for route in reversed(routes) if not route.bonus_marker)
+        routes.remove(route)
+        for city in route.cities:
+            city.routes.remove(route)
+
+        with self.assertRaisesRegex(GameInvariantError, "route layout"):
+            validate_loaded_game(game)
+
     def test_saved_state_validation_rejects_incorrect_completed_city_count(self):
         game = self.configured_game()
         game.current_full_cities_count = 1

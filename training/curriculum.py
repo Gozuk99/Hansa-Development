@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
 import torch
 
@@ -597,14 +598,14 @@ def _file_sha256(path):
 
 
 def _validate_backup_artifacts(checkpoint_path, model_path):
-    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     if checkpoint.get("training_checkpoint_format") != TRAINING_CHECKPOINT_FORMAT:
         raise ValueError("Rolling backup contains an invalid training checkpoint format")
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
     del checkpoint
 
-    model = torch.load(model_path, map_location="cpu")
+    model = torch.load(model_path, map_location="cpu", weights_only=True)
     if model.get("model_checkpoint_format") != MODEL_CHECKPOINT_FORMAT:
         raise ValueError("Rolling backup contains an invalid model checkpoint format")
     if model.get("model_checkpoint_version") != MODEL_CHECKPOINT_VERSION:
@@ -645,6 +646,10 @@ class CurriculumRunner:
         self._captured_errors = set()
         self._latest_descriptor = None
         saved = trainer.curriculum_state or {}
+        if saved.get("batch_complete") is False:
+            raise ValueError(
+                "Checkpoint contains an unfinished curriculum batch; restore a completed batch"
+            )
         compatible_signatures = {
             self._configuration_signature(**overrides)
             for overrides in _CONFIGURATION_COMPATIBILITY_OVERRIDES
@@ -677,6 +682,19 @@ class CurriculumRunner:
             if rows:
                 self.report_game_number = max(int(row["game#"]) for row in rows)
                 self.report_batch_number = max(int(row["batch#"]) for row in rows)
+                if (
+                    saved.get("batch_number", 0)
+                    and "batch_complete" not in saved
+                    and not any(
+                        int(row["batch#"]) == self.report_batch_number
+                        and interpret_results_row(row).run_type == "evaluation"
+                        for row in rows
+                    )
+                ):
+                    raise ValueError(
+                        "Legacy checkpoint has no evaluation in the latest results batch; "
+                        "restore a completed batch"
+                    )
         if self.stage_index >= len(config.stages):
             raise ValueError("Checkpoint curriculum stage is not configured")
 
@@ -824,10 +842,11 @@ class CurriculumRunner:
             return ZERO_EPSILON_EXPLORATION_MODE
         return NORMAL_EXPLORATION_MODE
 
-    def _curriculum_state(self):
+    def _curriculum_state(self, *, batch_complete=True):
         return {
             "configuration_version": 4,
             "configuration_signature": self._configuration_signature(),
+            "batch_complete": batch_complete,
             "stage_index": self.stage_index,
             "batch_number": self.batch_number,
             "game_number": self.game_number,
@@ -1346,7 +1365,6 @@ class CurriculumRunner:
 
     def _collect_training(self, stage, directory):
         descriptors = []
-        pending_update = []
         pending_rows = []
         pending_shadow_filter_rows = []
         pending_game_numbers = []
@@ -1355,12 +1373,12 @@ class CurriculumRunner:
         unfinished = 0
 
         def save_completed_group():
-            if not pending_update:
+            if not pending_game_numbers:
                 return
             self.trainer.save_checkpoint(
                 self.checkpoint_path,
                 [descriptor.path for descriptor in descriptors],
-                curriculum_state=self._curriculum_state(),
+                curriculum_state=self._curriculum_state(batch_complete=False),
             )
             self.trainer.model.save_model(self.playable_model_path)
             self._append_csv(pending_rows)
@@ -1369,7 +1387,6 @@ class CurriculumRunner:
             if backup is not None:
                 self._report(f"Saved rolling backup {backup.name}")
             self._report(f"Saved training games {_format_game_numbers(pending_game_numbers)}")
-            pending_update.clear()
             pending_rows.clear()
             pending_shadow_filter_rows.clear()
             pending_game_numbers.clear()
@@ -1444,7 +1461,20 @@ class CurriculumRunner:
                     continue
                 result = getattr(trajectory, "completion_reason", "normal")
                 if self.trainer.config.pointless_move_attribution_audit_enabled:
-                    pointless_move_audit_trajectories.append((maturity, trajectory))
+                    pointless_move_audit_trajectories.append(
+                        (
+                            maturity,
+                            SimpleNamespace(
+                                move_action_count=getattr(trajectory, "move_action_count", 0),
+                                pointless_normal_move_workflows=getattr(
+                                    trajectory, "pointless_normal_move_workflows", 0
+                                ),
+                                pointless_move_attribution=getattr(
+                                    trajectory, "pointless_move_attribution", {}
+                                ),
+                            ),
+                        )
+                    )
                 descriptors.append(descriptor)
                 learning_started = perf_counter()
                 game_loss = self.trainer.update_model(
@@ -1482,7 +1512,6 @@ class CurriculumRunner:
                     f"{trajectory.spent_action_count} paid actions; "
                     f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
                 )
-                pending_update.append(trajectory)
                 pending_game_numbers.append(game_index + 1)
                 completed = result not in {"no_replacement_route", "action_limit"}
                 if not completed:
@@ -1504,11 +1533,11 @@ class CurriculumRunner:
                                 training_sample_coverage=training_sample_coverage,
                             )
                         )
-                        if len(pending_update) == self.config.update_batch_size:
+                        if len(pending_game_numbers) == self.config.update_batch_size:
                             save_completed_group()
                         completed_game = True
                         break
-                    if len(pending_update) == self.config.update_batch_size:
+                    if len(pending_game_numbers) == self.config.update_batch_size:
                         save_completed_group()
                     if retry_count < self.config.retry_limit:
                         retry_reason = "no_replacement_route"
@@ -1539,7 +1568,7 @@ class CurriculumRunner:
                 rows.append(row)
                 pending_rows.append(row)
                 if (
-                    len(pending_update) == self.config.update_batch_size
+                    len(pending_game_numbers) == self.config.update_batch_size
                     or self._rolling_backup_due()
                 ):
                     save_completed_group()
@@ -1819,12 +1848,12 @@ class CurriculumRunner:
                         -self.config.promotion.rolling_loss_window :
                     ]
                 source_paths = [descriptor.path for descriptor in descriptors]
+                self._append_csv(evaluation_rows)
                 self.trainer.save_checkpoint(
                     self.checkpoint_path,
                     source_paths,
                     curriculum_state=self._curriculum_state(),
                 )
-                self._append_csv(evaluation_rows)
                 self._report("Saved final batch progress and evaluation result")
                 if stop_after_evaluation:
                     self.stopped_after_evaluation = True

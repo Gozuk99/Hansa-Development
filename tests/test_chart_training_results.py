@@ -282,6 +282,63 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertNotIn("data-player-count-select", tier_chart)
             self.assertIn("Scores when each tier wins or loses", tier_chart)
 
+    def test_incomplete_evaluation_rows_do_not_enter_win_or_score_statistics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(
+                    (
+                        "game#",
+                        "batch#",
+                        "run",
+                        "map",
+                        "player_count",
+                        "completed",
+                        "completion_reason",
+                        "winner_tier",
+                        "tier_to_seat_assignments",
+                        "final_player_scores",
+                    )
+                )
+                writer.writerow(
+                    (
+                        1,
+                        1,
+                        "evaluation_fresh",
+                        1,
+                        3,
+                        "true",
+                        "normal",
+                        "[1]",
+                        "[1, 3, 5]",
+                        "[20, 10, 5]",
+                    )
+                )
+                writer.writerow(
+                    (
+                        2,
+                        1,
+                        "evaluation_fresh",
+                        1,
+                        3,
+                        "false",
+                        "action_limit",
+                        "[1]",
+                        "[1, 3, 5]",
+                        "[99, 99, 99]",
+                    )
+                )
+            _, _, counts = read_results(path, 100)
+            entry = counts["fresh_evaluation_map_player_batches"][("1", "3", 1)]
+            self.assertEqual(entry["games"], 2)
+            self.assertEqual(entry["completed"], 1)
+            self.assertEqual(entry["timeouts"], 1)
+            self.assertEqual(entry["tier_games"][1], 1)
+            self.assertEqual(entry["tier_wins"][1], 1)
+            self.assertEqual(entry["tier_score"][1], 20)
+            self.assertEqual(counts["tier_games"]["1"], 1)
+
     def test_evaluation_win_chart_handles_tiers_with_zero_wins(self):
         self.assertIn(
             "(entry.tierWins[tier] || 0) / entry.tierGames[tier] * 100",

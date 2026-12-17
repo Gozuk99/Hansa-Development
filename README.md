@@ -49,6 +49,11 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
+AI seats need a trusted `hansa_nn_model.pth` in the project folder. The model
+is not bundled; without it, choose Human seats. Only open model and training
+checkpoints from sources you trust. Schema checks do not make an unknown
+checkpoint safe.
+
 Importing `hansa_game` does not open a window, train a model, or save a
 checkpoint.
 

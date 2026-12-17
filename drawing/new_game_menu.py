@@ -12,6 +12,7 @@ from game.game_config import (
     EMPERORS_FAVOUR_TILES,
     GameConfiguration,
     PlayerControl,
+    ai_model_path,
     human_players,
 )
 from game.persistence import load_game
@@ -304,10 +305,13 @@ class NewGameMenu:
 
     def _start(self):
         try:
-            self.result = self.state.build_configuration()
+            configuration = self.state.build_configuration()
+            if configuration.has_ai_players:
+                ai_model_path()
         except ValueError as error:
             self.error = str(error)
         else:
+            self.result = configuration
             self.running = False
 
     def _import_htn(self):

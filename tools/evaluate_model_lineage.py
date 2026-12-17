@@ -1,4 +1,10 @@
-"""Compare archived Hansa models with fixed evaluation and balanced head-to-head games."""
+"""Compare archived Hansa models with fixed evaluation and balanced head-to-head games.
+
+Standard win rates use completed games; the legacy early_t1_* headings label the
+fresh split when present. Head-to-head win rates and final scores use only pairs
+with both mirrors completed. Scheduled games/control seats and failure counts
+still include incomplete attempts. Old run outputs are not rewritten on resume.
+"""
 
 from __future__ import annotations
 
@@ -273,15 +279,34 @@ def _t1_win_share(row):
     return winner_tiers.count(1) / len(winner_tiers) if winner_tiers else 0.0
 
 
+def _result_completed(row):
+    return str(row.get("completed", True)).strip().lower() != "false" and row.get(
+        "completion_reason"
+    ) not in {
+        "action_limit",
+        "engine_dead_end",
+        "no_replacement_route",
+    }
+
+
 def summarize_standard(artifact, rows, runtime):
+    completed = [row for row in rows if _result_completed(row)]
+
     def results_for(run):
-        selected = [row for row in rows if row["run"] == run]
+        selected = [row for row in completed if row["run"] == run]
         wins = sum(_t1_win_share(row) for row in selected)
         return wins, wins / len(selected) if selected else None
 
-    early_wins, early_rate = results_for("evaluation_early")
+    # Keep the established CSV headings. For a fresh suite these columns report
+    # the fresh split; older early-game suites retain their original meaning.
+    early_run = (
+        "evaluation_fresh"
+        if any(row["run"] == "evaluation_fresh" for row in rows)
+        else "evaluation_early"
+    )
+    early_wins, early_rate = results_for(early_run)
     developed_wins, developed_rate = results_for("evaluation_mid_late_end")
-    overall_wins = sum(_t1_win_share(row) for row in rows)
+    overall_wins = sum(_t1_win_share(row) for row in completed)
     actions = [int(row["action_count"]) for row in rows]
     return {
         "model": artifact.name,
@@ -293,7 +318,7 @@ def summarize_standard(artifact, rows, runtime):
         "mid_late_end_t1_wins": developed_wins,
         "mid_late_end_t1_win_rate": developed_rate,
         "overall_t1_wins": overall_wins,
-        "overall_t1_win_rate": overall_wins / len(rows) if rows else None,
+        "overall_t1_win_rate": overall_wins / len(completed) if completed else None,
         "average_actions": sum(actions) / len(actions) if actions else None,
         "timeouts": sum(row["completion_reason"] == "action_limit" for row in rows),
         "evaluation_runtime_seconds": runtime,
@@ -559,15 +584,23 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
     names = (archived_artifact.name, current_artifact.name)
     seats = dict.fromkeys(names, 0)
     wins = dict.fromkeys(names, 0.0)
+    eligible_seats = dict.fromkeys(names, 0)
     score_totals = dict.fromkeys(names, 0)
     scored_seats = dict.fromkeys(names, 0)
     draws = 0
+    # Keep both mirrors or neither for performance metrics. Allocation counts
+    # still describe all scheduled games, including failures.
+    incomplete_states = {row["evaluation_state"] for row in details if not _result_completed(row)}
     for row in details:
         ownership = _json_values(row["seat_ownership"])
         scores = _json_values(row["final_scores"])
         winners = _json_values(row["winner_models"])
         for owner in ownership:
             seats[owner] += 1
+        if row["evaluation_state"] in incomplete_states:
+            continue
+        for owner in ownership:
+            eligible_seats[owner] += 1
         if scores:
             if len(scores) != len(ownership):
                 raise ValueError(
@@ -591,10 +624,14 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
         "archived_wins": wins[archived_artifact.name],
         "current_wins": wins[current_artifact.name],
         "archived_win_rate_per_controlled_seat": (
-            wins[archived_artifact.name] / seats[archived_artifact.name]
+            wins[archived_artifact.name] / eligible_seats[archived_artifact.name]
+            if eligible_seats[archived_artifact.name]
+            else None
         ),
         "current_win_rate_per_controlled_seat": (
-            wins[current_artifact.name] / seats[current_artifact.name]
+            wins[current_artifact.name] / eligible_seats[current_artifact.name]
+            if eligible_seats[current_artifact.name]
+            else None
         ),
         "draws_or_ties": draws,
         "archived_average_final_score": (
@@ -658,6 +695,7 @@ def _lineage_run_config(
         for field in ("save_file", "metadata_file"):
             digest.update(bytes.fromhex(_sha256(suite / entry[field])))
     return {
+        "summary_metrics_version": 2,
         "evaluation_suite_sha256": digest.hexdigest(),
         "evaluation_rotation": evaluation_rotation,
         "standard_limit": standard_limit,
@@ -682,6 +720,8 @@ def _validate_resume_config(path, current_config):
             "Cannot resume: evaluation suite changed since the run started. "
             "Use the original suite or start a new run."
         )
+    if saved_config.get("summary_metrics_version") != current_config["summary_metrics_version"]:
+        raise RuntimeError("Cannot resume: summary metrics changed. Start a new run.")
     if saved_config != current_config:
         raise RuntimeError("Cannot resume: use the original evaluation rotation and limits")
 
@@ -704,22 +744,41 @@ def _validate_resume_discovery(saved_rows, current_rows):
         )
 
 
-def _completed_head_to_head_states(details, expected_state_names):
-    counts = {}
+def _completed_head_to_head_states(details, expected_entries, current_name, archived_name):
+    pairs = {}
     for row in details:
         state = row["evaluation_state"]
-        if state not in expected_state_names:
+        if state not in expected_entries:
             raise RuntimeError(
                 f"Cannot resume: head-to-head details contain unexpected state {state!r}"
             )
-        counts[state] = counts.get(state, 0) + 1
-    malformed = {state: count for state, count in counts.items() if count != 2}
-    if malformed:
-        raise RuntimeError(
-            "Cannot resume: each persisted head-to-head state must contain both mirrors; "
-            f"found {malformed}"
+        pairs.setdefault(state, []).append(row)
+    for state, rows in pairs.items():
+        entry = expected_entries[state]
+        expected_ownership = set(
+            mirrored_seat_ownership(entry["player_count"], current_name, archived_name)
         )
-    return frozenset(counts)
+        try:
+            ownership = {_json_values(row["seat_ownership"]) for row in rows}
+            state_seeds = {int(row["state_seed"]) for row in rows}
+            action_seeds = {int(row["action_seed"]) for row in rows}
+            retries = {int(row["retry_count"]) for row in rows}
+            valid = (
+                len(rows) == 2
+                and ownership == expected_ownership
+                and state_seeds == {entry["seed"]}
+                and len(retries) == 1
+                and all(0 <= retry <= EVALUATION_RETRY_LIMIT for retry in retries)
+                and action_seeds
+                == {entry["seed"] + ACTION_SEED_OFFSET + retry for retry in retries}
+            )
+        except (TypeError, KeyError, ValueError):
+            valid = False
+        if not valid:
+            raise RuntimeError(
+                f"Cannot resume: state {state!r} must contain both mirrors with matching seeds"
+            )
+    return frozenset(pairs)
 
 
 def run_lineage_evaluation(
@@ -814,8 +873,8 @@ def run_lineage_evaluation(
         _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
 
     head_to_head_entries = all_entries[:head_to_head_limit]
-    expected_head_to_head_states = frozenset(entry["name"] for entry in head_to_head_entries)
-    if len(expected_head_to_head_states) != len(head_to_head_entries):
+    expected_head_to_head_entries = {entry["name"]: entry for entry in head_to_head_entries}
+    if len(expected_head_to_head_entries) != len(head_to_head_entries):
         raise RuntimeError("Evaluation state names must be unique for resumable head-to-head runs")
     head_to_head_rows = []
     for archived in (artifact for artifact in artifacts if artifact.name != "current"):
@@ -829,14 +888,14 @@ def run_lineage_evaluation(
                 and row["selection_mode"] == selection_mode
             ]
             completed_states = _completed_head_to_head_states(
-                existing_details, expected_head_to_head_states
+                existing_details, expected_head_to_head_entries, current.name, archived.name
             )
 
             def save_completed_pair(pair_details):
                 game_details.extend(pair_details)
                 _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
 
-            if completed_states == expected_head_to_head_states:
+            if completed_states == expected_head_to_head_entries.keys():
                 if progress_callback is not None:
                     progress_callback(
                         f"Resume: head-to-head {selection_mode} {archived.name} already complete"

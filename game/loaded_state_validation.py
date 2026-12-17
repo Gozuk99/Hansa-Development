@@ -97,6 +97,17 @@ def validate_loaded_game(game):
     return True
 
 
+def _route_layout(selected_map):
+    return [
+        (
+            tuple(city.name for city in route.cities),
+            route.region,
+            tuple(post.required_shape for post in route.posts),
+        )
+        for route in selected_map.routes
+    ]
+
+
 def _validate_map_graph(game, known_players):
     selected_map = game.selected_map
     _require(selected_map is not None, "game has no selected map")
@@ -127,6 +138,15 @@ def _validate_map_graph(game, known_players):
             all(owner in known_players for owner in route.block_marker_owners),
             "unknown Block owner",
         )
+
+    # Route order and required shapes affect action slots. Use a fresh map so validation
+    # doesn't consume the game's RNG or compare mutable fields such as markers.
+    map_type = type(selected_map)
+    reference = map_type() if game.map_num == 2 else map_type(game.num_players)
+    _require(
+        _route_layout(selected_map) == _route_layout(reference),
+        "saved route layout does not match the selected board",
+    )
 
     for city in selected_map.cities:
         _require(len(set(city.routes)) == len(city.routes), f"{city.name} repeats a route")
@@ -342,10 +362,20 @@ def _validate_terminal_state(game):
             "completed game still has deferred ending",
         )
         _require(game.current_player.actions_remaining == 0, "completed game has actions remaining")
-        _require(
-            all(player.final_score_breakdown for player in game.players),
-            "completed game has no final scoring breakdown",
-        )
+        for player in game.players:
+            breakdown = game.projected_score_breakdown(player)
+            _require(
+                player.final_score == sum(breakdown.values()),
+                f"player {player.order} has an incorrect final score",
+            )
+            recorded = dict(player.final_score_breakdown or {})
+            # Non-Britannia saves need not record an inapplicable zero.
+            if game.map_num != 3:
+                recorded.setdefault("Britannia Region Points", 0)
+            _require(
+                recorded == breakdown,
+                f"player {player.order} has an incorrect final scoring breakdown",
+            )
     elif game.game_end_pending_immediate_resolution:
         _require(ending_condition, "deferred game end has no valid ending condition")
         _require(

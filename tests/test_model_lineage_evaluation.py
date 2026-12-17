@@ -31,7 +31,9 @@ from tools.evaluate_model_lineage import (
     mirrored_seat_ownership,
     run_lineage_evaluation,
     summarize_head_to_head,
+    summarize_standard,
 )
+from training.curriculum import ACTION_SEED_OFFSET
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
 
 
@@ -43,6 +45,8 @@ def _write_test_evaluation_suite(directory):
     entry = {
         "name": "state",
         "suite_version": 10,
+        "seed": 42,
+        "player_count": 3,
         "save_file": "state.hansa",
         "metadata_file": "state.json",
     }
@@ -503,6 +507,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
         details = (
             {
                 "selection_mode": T5_SELECTION_MODE,
+                "evaluation_state": "state",
                 "seat_ownership": '["current", "v1", "current"]',
                 "final_scores": "[]",
                 "winner_models": "[]",
@@ -511,6 +516,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             },
             {
                 "selection_mode": T5_SELECTION_MODE,
+                "evaluation_state": "state",
                 "seat_ownership": '["v1", "current", "v1"]',
                 "final_scores": "[]",
                 "winner_models": "[]",
@@ -527,20 +533,74 @@ class ModelLineageEvaluationTests(unittest.TestCase):
         self.assertEqual(summary["archived_controlled_seats"], 3)
         self.assertIsNone(summary["current_average_final_score"])
         self.assertIsNone(summary["archived_average_final_score"])
+        self.assertIsNone(summary["current_win_rate_per_controlled_seat"])
+
+    def test_standard_summary_supports_fresh_and_legacy_early_without_timeouts(self):
+        model = ModelArtifact("current", Path("current.pth"), "hash")
+        for run in ("evaluation_fresh", "evaluation_early"):
+            won = {
+                "run": run,
+                "winner_tier": "[1]",
+                "action_count": 20,
+                "completion_reason": "normal",
+            }
+            timeout = {**won, "winner_tier": "[]", "completion_reason": "action_limit"}
+            summary = summarize_standard(model, (won, timeout), 1)
+            self.assertEqual(summary["early_t1_win_rate"], 1)
+            self.assertEqual(summary["overall_t1_win_rate"], 1)
+            self.assertEqual(summary["timeouts"], 1)
+            self.assertEqual(summary["standard_evaluation_games"], 2)
+
+    def test_head_to_head_metrics_exclude_both_mirrors_of_a_timeout(self):
+        current = ModelArtifact("current", Path("current.pth"), "hash")
+        archive = ModelArtifact("v1", Path("v1.pth"), "other")
+        game = {
+            "evaluation_state": "ok",
+            "selection_mode": T0_SELECTION_MODE,
+            "seat_ownership": '["current", "v1", "current"]',
+            "winner_models": '["current"]',
+            "final_scores": "[20, 2, 10]",
+            "action_count": 100,
+            "completion_reason": "normal",
+        }
+        mirror = {**game, "seat_ownership": '["v1", "current", "v1"]'}
+        timeout = {
+            **mirror,
+            "evaluation_state": "timeout",
+            "winner_models": "[]",
+            "final_scores": "[99, 99, 99]",
+            "completion_reason": "action_limit",
+        }
+        summary = summarize_head_to_head(
+            current, archive, (game, mirror, {**game, "evaluation_state": "timeout"}, timeout)
+        )
+        self.assertEqual(summary["current_controlled_seats"], 6)
+        self.assertAlmostEqual(summary["current_win_rate_per_controlled_seat"], 2 / 3)
+        self.assertAlmostEqual(summary["current_average_final_score"], 32 / 3)
+        self.assertEqual(summary["timeouts"], 1)
 
     def test_resume_state_validation_requires_complete_mirrored_pairs(self):
-        details = (
-            {"evaluation_state": "first"},
-            {"evaluation_state": "first"},
-            {"evaluation_state": "second"},
-            {"evaluation_state": "second"},
-        )
+        first = {
+            "evaluation_state": "first",
+            "state_seed": "42",
+            "action_seed": str(42 + ACTION_SEED_OFFSET),
+            "retry_count": "0",
+            "seat_ownership": '["current", "v1", "current"]',
+        }
+        second = {**first, "seat_ownership": '["v1", "current", "v1"]'}
+        entries = {"first": {"seed": 42, "player_count": 3}}
         self.assertEqual(
-            _completed_head_to_head_states(details, {"first", "second"}),
-            {"first", "second"},
+            _completed_head_to_head_states((first, second), entries, "current", "v1"),
+            {"first"},
         )
-        with self.assertRaisesRegex(RuntimeError, "both mirrors"):
-            _completed_head_to_head_states(details[:-1], {"first", "second"})
+        for invalid in (
+            (first,),
+            (first, first),
+            (first, {**second, "action_seed": "0"}),
+            (first, {**second, "seat_ownership": '["unknown", "current", "v1"]'}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "both mirrors"):
+                _completed_head_to_head_states(invalid, entries, "current", "v1")
 
     def test_resume_skips_completed_standard_and_head_to_head_work(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -593,7 +653,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
             head_to_head_details = []
             for selection_mode in (T0_SELECTION_MODE, T5_SELECTION_MODE):
-                for ownership in ('["current", "v1"]', '["v1", "current"]'):
+                for ownership in ('["current", "v1", "current"]', '["v1", "current", "v1"]'):
                     head_to_head_details.append(
                         {
                             "comparison": "head_to_head",
@@ -602,6 +662,9 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             "current_model": current.name,
                             "evaluation_state": "state",
                             "seat_ownership": ownership,
+                            "state_seed": 42,
+                            "action_seed": 42 + ACTION_SEED_OFFSET,
+                            "retry_count": 0,
                             "winner_models": "[]",
                             "final_scores": "[]",
                             "completion_reason": "no_replacement_route",

@@ -7,7 +7,6 @@ import ctypes
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,9 +127,6 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    stale_states = DEFAULT_DIRECTORY / "states"
-    if stale_states.is_dir():
-        shutil.rmtree(stale_states)
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         trainer.config = replace(
@@ -139,6 +135,11 @@ def main(argv=None):
             shadow_filter_audit_enabled=args.shadow_filter_audit,
         )
     else:
+        if args.csv.exists():
+            raise SystemExit(
+                f"Missing checkpoint {args.checkpoint}; refusing to start fresh with existing "
+                f"results at {args.csv}. Restore the checkpoint or use new output paths."
+            )
         trainer = SelfPlayTrainer(
             model=HansaNN(model_file=args.playable_model),
             config=TrainingConfig(
@@ -176,12 +177,26 @@ def main(argv=None):
             rolling_loss_window=args.rolling_loss_window,
         ),
     )
+    checkpoint = args.checkpoint.resolve()
+    if checkpoint == DEFAULT_CHECKPOINT.resolve():
+        temporary_directory = DEFAULT_DIRECTORY / "states"
+        backup_directory = DEFAULT_DIRECTORY.parent / "backups"
+        failure_directory = ROOT / "training_data/failures"
+    else:
+        run_directory = checkpoint.with_name(f"{checkpoint.name}.run")
+        temporary_directory = run_directory / "states"
+        backup_directory = run_directory / "backups"
+        failure_directory = run_directory / "failures"
+
     runner = BalancedCurriculumRunner(
         trainer,
         config,
         checkpoint_path=args.checkpoint,
         playable_model_path=args.playable_model,
         csv_path=args.csv,
+        temporary_directory=temporary_directory,
+        backup_directory=backup_directory,
+        failure_directory=failure_directory,
         evaluation_suite_directory=args.evaluation_suite,
         evaluation_record_directory=(
             None if args.no_evaluation_records else args.csv.parent / "evaluation_records"
