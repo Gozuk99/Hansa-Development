@@ -239,10 +239,13 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn('"players":"3"', chart)
             self.assertIn("a higher Tier 1 share is not automatically better", DASHBOARD_SCRIPT)
             self.assertIn("Counts every neural-network decision", DASHBOARD_SCRIPT)
-            self.assertIn("Latest 10 complete batches", DASHBOARD_SCRIPT)
+            self.assertIn("Latest 10 fully recorded batches", DASHBOARD_SCRIPT)
             self.assertIn("Random-win baseline", DASHBOARD_SCRIPT)
             self.assertIn('class="svg-x-grid"', DASHBOARD_SCRIPT)
-            self.assertIn("All latest evaluation games completed normally", DASHBOARD_SCRIPT)
+            self.assertIn(
+                "All recorded evaluation games in this view completed normally", DASHBOARD_SCRIPT
+            )
+            self.assertIn("full suite:", DASHBOARD_SCRIPT)
             self.assertNotIn("Completion rate", chart)
             self.assertIn("data-evaluation-type", chart)
             self.assertEqual(chart.count("data-evaluation-panel"), 1)
@@ -281,6 +284,63 @@ class TrainingResultsChartTests(unittest.TestCase):
             )
             self.assertNotIn("data-player-count-select", tier_chart)
             self.assertIn("Scores when each tier wins or loses", tier_chart)
+
+    def test_incomplete_evaluation_rows_do_not_enter_win_or_score_statistics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(
+                    (
+                        "game#",
+                        "batch#",
+                        "run",
+                        "map",
+                        "player_count",
+                        "completed",
+                        "completion_reason",
+                        "winner_tier",
+                        "tier_to_seat_assignments",
+                        "final_player_scores",
+                    )
+                )
+                writer.writerow(
+                    (
+                        1,
+                        1,
+                        "evaluation_fresh",
+                        1,
+                        3,
+                        "true",
+                        "normal",
+                        "[1]",
+                        "[1, 3, 5]",
+                        "[20, 10, 5]",
+                    )
+                )
+                writer.writerow(
+                    (
+                        2,
+                        1,
+                        "evaluation_fresh",
+                        1,
+                        3,
+                        "false",
+                        "action_limit",
+                        "[1]",
+                        "[1, 3, 5]",
+                        "[99, 99, 99]",
+                    )
+                )
+            _, _, counts = read_results(path, 100)
+            entry = counts["fresh_evaluation_map_player_batches"][("1", "3", 1)]
+            self.assertEqual(entry["games"], 2)
+            self.assertEqual(entry["completed"], 1)
+            self.assertEqual(entry["timeouts"], 1)
+            self.assertEqual(entry["tier_games"][1], 1)
+            self.assertEqual(entry["tier_wins"][1], 1)
+            self.assertEqual(entry["tier_score"][1], 20)
+            self.assertEqual(counts["tier_games"]["1"], 1)
 
     def test_evaluation_win_chart_handles_tiers_with_zero_wins(self):
         self.assertIn(
@@ -599,7 +659,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("data-evaluation-players", dashboard)
             self.assertIn("datasets[mode]", DASHBOARD_SCRIPT)
             self.assertIn("data-evaluation-title", DASHBOARD_SCRIPT)
-            self.assertIn("Latest 10 complete batches", DASHBOARD_SCRIPT)
+            self.assertIn("Latest 10 fully recorded batches", DASHBOARD_SCRIPT)
             self.assertIn("Ratios use summed numerators and denominators", DASHBOARD_SCRIPT)
             self.assertIn('"latestSummaries":', dashboard)
             self.assertIn("Tier 1 win rate by player count", DASHBOARD_SCRIPT)
