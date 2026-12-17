@@ -304,10 +304,12 @@ class NewGameMenu:
 
     def _start(self):
         try:
-            self.result = self.state.build_configuration()
+            configuration = self.state.build_configuration()
+            game = configuration.create_game()
         except ValueError as error:
             self.error = str(error)
         else:
+            self.result = game
             self.running = False
 
     def _import_htn(self):

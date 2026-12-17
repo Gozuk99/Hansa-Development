@@ -151,7 +151,8 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(first.action_rects, second.action_rects)
         self.assertEqual(first.tile_rects, second.tile_rects)
 
-    def test_ai_private_information_is_not_rendered(self):
+    @patch.object(GameConfiguration, "_load_ai_model", return_value=None)
+    def test_ai_private_information_is_not_rendered(self, _):
         game = GameConfiguration(
             map_num=1,
             player_controls=(PlayerControl.EASY, PlayerControl.HUMAN, PlayerControl.HUMAN),
@@ -245,7 +246,8 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(action_label(577, game), "Income: 3 Traders + 1 Merchant")
         self.assertEqual(action_label(578, game), "Income: 3 Traders + 2 Merchants")
 
-    def test_acting_player_controller_follows_out_of_turn_responder(self):
+    @patch.object(GameConfiguration, "_load_ai_model", return_value=None)
+    def test_acting_player_controller_follows_out_of_turn_responder(self, _):
         controls = (PlayerControl.HUMAN, PlayerControl.EASY, PlayerControl.HUMAN)
         game = GameConfiguration(player_controls=controls, seed=124).create_game()
         game.active_player = 1
@@ -255,7 +257,8 @@ class DrawingTests(unittest.TestCase):
         self.assertIs(window.acting_player, game.players[1])
         self.assertIs(window.acting_player.control, PlayerControl.EASY)
 
-    def test_gui_ai_uses_the_legal_actions_already_generated_for_the_frame(self):
+    @patch.object(GameConfiguration, "_load_ai_model", return_value=None)
+    def test_gui_ai_uses_the_legal_actions_already_generated_for_the_frame(self, _):
         game = GameConfiguration(
             player_controls=(PlayerControl.EASY, PlayerControl.HUMAN, PlayerControl.HUMAN),
             seed=124,

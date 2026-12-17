@@ -168,8 +168,8 @@ class BalancedCurriculumRunner(CurriculumRunner):
         saved = trainer.curriculum_state or {}
         self.training_generation_number = saved.get("training_generation_number", 0)
 
-    def _curriculum_state(self):
-        state = super()._curriculum_state()
+    def _curriculum_state(self, *, batch_complete=True):
+        state = super()._curriculum_state(batch_complete=batch_complete)
         state["training_generation_number"] = self.training_generation_number
         return state
 

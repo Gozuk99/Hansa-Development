@@ -147,7 +147,7 @@ class HansaNN(nn.Module):
         self.load_state_dict(state_dict)
 
     def load_model(self, model_file) -> None:
-        checkpoint = torch.load(model_file, map_location=device)
+        checkpoint = torch.load(model_file, map_location=device, weights_only=True)
         if not isinstance(checkpoint, dict) or "state_dict" not in checkpoint:
             raise ValueError(f"Model checkpoint {model_file} is missing its state_dict")
         validate_action_schema_metadata(checkpoint, f"Model checkpoint {model_file}")
