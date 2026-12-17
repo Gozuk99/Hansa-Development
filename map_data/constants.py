@@ -7,6 +7,9 @@ MAX_CITIES = 30
 MAX_ROUTES = 40
 MAX_POSTS = 121
 
+# The input order is part of seeded starting marker assignment.
+STARTING_BONUS_MARKER_TYPES = ("Move3", "SwapOffice", "PlaceAdjacent")
+
 # Alphabetized Color variables
 BLACK = (0, 0, 0)
 BLACKISH_BROWN = (130, 100, 80)

@@ -13,6 +13,7 @@ from map_data.constants import (
     PRIVILEGE_COLORS,
     SPACING,
     SQUARE_SIZE,
+    STARTING_BONUS_MARKER_TYPES,
     TAN,
     WHITE,
 )
@@ -37,7 +38,7 @@ class Map:
         self.rng = rng if rng is not None else random.Random()
         self.messages_enabled = True
         # This should never change
-        self.initial_bonus_types = ['Move3', 'SwapOffice', 'PlaceAdjacent']
+        self.initial_bonus_types = list(STARTING_BONUS_MARKER_TYPES)
         self.bonus_marker_pool = []
         self.specialprestigepoints = None
         # Prepare the starting bonus markers
@@ -79,7 +80,7 @@ class Map:
             for route in self.routes
             if route.bonus_marker is not None
         ]
-        if sorted(starting_markers) != sorted(("Move3", "SwapOffice", "PlaceAdjacent")):
+        if sorted(starting_markers) != sorted(STARTING_BONUS_MARKER_TYPES):
             raise ValueError("Expected the three canonical starting bonus markers")
 
         for route in self.routes:
