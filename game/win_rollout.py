@@ -63,6 +63,17 @@ def partial_upgrade_adjustment(player):
     return min(0.1, 0.05 * progressed)
 
 
+def _route_presence_adjustments(game):
+    pieces = {player.order: 0.0 for player in game.players}
+    for route in game.selected_map.routes:
+        weight = 1.5 if game.map_num == 3 and route.region in ("Wales", "Scotland") else 1.0
+        for post in route.posts:
+            if post.owner is not None:
+                pieces[post.owner.order] += weight
+    # Board presence is a small, diminishing outlook nudge, never points.
+    return tuple(0.1 * count / (count + 2) for count in pieces.values())
+
+
 def score_outlook(game, revision):
     regions = game.calculate_britannia_region_points() if game.map_num == 3 else {}
     weights = tuple(
@@ -76,7 +87,10 @@ def score_outlook(game, revision):
         tuple(weight / total for weight in weights) if total else (1 / len(weights),) * len(weights)
     )
     count = len(shares)
-    adjustments = tuple(partial_upgrade_adjustment(player) / count for player in game.players)
+    adjustments = tuple(
+        (partial_upgrade_adjustment(player) + presence) / count
+        for player, presence in zip(game.players, _route_presence_adjustments(game), strict=True)
+    )
     # Reserve a tiny portion of the existing shares; never invent extra shares.
     remaining = 1 - sum(adjustments)
     shares = tuple(

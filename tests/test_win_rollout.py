@@ -9,6 +9,7 @@ from game.game_runner import create_headless_game, legal_action_indices, select_
 from game.win_rollout import (
     LiveRollouts,
     RolloutResult,
+    _route_presence_adjustments,
     analyze_position,
     partial_upgrade_adjustment,
     score_outlook,
@@ -105,6 +106,48 @@ class WinRolloutTests(TestCase):
         self.assertEqual(result.finish.final_scores, (26, 30, 26))
         self.assertEqual(game.projected_scores(), (26, 29, 26))
         self.assertFalse(game.game_end)
+
+    def test_more_route_pieces_improve_equal_positions_without_changing_points(self):
+        game = create_headless_game(1, 3, 124)
+        first, second, _ = game.players
+        route = next(route for route in game.selected_map.routes if len(route.posts) >= 3)
+        route.posts[0].claim(first, "square")
+        route.posts[1].claim(second, "circle")
+        equal = score_outlook(game, 0).shares
+        self.assertEqual(equal[0], equal[1])
+        route.posts[2].claim(first, "square")
+        points, rng_state = game.projected_scores(), game.rng.getstate()
+        shares = score_outlook(game, 0).shares
+        self.assertGreater(shares[0], shares[1])
+        self.assertAlmostEqual(sum(shares), 1)
+        self.assertEqual(game.projected_scores(), points)
+        self.assertEqual(game.rng.getstate(), rng_state)
+        self.assertIs(route.posts[2].owner, first)
+        self.assertEqual(points, (0, 0, 0))
+
+    def test_britannia_weights_welsh_and_scottish_route_posts_one_and_a_half(self):
+        game = create_headless_game(3, 4, 124)
+        first, second, third, fourth = game.players
+        for region, player, amount in (
+            ("Wales", first, 1),
+            ("Scotland", second, 1),
+            (None, third, 1),
+            (None, fourth, 2),
+        ):
+            route = next(
+                route
+                for route in game.selected_map.routes
+                if route.region == region and all(post.owner is None for post in route.posts)
+            )
+            for post in route.posts[:amount]:
+                post.claim(player, "square")
+        credit = _route_presence_adjustments(game)
+        for actual, weighted in zip(credit, (1.5, 1.5, 1, 2), strict=True):
+            self.assertAlmostEqual(actual, 0.1 * weighted / (weighted + 2))
+        shares = score_outlook(game, 0).shares
+        self.assertEqual(shares[0], shares[1])
+        self.assertGreater(shares[0], shares[2])
+        self.assertGreater(shares[3], shares[0])
 
     def test_partial_actions_improves_outlook_without_changing_points(self):
         game = create_headless_game(1, 3, 124)

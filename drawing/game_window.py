@@ -242,16 +242,31 @@ class GameWindow:
             lines.append(f"  Network: {network // player.keys} offices × {player.keys} keys")
         return lines
 
-    def draw_score_panel(self):
+    def draw_score_panel(self, estimate=None):
         lines = (
             ["P: Hide score panel", *self.score_panel_lines()]
             if self.show_score_panel
             else ["P: Show score panel"]
         )
         lines.insert(0, f"V: Cycle views ({EVALUATION_MODES[self.evaluation_mode()][0]})")
+        if self.show_outlook:
+            if self.game.game_end:
+                hint = "Bar: final points"
+            elif estimate is not None and estimate.finish is not None:
+                hint = "Bar: final points if this turn wins"
+            else:
+                hint = "Bar: outlook (even = 1.0)"
+            lines.insert(1, hint)
+        review = (
+            compare_outlook(self.game, self.last_outlook)
+            if self.game.game_end and self.show_score_panel and self.show_outlook
+            else None
+        )
         spacing = self.font.get_linesize()
+        text_height = len(lines) * spacing + 16
+        review_height = 70 + 23 * len(review.rows) if review else 0
         panel = pygame.Rect(
-            self.game.selected_map.map_width + 810, 508, 280, len(lines) * spacing + 16
+            self.game.selected_map.map_width + 810, 508, 280, text_height + review_height
         )
         pygame.draw.rect(self.screen, (245, 238, 218), panel)
         pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
@@ -259,6 +274,10 @@ class GameWindow:
             line = fit_text(self.font, line, panel.width - 20)
             text = self.font.render(line, True, (30, 25, 20))
             self.screen.blit(text, (panel.x + 10, panel.y + 8 + index * spacing))
+        if review is not None:
+            draw_outlook_review(
+                self.screen, self.font, review, left=panel.x, top=panel.y + text_height
+            )
 
     def _rank_legal_actions(self, model, legal_actions):
         state = public_game_state(self.observation_encoder, self.game, self.acting_player).float()
@@ -570,9 +589,6 @@ class GameWindow:
             status=status,
             result=estimate,
         )
-        if self.game.game_end and self.show_score_panel:
-            review = compare_outlook(self.game, self.last_outlook)
-            draw_outlook_review(self.display.canvas, self.font, review, left=0, top=215)
         return estimate
 
     def run(self):
@@ -591,8 +607,8 @@ class GameWindow:
             self.draw_turn_panel(actions)
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
-            self.draw_score_panel()
             estimate = self.draw_evaluation()
+            self.draw_score_panel(estimate)
             self.display.present()
             current_outlook = capture_outlook(
                 self.game, estimate, revision=self.live_rollouts.revision
