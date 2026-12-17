@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from queue import Empty
 
 import pygame
 
@@ -91,6 +92,7 @@ class NewGameMenu:
         self.small_font = pygame.font.Font(None, 22)
         self.buttons: list[tuple[pygame.Rect, object]] = []
         self.error = ""
+        self.game_question = None
 
     def button(self, rect, text, action, selected=False, small=False, enabled=True):
         color = ACTIVE if selected else ACCENT
@@ -250,6 +252,11 @@ class NewGameMenu:
             "Import HTN",
             self._import_htn,
         )
+        self.button(
+            pygame.Rect(20, 856, 210, 44),
+            "Ask about games",
+            self._ask_about_games,
+        )
         self.display.present()
 
     def _draw_mode_buttons(self, y, module, x=330):
@@ -312,6 +319,35 @@ class NewGameMenu:
             self.result = game
             self.running = False
 
+    def _ask_about_games(self):
+        from drawing.game_questions import start_question
+
+        if self.game_question is not None:
+            return
+        try:
+            self.game_question = start_question()
+        except Exception as error:
+            self.error = str(error)
+        else:
+            if self.game_question is not None:
+                self.error = "Reading local HTN records. You can still use this menu."
+
+    def _show_game_answer(self):
+        from drawing.game_questions import show_answer
+
+        if self.game_question is None:
+            return
+        try:
+            answer = self.game_question.get_nowait()
+        except Empty:
+            return
+        self.game_question = None
+        self.error = ""
+        try:
+            show_answer(*answer)
+        except Exception as error:
+            self.error = f"Game questions unavailable: {error}"
+
     def _import_htn(self):
         from drawing.htn_review import import_dialog
 
@@ -339,6 +375,7 @@ class NewGameMenu:
         self.result = None
         self.running = True
         while self.running:
+            self._show_game_answer()
             self.draw()
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
