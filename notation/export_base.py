@@ -4,6 +4,7 @@ from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, ROUTE_OUTCOME_SLOT_START
 from game.game_runner import create_headless_game
 from game.structured_actions import (
+    AbilityInteraction,
     BonusMarkerInteraction,
     ControlInteraction,
     IncomeInteraction,
@@ -208,6 +209,10 @@ def export_base_game(record):
                 pickups.append(posts[action.post_slot])
             else:
                 placements.append(posts[action.post_slot])
+        elif game.waiting_for_bm_upgrade_ability and isinstance(action, AbilityInteraction):
+            ability = game.selected_map.upgrade_cities[action.ability_slot].upgrade_type
+            code = next(letter for letter, name in _ABILITY.items() if name == ability)
+            item = f"B DVs[{code}]"
         elif phase != TurnPhase.ACTIONS:
             raise HTNError(f"Unsupported {phase.value} at decision {number}")
         elif isinstance(action, PostInteraction):
@@ -224,10 +229,12 @@ def export_base_game(record):
             if route.bonus_marker and game.selected_map.bonus_marker_pool:
                 item += " =" + markers[game.selected_map.bonus_marker_pool[-1]]
         elif isinstance(action, BonusMarkerInteraction):
-            token = _ACTION_GRANT_MARKERS.get(action.marker_slot)
-            if token is None:
-                raise HTNError(f"Unsupported bonus marker at decision {number}")
-            item = f"B {token}"
+            # Develop Ability is written together with the subsequent ability choice.
+            if action.marker_slot != BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]:
+                token = _ACTION_GRANT_MARKERS.get(action.marker_slot)
+                if token is None:
+                    raise HTNError(f"Unsupported bonus marker at decision {number}")
+                item = f"B {token}"
         elif not isinstance(action, IncomeInteraction):
             raise HTNError(f"Unsupported choice at decision {number}")
 
