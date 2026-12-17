@@ -144,9 +144,11 @@ class GameWindow:
         )
 
     def suggest_move(self, legal_actions):
-        if not legal_actions or self.game.game_end or not getattr(
-            self.acting_player, "control", PlayerControl.HUMAN
-        ).is_human:
+        if (
+            not legal_actions
+            or self.game.game_end
+            or not getattr(self.acting_player, "control", PlayerControl.HUMAN).is_human
+        ):
             return
         try:
             if self.suggestion_model is None:
