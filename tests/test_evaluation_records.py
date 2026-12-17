@@ -10,7 +10,8 @@ import torch
 
 from ai.ai_model import HansaNN
 from game.action_validation import state_fingerprint
-from game.persistence import load_game
+from game.game_info import Game
+from game.persistence import load_game, save_game
 from tests.action_helpers import evaluation_state
 from tests.test_curriculum_training import (
     FakeTrainer,
@@ -159,6 +160,28 @@ class EvaluationRecordTests(unittest.TestCase):
         self.assertIn("unfinished", messages[-1])
         self.assertNotIn("winners", messages[-1])
         self.assertEqual(len(messages), len(trajectory.action_trace) + 2)
+
+    def test_load_uses_verified_start_even_if_original_is_replaced(self):
+        self.runner(FakeTrainer()).run()
+        (path,) = self.archive.glob("batch-*/*.json.gz")
+        (start,) = (self.archive / "starts").glob("*.hansa")
+        original = start.read_bytes()
+        expected = load_game(start, restore_ai_model=False)
+        expected.set_interactive_errors(False)
+        replacement = save_game(Game(2, 4, seed=42), self.root / "replacement.hansa")
+        replacement_bytes = replacement.read_bytes()
+
+        def replace_original_then_load(verified_path, *, restore_ai_model):
+            self.assertNotEqual(verified_path, start)
+            start.write_bytes(replacement_bytes)
+            self.assertEqual(verified_path.read_bytes(), original)
+            self.assertFalse(restore_ai_model)
+            return load_game(verified_path, restore_ai_model=restore_ai_model)
+
+        with patch("training.evaluation_records.load_game", side_effect=replace_original_then_load):
+            _, game = load_evaluation_record(path, restore_ai_model=False)
+        self.assertEqual(start.read_bytes(), replacement_bytes)
+        self.assertEqual(state_fingerprint(game), state_fingerprint(expected))
 
     def test_corrupt_or_incompatible_archives_fail_before_loading_the_save(self):
         self.runner(FakeTrainer()).run()
