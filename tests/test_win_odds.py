@@ -6,6 +6,8 @@ import pygame
 from drawing.game_window import GameWindow
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.game_config import GameConfiguration, PlayerControl
+from game.tactical_finish import TacticalFinish
+from game.win_rollout import RolloutResult
 
 
 class WinOddsTests(TestCase):
@@ -44,6 +46,32 @@ class WinOddsTests(TestCase):
             text = [call.args[0] for call in font.render.call_args_list]
             self.assertIn("Unavailable", text)
             self.assertFalse(any("%" in label for label in text))
+
+    def test_rough_estimate_ranks_players_on_the_one_share_scale(self):
+        game = GameConfiguration(seed=101).create_game()
+        window = GameWindow(game)
+        font = Mock(wraps=window.font)
+        sample = RolloutResult(1, 8, 8, (0.25, 0.75, 0.0))
+        draw_win_odds(window.display.canvas, font, game, opening=False, result=sample)
+        labels = [call.args[0] for call in font.render.call_args_list]
+        self.assertIn("8 rule games", labels)
+        self.assertIn("Rough estimate", labels)
+        self.assertLess(labels.index("~2.2"), labels.index("~0.8"))
+        self.assertIn("– = no wins seen", labels)
+        self.assertIn("–", labels)
+        self.assertFalse(any("%" in label for label in labels))
+
+    def test_verified_finish_shows_actual_scores_from_the_line(self):
+        game = GameConfiguration(seed=101).create_game()
+        window = GameWindow(game)
+        font = Mock(wraps=window.font)
+        finish = TacticalFinish(2, (27, 32, 28), (1, 2))
+        result = RolloutResult(1, 0, 0, None, finish)
+        draw_win_odds(window.display.canvas, font, game, opening=False, result=result)
+        labels = [call.args[0] for call in font.render.call_args_list]
+        self.assertEqual(labels[:3], ["Win this turn", "If line is played", "Final points"])
+        self.assertEqual(labels[4::2], ["32", "28", "27"])
+        self.assertFalse(game.game_end)
 
     def test_resize_keeps_board_offset_and_strip_outside_click_targets(self):
         game = GameConfiguration(seed=101).create_game()
