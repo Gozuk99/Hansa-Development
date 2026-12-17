@@ -233,7 +233,9 @@ class GameConfiguration:
         from ai.ai_model import HansaNN
 
         try:
-            return HansaNN(model_file=path)
+            model = HansaNN()
+            model.load_model(path)
+            return model
         except (EOFError, OSError, RuntimeError, UnpicklingError, ValueError) as error:
             raise ValueError(
                 f"Could not load AI model {path.name}. Choose Human or install a compatible model."
