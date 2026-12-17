@@ -163,9 +163,10 @@ class Player:
             self.holding_pieces.append((post.owner_piece_shape, post.owner, post.region))
             self.pieces_to_pickup -= 1
             if self.messages_enabled:
+                region = f" from {post.region} region" if post.region else ""
                 print(
                     f"Picked up Player {COLOR_NAMES[post.owner.color]}'s "
-                    f"{post.owner_piece_shape} from {post.region} region. "
+                    f"{post.owner_piece_shape}{region}. "
                     f"{self.pieces_to_pickup} moves left."
                 )
             post.reset_post()
