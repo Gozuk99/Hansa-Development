@@ -3,7 +3,11 @@
 Standard win rates use completed games; the legacy early_t1_* headings label the
 fresh split when present. Head-to-head win rates and final scores use only pairs
 with both mirrors completed. Scheduled games/control seats and failure counts
-still include incomplete attempts. Old run outputs are not rewritten on resume.
+still include incomplete attempts. A discarded pair leaves two unusable rows;
+failure_detail identifies the mirror that actually failed. An action-limit row
+provides a trace digest for reproducibility, without treating a timeout as a
+win or claiming that it was caused by a repeated state.
+Old run outputs are not rewritten on resume.
 """
 
 from __future__ import annotations
@@ -405,6 +409,13 @@ def mirrored_seat_ownership(player_count, current_name="current", archived_name=
     return first, second
 
 
+def _trace_identity(action_trace):
+    raw = json.dumps(action_trace, separators=(",", ":")).encode("ascii")
+    return (
+        f"{len(action_trace)} interactions; action trace SHA-256 {hashlib.sha256(raw).hexdigest()}"
+    )
+
+
 def evaluate_head_to_head_pair(
     current_artifact,
     archived_artifact,
@@ -446,6 +457,7 @@ def evaluate_head_to_head_pair(
         completed_pair = None
         failure_reason = "engine_dead_end"
         failure_detail = ""
+        failed_mirror = None
         retry_count = 0
         for retry_count in range(EVALUATION_RETRY_LIMIT + 1):
             action_seed = int(entry["seed"]) + ACTION_SEED_OFFSET + retry_count
@@ -454,11 +466,11 @@ def evaluate_head_to_head_pair(
                 trainer.rng.seed(action_seed)
                 if progress_callback is not None:
                     retry = "" if retry_count == 0 else f", retry {retry_count}"
-                    progress_callback(
+                    progress = (
                         f"Head-to-head {selection_mode} {archived_artifact.name}, "
-                        f"{entry['name']}, "
-                        f"mirror {mirror_index}/2{retry}"
+                        f"{entry['name']}, mirror {mirror_index}/2{retry}"
                     )
+                    progress_callback(progress)
                 try:
                     trajectory = trainer.collect_game(
                         state_path,
@@ -469,13 +481,28 @@ def evaluate_head_to_head_pair(
                 except IncompleteGameError as error:
                     failure_reason = "engine_dead_end"
                     failure_detail = str(error)
+                    failed_mirror = (mirror_index, ownership)
                     pair = []
                     break
                 if trajectory.completion_reason == "no_replacement_route":
                     failure_reason = "no_replacement_route"
-                    failure_detail = "No legal replacement route remained"
+                    failure_detail = (
+                        "No legal replacement route remained; "
+                        f"{_trace_identity(trajectory.action_trace)}"
+                    )
+                    failed_mirror = (mirror_index, ownership)
                     pair = []
                     break
+                if progress_callback is not None:
+                    reason = trajectory.completion_reason
+                    outcome = (
+                        "unfinished at interaction cap"
+                        if reason == "action_limit"
+                        else f"completed ({reason})"
+                    )
+                    progress_callback(
+                        f"{progress}: {outcome}, {len(trajectory.action_trace)} interactions"
+                    )
                 pair.append((ownership, trajectory))
             if len(pair) == len(ownership_pairs):
                 completed_pair = pair
@@ -485,7 +512,7 @@ def evaluate_head_to_head_pair(
                 progress_callback(
                     f"Head-to-head {selection_mode} {archived_artifact.name}, "
                     f"{entry['name']}: "
-                    f"{failure_reason}{detail}; retrying both mirrors"
+                    f"{failure_reason}{detail} in mirror {failed_mirror[0]}/2; retrying both mirrors"
                 )
 
         pair_details = []
@@ -508,6 +535,11 @@ def evaluate_head_to_head_pair(
                     )
                 )
         else:
+            mirror, failed_ownership = failed_mirror
+            failure_detail = (
+                f"Pair discarded after mirror {mirror}/2 failed "
+                f"(seats {json.dumps(failed_ownership)}): {failure_detail}"
+            )
             if progress_callback is not None:
                 detail = f": {failure_detail}" if failure_detail else ""
                 progress_callback(
@@ -550,6 +582,10 @@ def _head_to_head_detail(
     failure_reason="",
     failure_detail="",
 ):
+    if trajectory is not None and trajectory.completion_reason == "action_limit":
+        failure_detail = (
+            f"Interaction cap {EVALUATION_ACTION_LIMIT}; {_trace_identity(trajectory.action_trace)}"
+        )
     return {
         "comparison": "head_to_head",
         "selection_mode": selection_mode,
