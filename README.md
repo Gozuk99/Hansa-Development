@@ -77,6 +77,12 @@ All GUI moves come from `Game.get_legal_actions()` and use the same 768-entry
 codec and structured-action executor as AI and headless play. When multiple
 routes or outcomes share a location, the click position selects among them;
 every legal choice is also available in the action browser.
+Press `P` to toggle the optional score panel. It shows each seat's projected
+score from public information. Press the seat number to inspect its breakdown.
+Hidden Mission
+Card points are excluded until the official final totals are available. AI win
+odds are not available; the panel does not interpret move scores as probabilities.
+
 
 ## Run a Deterministic Headless Game
 
