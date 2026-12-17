@@ -84,7 +84,7 @@ class GameConfigurationTests(unittest.TestCase):
             menu._start()
         load_model.assert_called_once_with()
         self.assertFalse(menu.running)
-        self.assertIs(menu.result.ai_model, shared_model)
+        self.assertIs(menu.result.game.ai_model, shared_model)
 
     def test_defaults_assign_every_active_player_to_human(self):
         configuration = GameConfiguration()
