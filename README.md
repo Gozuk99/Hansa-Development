@@ -49,6 +49,18 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
+**Ask about games** answers “How many completed games?” and “How often did
+player 2 win?” for a local folder you select. Player 2 means HTN seat 2, not
+a named player or an AI model. Outright and shared wins are reported separately.
+Only supported `.htn` records that replay to game over are counted. Records
+with matching moves and headers count once: explicitly writing the default
+ruleset or starting seat, or listing the same starting markers in another order,
+does not make a new record. Other header differences still count separately.
+The answer reports unfinished, unsupported, oversized (over 256 KiB), and
+duplicate records as exclusions.
+Choose a folder with at most 30 HTN files and 1,000 total entries; subfolders,
+saved games, and training archives are not scanned.
+
 AI seats need a trusted `hansa_nn_model.pth` in the project folder. The model
 is not bundled; without it, choose Human seats. Only open model and training
 checkpoints from sources you trust. Schema checks do not make an unknown
