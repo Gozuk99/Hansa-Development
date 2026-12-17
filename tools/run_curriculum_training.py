@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 import shutil
 import sys
@@ -27,6 +29,31 @@ DEFAULT_CHECKPOINT = DEFAULT_DIRECTORY / "training_checkpoint.pth"
 DEFAULT_PLAYABLE_MODEL = ROOT / "hansa_nn_model.pth"
 DEFAULT_CSV = DEFAULT_DIRECTORY / "results.csv"
 DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
+SLEEP_WINDOW_START_HOUR = 11
+SLEEP_WINDOW_END_HOUR = 12
+
+
+def evaluation_sleep_window_open(now=None):
+    """Return whether local wall time is within the scheduled sleep window."""
+    local_time = datetime.now().astimezone() if now is None else now
+    return SLEEP_WINDOW_START_HOUR <= local_time.hour < SLEEP_WINDOW_END_HOUR
+
+
+def evaluation_sleep_callback(disabled):
+    if disabled or sys.platform != "win32":
+        return None
+    return evaluation_sleep_window_open
+
+
+def sleep_computer():
+    """Request Windows system sleep without requesting hibernation or shutdown."""
+    if sys.platform != "win32":
+        raise RuntimeError("Scheduled training sleep is supported only on Windows")
+    set_suspend_state = ctypes.WinDLL("PowrProf.dll", use_last_error=True).SetSuspendState
+    set_suspend_state.argtypes = (ctypes.c_bool, ctypes.c_bool, ctypes.c_bool)
+    set_suspend_state.restype = ctypes.c_bool
+    if not set_suspend_state(False, False, False):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def parse_args(argv=None):
@@ -55,6 +82,11 @@ def parse_args(argv=None):
     parser.add_argument("--playable-model", type=Path, default=DEFAULT_PLAYABLE_MODEL)
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--evaluation-suite", type=Path, default=DEFAULT_EVALUATION_SUITE)
+    parser.add_argument(
+        "--no-evaluation-records",
+        action="store_true",
+        help="Skip saving evaluation game records beside the results CSV",
+    )
     parser.add_argument("--maximum-unfinished-rate", type=float, default=0.05)
     parser.add_argument("--minimum-evaluation-completion", type=float, default=0.95)
     parser.add_argument("--loss-tolerance", type=float, default=0.10)
@@ -81,6 +113,14 @@ def parse_args(argv=None):
         "--shadow-filter-audit",
         action="store_true",
         help="Collect the expensive per-action shadow-filter audit (disabled by default)",
+    )
+    parser.add_argument(
+        "--disable-evaluation-sleep",
+        action="store_true",
+        help=(
+            "On Windows, do not stop and put the computer to sleep when an evaluation suite finishes "
+            "between 11:00 AM and noon local time"
+        ),
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
@@ -143,9 +183,20 @@ def main(argv=None):
         playable_model_path=args.playable_model,
         csv_path=args.csv,
         evaluation_suite_directory=args.evaluation_suite,
+        evaluation_record_directory=(
+            None if args.no_evaluation_records else args.csv.parent / "evaluation_records"
+        ),
         progress_callback=print,
+        stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
     )
     runner.run()
+    if runner.stopped_after_evaluation:
+        print(
+            "Evaluation suite finished during the 11:00 AM to noon local sleep window.\n"
+            "Training progress is saved; requesting full-system sleep."
+        )
+        sleep_computer()
+        return 0
     print(
         f"Training complete: {args.batch} batch(es), "
         f"{args.batch * args.iterations} learning game(s), and "
