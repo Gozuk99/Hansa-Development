@@ -147,8 +147,6 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             )
 
             def generate(_stage, seed, _directory, *, map_num=None, player_count=None):
-                if map_num is None:
-                    runner.training_generation_number += 1
                 return fixtures.StateDescriptor(
                     fixtures.VALIDATION_STATE, None, map_num or 2, player_count or 5, seed
                 )
@@ -251,7 +249,7 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
                 return super().collect_game(path, evaluation=evaluation, **options)
 
         with tempfile.TemporaryDirectory() as directory:
-            runner = self.runner(Path(directory), OneTimeoutTrainer(), training_games_per_batch=19)
+            runner = self.runner(Path(directory), OneTimeoutTrainer(), training_games_per_batch=18)
             with mock.patch.object(runner, "_should_promote", wraps=runner._should_promote) as gate:
                 runner.run()
 
