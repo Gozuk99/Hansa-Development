@@ -474,6 +474,87 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 1)
             self.assertEqual(stdout.getvalue(), "")
 
+    def test_batch_close_scan_then_explicit_capture_preserves_archives(self):
+        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self._archive(root, witness.game, witness.action_indices)
+            invalid = self._archive(root, witness.game, witness.action_indices[:-1])
+            mission = self._archive(root, Game(1, 3, seed=5, use_mission_cards=True), ())
+            weights = root / "synthetic.pth"
+            weights.write_bytes(b"synthetic fixture")
+            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            model = FrozenQ(witness.game)
+            model.load_model, model.eval = Mock(), Mock()
+            scoring = ["--trusted-mature-model", str(weights), "--max-q-gap", "1"]
+            with (
+                patch("ai.ai_model.HansaNN", return_value=model),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(
+                    main(
+                        [
+                            "--list-close-steps",
+                            "--max-inputs",
+                            "1",
+                            "--max-archives",
+                            "3",
+                            "--evaluation-record",
+                            str(archive),
+                            "--evaluation-record",
+                            str(invalid),
+                            "--evaluation-record",
+                            str(mission),
+                            *scoring,
+                        ]
+                    ),
+                    1,
+                )
+            report = json.loads(output.getvalue())
+            self.assertEqual(
+                report["summary"],
+                dict(
+                    archives_checked=3,
+                    archives_rejected=2,
+                    positions_scored=1,
+                    close_calls=1,
+                ),
+            )
+            step = report["archives"][0]["close_calls"][0]["after_interactions"]
+            self.assertEqual(step, 0)
+            self.assertIn("hidden Mission Cards", report["archives"][2]["error"])
+            self.assertEqual(before, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+            target = root / "review-only"
+            with patch("ai.ai_model.HansaNN", return_value=model), redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    main(
+                        [
+                            "--evaluation-record",
+                            str(archive),
+                            "--after-interactions",
+                            str(step),
+                            "--output",
+                            str(target),
+                            "--engine-revision",
+                            "a" * 40,
+                            *scoring,
+                        ]
+                    ),
+                    0,
+                )
+            (metadata,) = target.glob("state-*/capture.json")
+            saved = load_game(metadata.with_name("position.hansa"), restore_ai_model=False)
+            recorded = json.loads(metadata.read_text())["source_evaluation"]
+            self.assertEqual(recorded["archive_sha256"], report["archives"][0]["archive_sha256"])
+            start = load_game(
+                root / "archive" / "starts" / (recorded["start_sha256"] + ".hansa"),
+                restore_ai_model=False,
+            )
+            start.set_interactive_errors(False)
+            start = load_game(save_game(start, root / "expected.hansa"), restore_ai_model=False)
+            self.assertEqual(state_fingerprint(saved), state_fingerprint(start))
+            self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
     def test_late_step_listing_rejects_invalid_archive_fields_without_a_traceback(self):
         options = ["--evaluation-record", "unused.json.gz", "--list-late-steps"]
         with (

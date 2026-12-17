@@ -239,6 +239,57 @@ def list_evaluation_steps(args):
     return steps
 
 
+def scan_evaluations(args, model):
+    """Score only verified replays, with a separate position budget for each."""
+    summary = dict(archives_checked=0, archives_rejected=0, positions_scored=0, close_calls=0)
+    archives = []
+    for path in dict.fromkeys(path.resolve() for path in args.evaluation_record):
+        summary["archives_checked"] += 1
+        row = {"archive": str(path), "positions_scored": 0, "close_calls": []}
+        archives.append(row)
+        options = argparse.Namespace(**(vars(args) | {"evaluation_record": path}))
+        try:
+            digest, record, game = _load_completed_evaluation(options)
+            replay_record(record, deepcopy(game), emit=None)
+        except (OSError, ValueError, RuntimeError, EOFError) as error:
+            summary["archives_rejected"] += 1
+            row["error"] = str(error)
+            continue
+
+        def inspect(step, state):
+            if row["positions_scored"] >= args.max_inputs:
+                return
+            reasons = late_game_reasons(
+                state,
+                score_gap=args.score_gap,
+                city_gap=args.city_gap,
+                markers_remaining=args.markers_remaining,
+            )
+            if not reasons:
+                return
+            row["positions_scored"] += 1
+            close = candidate_record(
+                state, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
+            )
+            if close is not None:
+                row["close_calls"].append(
+                    {
+                        "after_interactions": step,
+                        "turn": state.turn_number,
+                        "active_seat": state.active_player + 1,
+                        "reasons": reasons,
+                        "top_q_gap": close["top_q_gap"],
+                        "top_candidates": close["candidates"][: args.top],
+                    }
+                )
+
+        row["archive_sha256"] = digest
+        replay_record(record, game, emit=None, before_interaction=inspect)
+        summary["positions_scored"] += row["positions_scored"]
+        summary["close_calls"] += len(row["close_calls"])
+    return {"summary": summary, "archives": archives}
+
+
 def capture_evaluation_step(args, model, model_sha256):
     """Verify the complete archive before extracting its one selected position."""
     source = args.evaluation_record
@@ -264,12 +315,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("saves", nargs="*", type=Path)
     parser.add_argument(
-        "--evaluation-record", type=Path, help="One trusted local evaluation archive"
+        "--evaluation-record", type=Path, action="append", help="Trusted local evaluation archive"
     )
     parser.add_argument(
         "--after-interactions", type=int, help="Replay N interactions; capture before N+1"
     )
-    parser.add_argument("--list-late-steps", action="store_true")
+    listing = parser.add_mutually_exclusive_group()
+    listing.add_argument("--list-late-steps", action="store_true")
+    listing.add_argument("--list-close-steps", action="store_true")
+    parser.add_argument("--max-archives", type=int, default=10)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--trusted-mature-model", type=Path)
     parser.add_argument("--engine-revision", help="Exact checked-out Git commit SHA")
@@ -287,6 +341,20 @@ def main(argv=None):
     if args.max_inputs < 1 or args.max_states < 1:
         parser.error("input and dataset caps must be positive")
 
+    if args.list_close_steps:
+        if not args.evaluation_record or args.saves or args.after_interactions is not None:
+            parser.error("--list-close-steps needs evaluation archives, not saves or a chosen step")
+        if args.output is not None:
+            parser.error("--list-close-steps does not save positions; omit --output")
+        if args.trusted_mature_model is None or args.max_q_gap is None:
+            parser.error("--list-close-steps needs --trusted-mature-model and --max-q-gap")
+        if not 1 <= len(args.evaluation_record) <= args.max_archives:
+            parser.error("Choose no more than --max-archives evaluation archives")
+    elif args.evaluation_record:
+        if len(args.evaluation_record) != 1:
+            parser.error("Only --list-close-steps supports more than one archive")
+        args.evaluation_record = args.evaluation_record[0]
+
     if args.list_late_steps:
         if args.evaluation_record is None or args.saves or args.after_interactions is not None:
             parser.error("--list-late-steps needs an evaluation record, not a selected step")
@@ -296,18 +364,23 @@ def main(argv=None):
             parser.exit(1, f"Replay stopped: {error}\n")
         print(json.dumps(steps, indent=2))
         return 0
-    required = args.output, args.trusted_mature_model, args.engine_revision, args.max_q_gap
-    if any(value is None for value in required):
-        parser.error(
-            "Capture requires --output, --trusted-mature-model, --engine-revision and --max-q-gap"
-        )
-    if args.evaluation_record is None:
-        if not args.saves or args.after_interactions is not None:
-            parser.error("Supply trusted saves or --evaluation-record with --after-interactions")
-    elif args.saves or args.after_interactions is None:
-        parser.error("--evaluation-record requires --after-interactions and no saved-game inputs")
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision):
-        parser.error("--engine-revision must be a full Git commit SHA")
+    if not args.list_close_steps:
+        required = args.output, args.trusted_mature_model, args.engine_revision, args.max_q_gap
+        if any(value is None for value in required):
+            parser.error(
+                "Capture requires --output, --trusted-mature-model, --engine-revision and --max-q-gap"
+            )
+        if args.evaluation_record is None:
+            if not args.saves or args.after_interactions is not None:
+                parser.error(
+                    "Supply trusted saves or --evaluation-record with --after-interactions"
+                )
+        elif args.saves or args.after_interactions is None:
+            parser.error(
+                "--evaluation-record requires --after-interactions and no saved-game inputs"
+            )
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision):
+            parser.error("--engine-revision must be a full Git commit SHA")
     if not math.isfinite(args.max_q_gap) or args.max_q_gap < 0:
         parser.error("--max-q-gap must be finite and nonnegative")
     if args.min_best_q is not None and not math.isfinite(args.min_best_q):
@@ -322,6 +395,10 @@ def main(argv=None):
             model = HansaNN()
             model.load_model(source)
             model.eval()
+        if args.list_close_steps:
+            report = scan_evaluations(args, model)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return int(report["summary"]["archives_rejected"] > 0)
         collector = capture_evaluation_step if args.evaluation_record else run
         summary = collector(args, model, model_sha256)
     except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as error:
