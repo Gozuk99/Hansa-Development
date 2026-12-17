@@ -61,10 +61,16 @@ def save_evaluation_record(directory, start, trajectory, row):
     return path
 
 
-def load_evaluation_record(path):
+def load_evaluation_record(path, *, restore_ai_model=True, expected_archive_sha256=None):
     """Read only trusted local archives: the starting save contains Python objects."""
     path = Path(path)
-    raw = gzip.decompress(path.read_bytes())
+    archive = path.read_bytes()
+    if (
+        expected_archive_sha256 is not None
+        and hashlib.sha256(archive).hexdigest() != expected_archive_sha256
+    ):
+        raise ValueError("Evaluation archive changed during capture")
+    raw = gzip.decompress(archive)
     record = json.loads(raw)
     if record.get("format") != FORMAT:
         raise ValueError("Unsupported evaluation record format")
@@ -75,8 +81,13 @@ def load_evaluation_record(path):
     if len(start_id) != 64 or any(c not in "0123456789abcdef" for c in start_id):
         raise ValueError("Invalid starting save ID")
     start = path.parent.parent / "starts" / f"{start_id}.hansa"
-    if hashlib.sha256(start.read_bytes()).hexdigest() != start_id:
+    snapshot = start.read_bytes()
+    if hashlib.sha256(snapshot).hexdigest() != start_id:
         raise ValueError("Evaluation starting save checksum mismatch")
-    game = load_game(start)
+    # Load the exact verified bytes even if the original archive is being synced.
+    with tempfile.TemporaryDirectory(prefix="hansa-evaluation-start-") as directory:
+        verified_start = Path(directory) / start.name
+        verified_start.write_bytes(snapshot)
+        game = load_game(verified_start, restore_ai_model=restore_ai_model)
     game.set_interactive_errors(False)
     return record, game
