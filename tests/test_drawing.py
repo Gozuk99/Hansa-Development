@@ -19,6 +19,7 @@ from drawing.drawing_utils import (
     redraw_window,
 )
 from drawing.game_window import GameWindow
+from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import GameConfiguration, PlayerControl
 
 
@@ -44,7 +45,6 @@ class DrawingTests(unittest.TestCase):
                 with patch.object(game, "get_mission_card_points", side_effect=AssertionError):
                     before = window.score_panel_lines()
                     self.assertIn("Mission points excluded", before)
-                    self.assertIn("AI win odds unavailable", before)
                     self.assertEqual(sum(line.startswith("Player ") for line in before), count)
                     self.assertNotIn("Mission City Points", "\n".join(before))
                     game.players[0].score += 3
@@ -84,24 +84,21 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(window.score_panel_seat, 1)
         self.assertEqual(window.game.current_player.actions_remaining, before)
 
-    def test_finished_panel_displays_official_scores_without_private_breakdown(self):
+    def test_finished_panel_uses_official_scores_and_completed_breakdown(self):
         game = GameConfiguration(map_num=1, use_mission_cards=True, seed=124).create_game()
         window = GameWindow.__new__(GameWindow)
         window.game = game
+        window.score_panel_seat = 1
         game.game_end = True
         for seat, player in enumerate(game.players, 1):
             player.final_score = 20 + seat
+            player.final_score_breakdown = {"Initial Points": 20, "Mission City Points": seat}
         with patch.object(game, "projected_score_breakdown", side_effect=AssertionError):
-            self.assertEqual(
-                window.score_panel_lines(),
-                [
-                    "Official final scores",
-                    "AI win odds unavailable",
-                    "Player 1: 21",
-                    "Player 2: 22",
-                    "Player 3: 23",
-                ],
-            )
+            lines = window.score_panel_lines()
+        self.assertEqual(
+            lines[:4], ["Official final scores", "Player 1: 21", "Player 2: 22", "Player 3: 23"]
+        )
+        self.assertIn("  Mission City Points: 2", lines)
 
     def test_post_label_identifies_the_route_and_local_post(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
@@ -173,7 +170,11 @@ class DrawingTests(unittest.TestCase):
                 ],
             ),
             patch.object(window, "_rank_legal_actions", return_value=[(a, 0.0) for a in legal]),
-            patch.object(window.display, "to_logical", side_effect=lambda point: point),
+            patch.object(
+                window.display,
+                "to_logical",
+                side_effect=lambda point: (point[0] + WIN_ODDS_WIDTH, point[1]),
+            ),
         ):
             window.run()
         self.assertTrue(window.show_score_panel)

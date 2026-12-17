@@ -1,0 +1,105 @@
+import unittest
+
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
+from game.game_runner import create_headless_game
+from game.invariants import validate_game
+from game.loaded_state_validation import validate_loaded_game
+from game.structured_actions import RouteInteraction
+from game.tactical_finish import find_tactical_finish
+
+
+def fixture(full):
+    game = create_headless_game(map_num=2, num_players=3, seed=124)
+    actor = game.current_player
+    actor.messages_enabled = False
+    actor.perform_upgrade("Privilege")
+    route = next(r for r in game.selected_map.routes if r.has_permanent_bm_type == "ClaimGreenCity")
+    choices = green_city_catalogue(game.selected_map.cities)
+    target = choices[0][0]
+    candidates = sorted(
+        (city for city in game.selected_map.cities if city not in (*route.cities, target)),
+        key=lambda city: len(city.offices),
+    )
+
+    def spend(player, shape):
+        suffix = "circles" if shape == "circle" else "squares"
+        for pool in ("general_stock", "personal_supply"):
+            attr = f"{pool}_{suffix}"
+            if getattr(player, attr):
+                setattr(player, attr, getattr(player, attr) - 1)
+                return True
+        return False
+
+    for post in route.posts:
+        post.owner = actor
+        post.owner_piece_shape = post.required_shape or "square"
+        assert spend(actor, post.owner_piece_shape)
+    for n, city in enumerate(candidates[:full]):
+        for office in city.offices:
+            order = (game.players[1 + n % 2], game.players[2 - n % 2], actor)
+            player = next(player for player in order if spend(player, office.shape))
+            office.controller = player
+            office.owner_piece_shape = office.shape
+            office.color = player.color
+    actor.score = 16
+    game.check_for_game_end()
+    validate_game(game)
+    validate_loaded_game(game)
+    return game, route, target
+
+
+class GreenCityTacticalTests(unittest.TestCase):
+    def test_visby_then_belgard_resolves_before_final_score(self):
+        game, route, target = fixture(9)
+        self.assertEqual(game.selected_map.max_full_cities, 10)
+        self.assertEqual(game.projected_scores(), (16, 12, 10))
+        result = find_tactical_finish(game, max_seconds=2)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.winner_seat, 1)
+        self.assertEqual(result.final_scores, (21, 12, 10))
+        self.assertIn(result.action_indices, ((302, 702), (303, 702)))
+        self.assertEqual(game.current_full_cities_count, 9)
+        self.assertFalse(target.city_is_full())
+        claim, choice = map(DEFAULT_ACTION_CODEC.decode, (303, 702))
+        self.assertEqual(claim, RouteInteraction(game.selected_map.routes.index(route), 2))
+        game.apply_structured_action(claim)
+        self.assertEqual(game.current_full_cities_count, 10)
+        self.assertFalse(game.game_end)
+        self.assertTrue(game.game_end_pending_immediate_resolution)
+        self.assertEqual(game.current_player_index, 0)
+        self.assertIn(choice, game.get_legal_actions())
+        game.apply_structured_action(choice)
+        self.assertTrue(target.city_is_full())
+        self.assertEqual(game.current_full_cities_count, 11)
+        self.assertTrue(game.game_end)
+        self.assertEqual(tuple(player.final_score for player in game.players), result.final_scores)
+
+    def test_visby_then_belgard_fills_ninth_then_tenth_city(self):
+        game, route, target = fixture(8)
+        self.assertEqual(game.selected_map.max_full_cities, 10)
+        actor = game.current_player
+        finish = find_tactical_finish(game, max_seconds=2)
+        self.assertIsNotNone(finish)
+        self.assertEqual(finish.action_indices, (303, 702))
+        self.assertEqual(finish.final_scores, (21, 10, 10))
+        game.apply_structured_action(RouteInteraction(game.selected_map.routes.index(route), 2))
+        self.assertEqual(game.current_full_cities_count, 9)
+        self.assertFalse(game.game_end)
+        self.assertFalse(game.game_end_pending_immediate_resolution)
+        self.assertIs(game.current_player, actor)
+        catalogue = green_city_catalogue(game.selected_map.cities)
+        choice = next(
+            action
+            for action in game.get_legal_actions()
+            if catalogue[action.city_interaction_slot - GREEN_CITY_SLOT_START] == (target, "square")
+        )
+        game.apply_structured_action(choice)
+        self.assertTrue(target.city_is_full())
+        self.assertEqual(sum(city.city_is_full() for city in game.selected_map.cities), 10)
+        self.assertEqual(game.current_full_cities_count, 10)
+        self.assertTrue(game.game_end)
+        self.assertEqual(game.end_the_game(), [actor])
+        self.assertEqual(tuple(player.final_score for player in game.players), (21, 10, 10))
+        validate_game(game)
+        validate_loaded_game(game)

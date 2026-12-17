@@ -8,6 +8,7 @@ import pygame
 
 import hansa_game
 from drawing.game_window import GameWindow
+from drawing.win_odds import WIN_ODDS_WIDTH
 from drawing.new_game_menu import NewGameMenu
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
@@ -50,11 +51,15 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 game = window.call_args.args[0]
                 if eligible:
                     seed.assert_called_once_with(64)
-                    self.assertEqual(window.call_args.kwargs, {"record_htn": True})
+                    self.assertEqual(
+                        window.call_args.kwargs, {"record_htn": True, "fresh_game": True}
+                    )
                     self.assertEqual(game.seed, 124)
                 else:
                     seed.assert_not_called()
-                    self.assertEqual(window.call_args.kwargs, {})
+                    self.assertEqual(
+                        window.call_args.kwargs, {"record_htn": False, "fresh_game": True}
+                    )
                     self.assertIsNone(game.seed)
 
     def test_human_and_ai_events_record_once_and_rejected_action_does_not(self):
@@ -107,7 +112,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
         rng = random.Random(seed)
         display = Mock()
         display.canvas = pygame.Surface((3300, 1350))
-        display.to_logical.side_effect = lambda point: point
+        display.to_logical.side_effect = lambda point: (point[0] + WIN_ODDS_WIDTH, point[1])
         with patch("drawing.game_window.ScaledDisplay", return_value=display):
             window = GameWindow(game, record_htn=True)
         window.clock = Mock()
