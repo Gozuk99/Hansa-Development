@@ -8,7 +8,7 @@ def main() -> int:
     try:
         from drawing.game_window import GameWindow
         from drawing.htn_review import HTNReview, ReviewWindow
-        from drawing.new_game_menu import run_new_game_menu
+        from drawing.new_game_menu import FreshHTNGame, run_new_game_menu
         from game.game_info import Game
 
         while True:
@@ -19,8 +19,12 @@ def main() -> int:
                 if ReviewWindow(selection).run():
                     continue
                 return 0
-            game = selection if isinstance(selection, Game) else selection.create_game()
-            GameWindow(game).run()
+            if isinstance(selection, FreshHTNGame):
+                window = GameWindow(selection.game, record_htn=True)
+            else:
+                game = selection if isinstance(selection, Game) else selection.create_game()
+                window = GameWindow(game)
+            window.run()
             return 0
     finally:
         pygame.quit()
