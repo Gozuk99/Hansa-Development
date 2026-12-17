@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_runner import (
     ReplayRecord,
     create_headless_game,
@@ -17,6 +18,7 @@ from game.game_runner import (
     select_progress_action,
 )
 from game.structured_actions import (
+    BonusMarkerInteraction,
     ControlInteraction,
     IncomeInteraction,
     PostInteraction,
@@ -231,6 +233,46 @@ class BaseHTNExportTests(unittest.TestCase):
                 check=True,
             )
             self.assertIn("Game over. Scores: seat 1: 6, seat 2: 11, seat 3: 22", review.stdout)
+
+    def test_completed_base_cli_exports_both_action_grants(self):
+        grant_indices = {
+            DEFAULT_ACTION_CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[kind]))
+            for kind in ("3Actions", "4Actions")
+        }
+
+        def choose(game, legal, rng):
+            for index in legal:
+                if index in grant_indices:
+                    return index
+            return select_progress_action(game, legal, rng)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "grants.htn"
+            argv = [
+                "run_headless_game.py",
+                "--map",
+                "1",
+                "--seed",
+                "125",
+                "--export-htn",
+                str(path),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("game.game_runner.select_progress_action", side_effect=choose),
+            ):
+                main()
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(" B A3s", text)
+            self.assertIn(" B A4s", text)
+            review = subprocess.run(
+                [sys.executable, "-B", "tools/import_htn.py", str(path)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Game over. Scores: seat 1: 9, seat 2: 20, seat 3: 3", review.stdout)
 
     def test_completed_base_cli_exports_displacement_and_protects_mission_privacy(self):
         root = Path(__file__).resolve().parents[1]
