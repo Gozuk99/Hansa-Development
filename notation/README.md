@@ -1,6 +1,10 @@
 # Export a completed Base game
 
-The headless runner can write a supported completed standard Base game as HTN:
+Start a fresh standard Base game in the desktop app and choose **Export HTN…**
+after the game ends. This exports a review record, not a continuation save.
+Loaded games, optional modules, and unsupported choices cannot be exported.
+
+The headless runner can also write a supported completed standard Base game:
 
 ```console
 python run_headless_game.py --map 1 --players 3 --seed 124 --export-htn game.htn
@@ -15,7 +19,7 @@ pickup-first Moves that can be replayed as relocations or swaps. +3 and +4
 action bonus markers are supported. Other Move sequences and bonus marker
 spends, board-fallback or optional-source displacement,
 and optional setups are refused rather than guessed. No Mission Card IDs are written.
-Export does not record live GUI games or preserve a controller's RNG or the
+Export never writes an in-progress game, the controller's RNG, or the
 future hidden marker draw order.
 
 # Import a game for analysis

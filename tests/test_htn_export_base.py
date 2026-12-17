@@ -26,9 +26,10 @@ from game.structured_actions import (
 )
 from game.turn_state import TurnPhase
 from notation.export_base import _move_item, export_base_game
+from notation.export_file import write_htn
 from notation.htn import HTNError, parse
 from notation.replay import replay
-from run_headless_game import _write_htn, main
+from run_headless_game import main
 
 
 def play_supported_match():
@@ -87,12 +88,12 @@ class BaseHTNExportTests(unittest.TestCase):
 
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "game.htn"
-                with patch("run_headless_game.tempfile.NamedTemporaryFile", failing_file):
+                with patch("notation.export_file.tempfile.NamedTemporaryFile", failing_file):
                     with self.assertRaisesRegex(OSError, f"injected {failure}"):
-                        _write_htn(path, "complete HTN")
+                        write_htn(path, "complete HTN")
                 self.assertFalse(path.exists())
                 self.assertEqual(list(path.parent.iterdir()), [])
-                _write_htn(path, "complete HTN")
+                write_htn(path, "complete HTN")
                 self.assertEqual(path.read_text(encoding="utf-8"), "complete HTN")
                 self.assertEqual(list(path.parent.iterdir()), [path])
 

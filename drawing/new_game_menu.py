@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from queue import Empty
+from secrets import randbits
 
 import pygame
 
@@ -15,6 +16,7 @@ from game.game_config import (
     PlayerControl,
     human_players,
 )
+from game.game_info import Game
 from game.persistence import load_game
 from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
 from map_data.map_attributes import Map
@@ -75,6 +77,11 @@ class NewGameMenuState:
             promo_markers=tuple(self.promo_markers),
             seed=self.seed,
         )
+
+
+@dataclass(frozen=True)
+class FreshHTNGame:
+    game: Game
 
 
 class NewGameMenu:
@@ -312,11 +319,20 @@ class NewGameMenu:
     def _start(self):
         try:
             configuration = self.state.build_configuration()
+            record_htn = (
+                configuration.map_num == 1
+                and not configuration.use_mission_cards
+                and not configuration.use_emperors_favour
+                and not configuration.use_promo_markers
+                and not configuration.randomize_starting_bonus_marker_locations
+            )
+            if record_htn and configuration.seed is None:
+                configuration = replace(configuration, seed=randbits(64))
             game = configuration.create_game()
         except ValueError as error:
             self.error = str(error)
         else:
-            self.result = game
+            self.result = FreshHTNGame(game) if record_htn else game
             self.running = False
 
     def _ask_about_games(self):

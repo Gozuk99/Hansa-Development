@@ -1,29 +1,10 @@
 import argparse
-import os
 from pathlib import Path
-import tempfile
 
 from game.game_runner import GameRunError, run_game
 from notation.export_base import export_base_game
+from notation.export_file import write_htn
 from notation.htn import HTNError
-
-
-def _write_htn(path, text):
-    """Publish only a complete local file, without replacing another writer's file."""
-    staged = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, prefix=".htn-", suffix=".tmp", delete=False
-        ) as output:
-            staged = Path(output.name)
-            output.write(text)
-            output.flush()
-            os.fsync(output.fileno())
-        # Linking creates the final name atomically and fails if it already exists.
-        os.link(staged, path)
-    finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
 
 
 def main():
@@ -70,7 +51,7 @@ def main():
     if args.export_htn:
         try:
             text = export_base_game(result.replay_record())
-            _write_htn(args.export_htn, text)
+            write_htn(args.export_htn, text)
         except FileExistsError:
             parser.exit(1, f"HTN export refused to overwrite {args.export_htn}\n")
         except (HTNError, OSError) as error:
