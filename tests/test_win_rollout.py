@@ -143,11 +143,33 @@ class WinRolloutTests(TestCase):
                 post.claim(player, "square")
         credit = _route_presence_adjustments(game)
         for actual, weighted in zip(credit, (1.5, 1.5, 1, 2), strict=True):
-            self.assertAlmostEqual(actual, 0.1 * weighted / (weighted + 2))
+            self.assertAlmostEqual(actual, 0.04 * weighted / (weighted + 2))
         shares = score_outlook(game, 0).shares
         self.assertEqual(shares[0], shares[1])
         self.assertGreater(shares[0], shares[2])
         self.assertGreater(shares[3], shares[0])
+
+    def test_one_extra_action_outweighs_four_route_posts_at_equal_scores(self):
+        game = create_headless_game(1, 3, 124)
+        upgraded, other, _ = game.players
+        square_posts = [
+            post
+            for route in game.selected_map.routes
+            for post in route.posts
+            if post.required_shape != "circle"
+        ]
+        for post in square_posts[:4]:
+            post.claim(other, "square")
+
+        before = score_outlook(game, 0).shares
+        self.assertGreater(before[1], before[0])
+        upgraded.perform_upgrade("Actions")
+        self.assertEqual(upgraded.actions, 3)
+        self.assertEqual(game.projected_scores(), (0, 0, 0))
+        after = score_outlook(game, 1).shares
+        self.assertGreater(after[0], after[1])
+        self.assertGreater(float(f"{after[0] * 3:.2f}"), float(f"{after[1] * 3:.2f}"))
+        self.assertAlmostEqual(sum(after), 1)
 
     def test_partial_actions_improves_outlook_without_changing_points(self):
         game = create_headless_game(1, 3, 124)

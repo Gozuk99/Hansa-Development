@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from tests.action_helpers import legal_action_mask
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pygame
 import torch
@@ -62,6 +62,44 @@ class DrawingTests(unittest.TestCase):
                     self.assertIn(f"Details: Player {count} (keys 1–{count})", selected)
                     self.assertNotIn("  Initial Points: 3", selected)
                     self.assertIn("Player 1: 3", selected)
+
+    def test_turn_panel_shows_unclipped_city_help_and_long_prompt_on_each_map(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        from game.action_codec import DEFAULT_ACTION_CODEC
+        from game.structured_actions import CityInteraction
+
+        prompt = "Place every pending marker on a legal empty route"
+        choice = DEFAULT_ACTION_CODEC.encode(CityInteraction(0))
+        for board in (1, 2, 3):
+            with self.subTest(board=board):
+                game = GameConfiguration(map_num=board, seed=124).create_game()
+                window = GameWindow(game)
+                self.addCleanup(window.live_rollouts.close)
+                window.display.resize((1024, 500))
+                font = window.font
+                window.font = Mock(wraps=font)
+                with patch("drawing.game_window.phase_prompt", return_value=prompt):
+                    window.draw_turn_panel([choice])
+                window.display.present()
+                messages = [call.args[0] for call in window.font.render.call_args_list]
+                self.assertGreater(font.size(prompt)[0], 260)
+                self.assertEqual(" ".join(messages[1:3]), prompt)
+                self.assertEqual(
+                    messages[3:5],
+                    ["Left-click city: claim an office", "Right-click city: finish, no office"],
+                )
+                self.assertTrue(all(font.size(message)[0] <= 260 for message in messages[1:5]))
+                first_choice = window.choice_rects[choice]
+                self.assertLessEqual(
+                    10 + 66 + font.get_linesize() + font.get_height() + 1, first_choice.top
+                )
+                self.assertLess(first_choice.bottom, window.save_rect.top)
+                self.assertLess(window.save_rect.bottom, window.suggest_rect.top)
+                self.assertLessEqual(game.selected_map.map_width + 1090, window.screen.get_width())
+                self.assertTrue(
+                    window.display.window.get_rect().contains(window.display.presentation_rect())
+                )
 
     def test_score_panel_keyboard_toggle_and_select(self):
         pygame.display.init()
