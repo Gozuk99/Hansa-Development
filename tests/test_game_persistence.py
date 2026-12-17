@@ -334,6 +334,41 @@ class ExactGamePersistenceTests(unittest.TestCase):
         )
         self.assertEqual(window.save_status, "Saved: chosen.hansa")
 
+    def test_save_picker_never_redirects_to_an_unconfirmed_file(self):
+        game = self.configured_game()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.rng = random.Random(124)
+        window.save_status = ""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "example.hansa"
+            existing.write_bytes(b"existing save, do not overwrite")
+
+            for rejected in (root / "example.txt", root / "example"):
+                with (
+                    self.subTest(path=rejected.name),
+                    mock.patch("drawing.game_window.choose_save_file", return_value=rejected),
+                ):
+                    window.save_current_game()
+                    self.assertEqual(existing.read_bytes(), b"existing save, do not overwrite")
+                    self.assertFalse(rejected.exists())
+                    self.assertEqual(window.save_status, "Use a .hansa filename")
+
+            with mock.patch("drawing.game_window.choose_save_file", return_value=None):
+                window.save_current_game()
+            self.assertEqual(existing.read_bytes(), b"existing save, do not overwrite")
+            self.assertEqual(window.save_status, "Use a .hansa filename")
+
+            # The picker has selected this exact path, including its extension.
+            with mock.patch("drawing.game_window.choose_save_file", return_value=existing):
+                window.save_current_game()
+            self.assertEqual(window.save_status, "Saved: example.hansa")
+            restored = load_game(existing)
+            self.assertEqual(restored.seed, game.seed)
+            self.assertEqual(restored._saved_controller_rng_state, window.rng.getstate())
+
     def test_game_window_reports_file_picker_failure(self):
         window = GameWindow.__new__(GameWindow)
         window.game = self.configured_game()
