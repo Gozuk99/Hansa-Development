@@ -11,8 +11,9 @@ Export checks the public position after each HTN item and the final scores
 against the local replayer before saving,
 and won't overwrite an existing file. This covers ordinary placement, Income,
 stock-funded displacement, route claims and replacements, and ordinary
-pickup-first Moves that can be replayed as relocations or swaps. Other Move
-sequences, bonus marker spends, board-fallback or optional-source displacement,
+pickup-first Moves that can be replayed as relocations or swaps. +3 and +4
+action bonus markers are supported. Other Move sequences and bonus marker
+spends, board-fallback or optional-source displacement,
 and optional setups are refused rather than guessed. No Mission Card IDs are written.
 Export does not record live GUI games or preserve a controller's RNG or the
 future hidden marker draw order.

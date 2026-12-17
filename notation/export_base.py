@@ -1,9 +1,10 @@
 """Prototype exporter for complete, supported standard Base turns."""
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
-from game.action_schema import ROUTE_OUTCOME_SLOT_START
+from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, ROUTE_OUTCOME_SLOT_START
 from game.game_runner import create_headless_game
 from game.structured_actions import (
+    BonusMarkerInteraction,
     ControlInteraction,
     IncomeInteraction,
     PostInteraction,
@@ -13,6 +14,13 @@ from game.turn_state import TurnPhase
 from notation.htn import HTNError, parse
 from notation.replay import _ABILITY, replay
 from notation.setup import BOARDS, MARKERS, board_addresses, city_code
+
+
+# Standard Base starter (gold) markers never grant extra actions.
+_ACTION_GRANT_MARKERS = {
+    BONUS_MARKER_SLOT_BY_TYPE["3Actions"]: "A3s",
+    BONUS_MARKER_SLOT_BY_TYPE["4Actions"]: "A4s",
+}
 
 
 def _claim_reward(route, slot):
@@ -108,6 +116,7 @@ def _public_outcome(game):
                 player.keys_index,
                 player.privilege,
                 tuple(marker.type for marker in player.bonus_markers),
+                tuple(marker.type for marker in player.used_bonus_markers),
             )
             for player in game.players
         ),
@@ -214,6 +223,11 @@ def export_base_game(record):
             item = f"C {routes[action.route_slot]}{_claim_reward(route, action.interaction_slot)}"
             if route.bonus_marker and game.selected_map.bonus_marker_pool:
                 item += " =" + markers[game.selected_map.bonus_marker_pool[-1]]
+        elif isinstance(action, BonusMarkerInteraction):
+            token = _ACTION_GRANT_MARKERS.get(action.marker_slot)
+            if token is None:
+                raise HTNError(f"Unsupported bonus marker at decision {number}")
+            item = f"B {token}"
         elif not isinstance(action, IncomeInteraction):
             raise HTNError(f"Unsupported choice at decision {number}")
 
