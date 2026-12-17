@@ -58,6 +58,8 @@ class Replay:
 
 
 class _Translator:
+    marker_types = MARKERS
+
     def __init__(self, headers, missions):
         self.game, self.start, self.routes, self.posts = setup(headers, missions)
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
@@ -223,7 +225,7 @@ class _Translator:
             "Replacement draw missing or unexpected",
         )
         if draw:
-            marker = MARKERS[draw]
+            marker = self.marker_types[draw]
             _require(marker in pool, "Recorded marker supply exhausted")
             # Install just the known draw; never consult future turns to rank a position.
             pool.remove(marker)
@@ -307,7 +309,7 @@ class _Translator:
                 self.click(selected[1], shape)
 
     def marker(self, token):
-        kind = MARKERS[token[:2]]
+        kind = self.marker_types[token[:2]]
         for marker in self.game.current_player.bonus_markers:
             if marker.type == kind and (marker in self.gold) == (token[2] == "g"):
                 return marker
@@ -425,7 +427,7 @@ class _Translator:
 
     def run(self, turns, after_item):
         game = self.game
-        for expected, turn in enumerate(turns, 1):
+        for expected, turn in enumerate(turns, game.turn_number):
             # HTN ends a turn implicitly. Only a *following* header can prove
             # a voluntary early stop; EOF may be a live, unfinished turn.
             if (
@@ -474,6 +476,10 @@ class _Translator:
 
 def replay(record: Record, *, through_turn=None, missions=None, after_item=None) -> Replay:
     """Replay a prefix on a fresh game. Never apply a suggestion or update a model."""
+    if record.profile is not None:
+        from notation.promo import replay_promo
+
+        return replay_promo(record, through_turn=through_turn, after_item=after_item)
     if through_turn is not None and not 0 <= through_turn <= len(record.turns):
         raise HTNError("Turn outside record")
     return _Translator(record.headers, missions).run(record.turns[:through_turn], after_item)

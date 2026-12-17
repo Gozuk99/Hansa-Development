@@ -309,11 +309,16 @@ class Game:
         """Return the authoritative 768-entry AI action mask."""
         return DEFAULT_ACTION_CODEC.create_mask(self.get_legal_actions())
 
-    def apply_structured_action(self, action):
+    def apply_structured_action(self, action, *, block_payment=None, replay_marker=False):
         """Validate and execute one structured interaction."""
-        if action not in self.get_legal_actions():
+        legal = (
+            get_legal_actions(self, pre_replacement_marker=True)
+            if replay_marker
+            else self.get_legal_actions()
+        )
+        if action not in legal:
             raise InvalidActionError(f"Structured action is not legal: {action!r}")
-        execute_action(self, action)
+        execute_action(self, action, block_payment=block_payment)
 
     def apply_ai_action(self, action_index):
         """Decode and execute one action from the 768-entry AI schema."""

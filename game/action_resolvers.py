@@ -36,7 +36,7 @@ def _raise_invalid_action(game, route=None):
     )
 
 
-def resolve_post_interaction(game, post_slot, post_type):
+def resolve_post_interaction(game, post_slot, post_type, *, block_payment=None):
     current_player = game.current_player
     selected = game.post_context(post_slot)
     if selected is None:
@@ -45,6 +45,10 @@ def resolve_post_interaction(game, post_slot, post_type):
 
     is_post_owned = selected_post.is_owned()
     is_post_empty = not is_post_owned
+    if block_payment is not None and (
+        not is_post_empty or game.turn_phase != TurnPhase.ACTIONS or current_player.holding_pieces
+    ):
+        raise InvalidActionError("Recorded Block payment applies only to ordinary placement")
     can_displace = (
         current_player.personal_supply_squares + current_player.personal_supply_circles > 1
     )
@@ -107,7 +111,9 @@ def resolve_post_interaction(game, post_slot, post_type):
             if current_player.has_personal_supply(post_type) and (
                 selected_post.required_shape is None or selected_post.required_shape == post_type
             ):
-                claim_post_action(game, selected_route, selected_post, post_type)
+                claim_post_action(
+                    game, selected_route, selected_post, post_type, block_payment=block_payment
+                )
             else:
                 _raise_invalid_action(game, selected_route)
         elif (

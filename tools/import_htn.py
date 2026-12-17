@@ -1,4 +1,4 @@
-"""Replay an HTN game or check a directory of records. Promo markers are not yet supported."""
+"""Replay an HTN game or check a directory of standard records."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from notation.htn import HTNError, parse
+from notation.htn import HTNError, PROMO_PROFILE, parse
 from notation.replay import replay
 from notation.review import choice_label, suggestions
 
@@ -67,7 +67,15 @@ def main(argv=None):
     )
     parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
     parser.add_argument("--missions", type=Path, help="Confirmed mission ID to city names JSON")
+    parser.add_argument(
+        "--experimental-profile",
+        choices=[PROMO_PROFILE],
+        help="Replay the pinned promo proposal for analysis only",
+    )
     args = parser.parse_args(argv)
+    if args.experimental_profile and (args.top or args.missions):
+        parser.error("Experimental promo replay does not support suggestions or Mission Cards")
+
     if args.top < 0:
         parser.error("--top must be nonnegative")
     try:
@@ -81,11 +89,15 @@ def main(argv=None):
         else:
             path = Path(args.source)
             if path.is_dir():
-                if args.top or args.through_turn is not None:
+                if args.top or args.through_turn is not None or args.experimental_profile:
                     parser.error("Choose a single game for analysis")
                 return check_corpus(path, missions)
             text = path.read_text(encoding="utf-8")
-        result = replay(parse(text), through_turn=args.through_turn, missions=missions)
+        result = replay(
+            parse(text, profile=args.experimental_profile),
+            through_turn=args.through_turn,
+            missions=missions,
+        )
         report(result, args.top, args.model)
     except (HTNError, OSError, UnicodeError, json.JSONDecodeError) as error:
         parser.exit(1, f"HTN import stopped: {error}\n")
