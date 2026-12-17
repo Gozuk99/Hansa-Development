@@ -48,7 +48,7 @@ class GameQuestionsTests(unittest.TestCase):
             tk = ModuleType("tkinter")
             tk.Tk = Mock()
             tk.simpledialog = Mock()
-            tk.simpledialog.askstring.return_value = "How often did player 2 win?"
+            tk.simpledialog.askstring.return_value = "How often did seat 3 win?"
             tk.filedialog = Mock()
             tk.filedialog.askdirectory.return_value = directory
             tk.messagebox = Mock()
@@ -70,7 +70,7 @@ class GameQuestionsTests(unittest.TestCase):
 
             tk.messagebox.showinfo.assert_called_once_with(
                 "Ask about games",
-                "Player 2 won outright in 0 of 1 completed games (0.0%) "
+                "Player 3 won outright in 1 of 1 completed games (100.0%) "
                 "and shared the win in 0.\n\n"
                 "1 completed HTN record in this folder. "
                 "Excluded: 1 unfinished, 1 unreadable or unsupported, 1 duplicate HTN.",
@@ -127,6 +127,42 @@ class GameQuestionsTests(unittest.TestCase):
                 "Temporary bonus actions do not count as upgrades.",
                 answer_question(root, question),
             )
+
+    def test_typed_queries_use_any_supported_seat_and_upgrade_track(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "finished.htn").write_text(self.finished, encoding="utf-8")
+            result = replay(parse(self.finished))
+            winner = next(p for i, p in enumerate(result.game.players) if result.seat(i) == 3)
+            self.assertIn(
+                "Player 3 won outright in 1 of 1",
+                answer_question(root, "What percentage of games did seat 3 win?"),
+            )
+            for label, attribute, level in (
+                ("Keys", "keys_index", 1),
+                ("Book of Knowledge", "book", 3),
+                ("Privilege", "privilege", "ORANGE"),
+                ("Bank", "bank", 5),
+            ):
+                with self.subTest(track=label):
+                    with (
+                        patch("drawing.game_questions.replay", return_value=result),
+                        patch.object(winner, attribute, level),
+                    ):
+                        positive = answer_question(
+                            root, f"How often did Player 3 win after upgrading {label}?"
+                        )
+                        negative = answer_question(
+                            root, f"How many games did seat 3 win without upgrading their {label}?"
+                        )
+                    self.assertIn("Player 3 won outright in 1", positive)
+                    self.assertIn("No completed games where Player 3 never upgraded", negative)
+            self.assertIn(
+                "No completed games had HTN seat 5",
+                answer_question(root, "How often did seat 5 win?"),
+            )
+            with self.assertRaisesRegex(ValueError, "seats 1 to 5"):
+                answer_question(root, "How often did seat 6 win?")
 
     def test_empty_count_and_wins_are_not_estimates(self):
         with TemporaryDirectory() as directory:
