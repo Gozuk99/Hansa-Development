@@ -1,0 +1,200 @@
+"""Capture close late-game decisions from trusted saved games, without playing moves."""
+
+import argparse
+from dataclasses import asdict
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+import pickle
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ai.observation_schema import observation_schema_metadata  # noqa: E402
+from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
+from game.action_schema import action_schema_metadata  # noqa: E402
+from game.game_info import GAME_END_SCORE  # noqa: E402
+from game.persistence import SAVE_FORMAT_VERSION, load_game  # noqa: E402
+from game.turn_state import TurnPhase  # noqa: E402
+from notation.review import suggestions  # noqa: E402
+
+
+def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
+    """Use engine end-condition counters; don't estimate remaining turns."""
+    if game.game_end or game.turn_phase is not TurnPhase.ACTIONS:
+        return []
+    board = game.selected_map
+    reasons = []
+    if GAME_END_SCORE - max(player.score for player in game.players) <= score_gap:
+        reasons.append("near_score_limit")
+    if board.max_full_cities - sum(city.city_is_full() for city in board.cities) <= city_gap:
+        reasons.append("near_full_city_limit")
+    if len(board.bonus_marker_pool) <= markers_remaining:
+        reasons.append("near_marker_pool_exhaustion")
+    return reasons
+
+
+def candidate_record(game, model, *, top, max_q_gap, min_best_q):
+    # Same legal alias grouping and raw mean-Q ranking as the replay reviewer.
+    legal = {i for i, enabled in enumerate(game.ai_action_mask()) if enabled}
+    ranked = suggestions(game, model, len(legal))
+    indices = [index for group, _ in ranked for index in group]
+    if len(indices) != len(legal) or set(indices) != legal:
+        raise ValueError("Candidate groups do not cover legal actions exactly once")
+    if not all(math.isfinite(score) for _, score in ranked):
+        raise ValueError("Model returned non-finite legal Q values")
+    if len(ranked) < top:
+        return None
+    gap = ranked[0][1] - ranked[top - 1][1]
+    if gap > max_q_gap or (min_best_q is not None and ranked[0][1] < min_best_q):
+        return None
+    candidates = []
+    for rank, (group, score) in enumerate(ranked, 1):
+        actions = []
+        for index in group:
+            action = DEFAULT_ACTION_CODEC.decode(index)
+            actions.append({"index": index, "type": type(action).__name__, **asdict(action)})
+        candidates.append({"rank": rank, "mean_member_q": score, "actions": actions})
+    return {"top_count": top, "top_q_gap": gap, "candidates": candidates}
+
+
+def run(args, model, model_sha256):
+    """Consume at most max_inputs snapshots and add at most max_states total records."""
+    if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
+        raise ValueError("Choose a separate output directory, not the fixed evaluation suite")
+    args.output.mkdir(parents=True, exist_ok=True)
+    stored = sum(p.is_dir() for p in args.output.glob("state-*"))
+    summary = dict(examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0)
+    for source in args.saves[: args.max_inputs]:
+        if stored >= args.max_states:
+            break
+        summary["examined"] += 1
+        # Evaluate and publish the exact same bytes; never reopen a mutable source.
+        with TemporaryDirectory(prefix=".capture-", dir=args.output) as directory:
+            staging = Path(directory)
+            position = staging / "position.hansa"
+            try:
+                shutil.copyfile(source, position)
+                game = load_game(position, restore_ai_model=False)
+                fingerprint = json.loads(position.read_text(encoding="utf-8"))["metadata"][
+                    "payload_sha256"
+                ]
+                target = args.output / f"state-{fingerprint}"
+                reasons = late_game_reasons(
+                    game,
+                    score_gap=args.score_gap,
+                    city_gap=args.city_gap,
+                    markers_remaining=args.markers_remaining,
+                )
+                if not reasons:
+                    summary["ineligible"] += 1
+                    continue
+                if target.exists():
+                    summary["duplicate"] += 1
+                    continue
+                ranking = candidate_record(
+                    game,
+                    model,
+                    top=args.top,
+                    max_q_gap=args.max_q_gap,
+                    min_best_q=args.min_best_q,
+                )
+                if ranking is None:
+                    summary["not_close"] += 1
+                    continue
+                record = {
+                    "capture_version": 1,
+                    "save_format_version": SAVE_FORMAT_VERSION,
+                    **action_schema_metadata(),
+                    **observation_schema_metadata(),
+                    "state_payload_sha256": fingerprint,
+                    "engine_revision": args.engine_revision,
+                    "model_sha256": model_sha256,
+                    "model_architecture": type(model).__name__,
+                    "metric": "semantic_group_mean_raw_q",
+                    "source_save": source.name,
+                    "seed": game.seed,
+                    "map": game.map_num,
+                    "player_count": len(game.players),
+                    "mission_cards": game.use_mission_cards,
+                    "emperors_favour": game.use_emperors_favour,
+                    "active_seat": game.active_player + 1,
+                    "turn": game.turn_number,
+                    "paid_actions_spent_this_turn": game.current_player.paid_actions_spent_this_turn,
+                    "scores": [player.score for player in game.players],
+                    "score_limit": GAME_END_SCORE,
+                    "full_cities": sum(city.city_is_full() for city in game.selected_map.cities),
+                    "city_limit": game.selected_map.max_full_cities,
+                    "markers_remaining": len(game.selected_map.bonus_marker_pool),
+                    "late_game_reasons": reasons,
+                    "score_gap_limit": args.score_gap,
+                    "city_gap_limit": args.city_gap,
+                    "marker_limit": args.markers_remaining,
+                    "max_q_gap": args.max_q_gap,
+                    "min_best_q": args.min_best_q,
+                    **ranking,
+                }
+                (staging / "capture.json").write_text(
+                    json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                )
+                staging.rename(target)
+            except (OSError, ValueError, RuntimeError) as error:
+                print(f"{source.name}: {error}", file=sys.stderr)
+                summary["invalid"] += 1
+                continue
+        stored += 1
+        summary["saved"] += 1
+    return summary
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("saves", nargs="+", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--trusted-mature-model", required=True, type=Path)
+    parser.add_argument("--engine-revision", required=True, help="Exact checked-out Git commit SHA")
+    parser.add_argument("--max-q-gap", required=True, type=float)
+    parser.add_argument("--top", choices=(2, 3), default=2, type=int)
+    parser.add_argument("--min-best-q", type=float)
+    parser.add_argument("--score-gap", type=int, default=4)
+    parser.add_argument("--city-gap", type=int, default=1)
+    parser.add_argument("--markers-remaining", type=int, default=2)
+    parser.add_argument("--max-inputs", type=int, default=50)
+    parser.add_argument("--max-states", type=int, default=20)
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision):
+        parser.error("--engine-revision must be a full Git commit SHA")
+    if not math.isfinite(args.max_q_gap) or args.max_q_gap < 0:
+        parser.error("--max-q-gap must be finite and nonnegative")
+    if args.min_best_q is not None and not math.isfinite(args.min_best_q):
+        parser.error("--min-best-q must be finite")
+    if min(args.score_gap, args.city_gap, args.markers_remaining) < 0:
+        parser.error("late-game gap limits must be nonnegative")
+    if args.max_inputs < 1 or args.max_states < 1:
+        parser.error("input and dataset caps must be positive")
+
+    from ai.ai_model import HansaNN
+
+    try:
+        # Keep the same file open for hashing and loading across path replacements.
+        with args.trusted_mature_model.open("rb") as source:
+            model_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+            source.seek(0)
+            model = HansaNN()
+            model.load_model(source)
+            model.eval()
+        summary = run(args, model, model_sha256)
+    except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as error:
+        parser.exit(1, f"Capture stopped: {error}\n")
+    print(json.dumps(summary, sort_keys=True))
+    return int(summary["invalid"] > 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

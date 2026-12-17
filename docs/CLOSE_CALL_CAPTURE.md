@@ -1,0 +1,43 @@
+# Close-call capture pilot (#13)
+
+Run the collector on already-saved, trusted `.hansa` positions from a clean
+checkout. It never starts a game, applies a move, or modifies training or the
+fixed evaluation suite. Supply **only your own trusted model and trusted saves**:
+their loaders are not sandboxed. Keep the model file unchanged while the
+collector runs. Passing `--trusted-mature-model` is your
+explicit approval of the checkpoint's maturity; the pilot does not infer
+maturity from uncalibrated predictions or an arbitrary model number.
+
+```text
+python tools/capture_close_calls.py my-late-position.hansa --trusted-mature-model my-mature-model.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --top 3 --output training_output/close-calls
+```
+
+With these settings, the top three distinct choices pass when the best minus
+third-best mean raw Q is **at most 2**. With `--top 2`, the comparison is to the
+runner-up. Q is a model return estimate in its training units, **not a percent
+or win probability**. Threshold 2 is illustrative, not calibrated. Use
+`--min-best-q` if you have a calibrated minimum value. Every legal choice is
+scored without sampling or noise; engine-recognized aliases are averaged and
+each alias retains its structured action.
+
+The pilot only inspects nonterminal normal action phases. A position must be
+within the configured gap of the engine's score goal (`--score-gap`, default 4),
+the actual map's full-city limit (`--city-gap`, default 1), or marker-pool
+exhaustion (`--markers-remaining`, default 2). A low pool is an indicator, not a
+guarantee the next action ends the game.
+
+Each capture contains the intact `position.hansa` plus `capture.json` with the
+ranked legal groups, thresholds, model hash, supplied engine revision and source
+context. The revision is recorded as supplied; run from a clean checkout and
+pass its actual revision. Use one writer per directory and a different
+directory to rescore positions with a different model or different thresholds. The validated save payload
+hash ignores header timestamps and deduplicates exact snapshots; it does not
+normalize strategic equivalence or maintain encounter histories. The collector
+works in input order, examining at most `--max-inputs` (default 50) and retaining
+at most `--max-states` total captures in that directory (default 20). Invalid
+saves are skipped and reported; a nonzero exit reports that at least one input
+failed.
+
+No in-training capture, automatic maturity estimation, optional-module
+counterfactuals, replay branching, corpus integration, or rollout evaluation
+is included in this pilot.
