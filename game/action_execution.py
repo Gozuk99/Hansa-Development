@@ -33,11 +33,11 @@ from game.structured_actions import (
 )
 
 
-def execute_action(game, action):
+def execute_action(game, action, *, block_payment=None):
     """Execute one already-validated structured interaction directly."""
     if isinstance(action, PostInteraction):
         shape = "circle" if action.shape is PieceShape.MERCHANT else "square"
-        resolve_post_interaction(game, action.post_slot, shape)
+        resolve_post_interaction(game, action.post_slot, shape, block_payment=block_payment)
     elif isinstance(action, RouteInteraction):
         if game.turn_phase == TurnPhase.REPLACE_BONUS_MARKERS:
             resolve_replacement_marker(game, action.route_slot)

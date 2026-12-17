@@ -9,7 +9,7 @@ class InvalidActionError(RuntimeError):
     """Raised when an interaction violates the current game rules."""
 
 
-def claim_post_action(game, route, post, piece_to_play):
+def claim_post_action(game, route, post, piece_to_play, *, block_payment=None):
     player = game.current_player
 
     if not player.has_personal_supply(piece_to_play):
@@ -25,10 +25,22 @@ def claim_post_action(game, route, post, piece_to_play):
     if available_squares + available_circles < block_cost:
         raise InvalidActionError("Not enough pieces are available to pay the route block cost")
 
-    game.consume_region_privilege(route)
-    if block_cost:
+    if block_payment is None:
         squares_to_pay = min(available_squares, block_cost)
         circles_to_pay = block_cost - squares_to_pay
+    else:
+        squares_to_pay = block_payment.count("t")
+        circles_to_pay = block_payment.count("m")
+        if (
+            len(block_payment) != block_cost
+            or squares_to_pay + circles_to_pay != block_cost
+            or squares_to_pay > available_squares
+            or circles_to_pay > available_circles
+        ):
+            raise InvalidActionError("Recorded Block payment is not available")
+
+    game.consume_region_privilege(route)
+    if block_cost:
         player.personal_supply_squares -= squares_to_pay
         player.personal_supply_circles -= circles_to_pay
         player.general_stock_squares += squares_to_pay

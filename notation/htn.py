@@ -5,6 +5,9 @@ import json
 import re
 
 
+PROMO_PROFILE = "leo-33@9993af87d43a530469b28a2f39c19f328e258eab"
+
+
 class HTNError(ValueError):
     """The record cannot be parsed or faithfully translated."""
 
@@ -35,6 +38,7 @@ class Turn:
 class Record:
     headers: dict[str, str]
     turns: tuple[Turn, ...]
+    profile: str | None = None
 
 
 _HEADER = re.compile(r'\[([A-Za-z][A-Za-z0-9]*)[ \t]+("(?:[^"\\\r\n]|\\["\\])*")\]')
@@ -53,21 +57,36 @@ _PERM = (
 )
 _LIFT = rf"(?:-{_SPACE}|\+{_SPACE}<{_SPACE})"
 _RESPONSE = rf"(?:R[tm][ \t]+{_SPACE}|A[tm][ \t]+{_SPACE}(?:<{_SPACE})?|A-|IT[tm-])"
-_ITEM = re.compile(
-    rf"(?:I(?:[0-9]+t)?(?:[0-9]+m)?|P[tm][ \t]+{_SPACE}|D[tm][ \t]+{_SPACE}[ \t]+-[tm]{{1,2}}"
-    rf"|M(?:[ \t]+{_STEP})+|C[ \t]+{_ROUTE}(?:[ \t]+{_REWARD})?"
-    rf"(?:[ \t]+=(?:EX|M3|AP|DV|A3|A4))?(?:[ \t]+\+{_PERM})?"
-    rf"|B[ \t]+{_MARKER}(?:\[(?:[APBKL]|{_OFFICE},{_OFFICE}|{_LIFT}(?:,{_LIFT})*)\])?"
-    rf"|F[ \t]+[A-Z]{{2}}\[{_MARKER},{_MARKER}\]|\*{_ROUTE}"
-    rf"|\([1-5]:(?:[ \t]*{_RESPONSE})+[ \t]*\))"
-    r"(?=$|[ \t\r\n{;(!?])"
-)
+
+
+def _item_pattern(*, promo=False):
+    block = r"(?:[ \t]+\[BP=(?:tt|tm|mm|t|m)\])?" if promo else ""
+    promo_draw = "|TR|BL|XB" if promo else ""
+    deployment = rf"|B[ \t]+(?:(?:TR|BL)s\[{_ROUTE}\]|XBs\[[1-5],{_MARKER}\])" if promo else ""
+    tribute = r"|\([1-5]:[ \t]*TR(?:tt|tm|mm|t|m|-)[ \t]*\)" if promo else ""
+    return re.compile(
+        rf"(?:I(?:[0-9]+t)?(?:[0-9]+m)?|P[tm][ \t]+{_SPACE}{block}"
+        rf"|D[tm][ \t]+{_SPACE}[ \t]+-[tm]{{1,2}}"
+        rf"|M(?:[ \t]+{_STEP})+|C[ \t]+{_ROUTE}(?:[ \t]+{_REWARD})?"
+        rf"(?:[ \t]+=(?:EX|M3|AP|DV|A3|A4{promo_draw}))?(?:[ \t]+\+{_PERM})?"
+        rf"|B[ \t]+{_MARKER}(?:\[(?:[APBKL]|{_OFFICE},{_OFFICE}|{_LIFT}(?:,{_LIFT})*)\])?"
+        rf"|F[ \t]+[A-Z]{{2}}\[{_MARKER},{_MARKER}\]|\*{_ROUTE}"
+        rf"|\([1-5]:(?:[ \t]*{_RESPONSE})+[ \t]*\){deployment}{tribute})"
+        r"(?=$|[ \t\r\n{;(!?])"
+    )
+
+
+_ITEM = _item_pattern()
+_PROMO_ITEM = _item_pattern(promo=True)
 _GLYPH = re.compile(r"[!?]{1,2}")
 
 
-def parse(text: str) -> Record:
+def parse(text: str, *, profile: str | None = None) -> Record:
     """Parse a complete game or a prefix ending at an item boundary."""
     text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if profile not in (None, PROMO_PROFILE):
+        raise HTNError("Unknown experimental HTN profile")
+    item_pattern = _PROMO_ITEM if profile is not None else _ITEM
     headers = {}
     turns = []
     items = []
@@ -101,7 +120,7 @@ def parse(text: str) -> Record:
             seat = int(turn[2])
             items = []
             pos = turn.end()
-        elif number and (match := _ITEM.match(text, start)):
+        elif number and (match := item_pattern.match(text, start)):
             item = " ".join(match.group().split())
             items.append(Item(number, seat, line, column, item))
             pos = match.end()
@@ -121,4 +140,4 @@ def parse(text: str) -> Record:
             raise HTNError(f"Missing {tag} header")
     if headers["Spec"] != "0.1.0-draft" or headers["BoardVersion"] != "1":
         raise HTNError("Only HTN 0.1.0-draft and BoardVersion 1 are supported")
-    return Record(headers, tuple(turns))
+    return Record(headers, tuple(turns), profile)
