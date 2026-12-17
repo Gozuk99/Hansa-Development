@@ -194,17 +194,55 @@ def run(args, model, model_sha256, *, source_evaluation=None):
     return summary
 
 
+def _load_completed_evaluation(args):
+    source = args.evaluation_record
+    archive_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    try:
+        record, game = load_evaluation_record(
+            source, restore_ai_model=False, expected_archive_sha256=archive_sha
+        )
+        completion_reason = record["completion_reason"]
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("Evaluation archive has invalid or missing fields") from error
+    if game.use_mission_cards:
+        raise ValueError("Cannot capture evaluations with hidden Mission Cards")
+    if completion_reason != "normal":
+        raise ValueError("Close-call capture requires a completed evaluation")
+    return archive_sha, record, game
+
+
+def list_evaluation_steps(args):
+    """List possible late-game positions without scoring or saving them."""
+    _, record, game = _load_completed_evaluation(args)
+    steps = []
+
+    def inspect(step, state):
+        if len(steps) >= args.max_inputs:
+            return
+        reasons = late_game_reasons(
+            state,
+            score_gap=args.score_gap,
+            city_gap=args.city_gap,
+            markers_remaining=args.markers_remaining,
+        )
+        if reasons:
+            steps.append(
+                {
+                    "after_interactions": step,
+                    "turn": state.turn_number,
+                    "active_seat": state.active_player + 1,
+                    "reasons": reasons,
+                }
+            )
+
+    replay_record(record, game, emit=None, before_interaction=inspect)
+    return steps
+
+
 def capture_evaluation_step(args, model, model_sha256):
     """Verify the complete archive before extracting its one selected position."""
     source = args.evaluation_record
-    archive_sha = hashlib.sha256(source.read_bytes()).hexdigest()
-    record, game = load_evaluation_record(
-        source, restore_ai_model=False, expected_archive_sha256=archive_sha
-    )
-    if game.use_mission_cards:
-        raise ValueError("Cannot capture evaluations with hidden Mission Cards")
-    if record["completion_reason"] != "normal":
-        raise ValueError("Close-call capture requires a completed evaluation")
+    archive_sha, record, game = _load_completed_evaluation(args)
     step = args.after_interactions
     if not 0 <= step < len(record["action_trace"]):
         raise ValueError("Choose a pre-action step before the final interaction has been applied")
@@ -231,10 +269,11 @@ def main(argv=None):
     parser.add_argument(
         "--after-interactions", type=int, help="Replay N interactions; capture before N+1"
     )
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--trusted-mature-model", required=True, type=Path)
-    parser.add_argument("--engine-revision", required=True, help="Exact checked-out Git commit SHA")
-    parser.add_argument("--max-q-gap", required=True, type=float)
+    parser.add_argument("--list-late-steps", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--trusted-mature-model", type=Path)
+    parser.add_argument("--engine-revision", help="Exact checked-out Git commit SHA")
+    parser.add_argument("--max-q-gap", type=float)
     parser.add_argument("--top", choices=(2, 3), default=2, type=int)
     parser.add_argument("--min-best-q", type=float)
     parser.add_argument("--score-gap", type=int, default=4)
@@ -243,6 +282,25 @@ def main(argv=None):
     parser.add_argument("--max-inputs", type=int, default=50)
     parser.add_argument("--max-states", type=int, default=20)
     args = parser.parse_args(argv)
+    if min(args.score_gap, args.city_gap, args.markers_remaining) < 0:
+        parser.error("late-game gap limits must be nonnegative")
+    if args.max_inputs < 1 or args.max_states < 1:
+        parser.error("input and dataset caps must be positive")
+
+    if args.list_late_steps:
+        if args.evaluation_record is None or args.saves or args.after_interactions is not None:
+            parser.error("--list-late-steps needs an evaluation record, not a selected step")
+        try:
+            steps = list_evaluation_steps(args)
+        except (OSError, ValueError, RuntimeError, EOFError) as error:
+            parser.exit(1, f"Replay stopped: {error}\n")
+        print(json.dumps(steps, indent=2))
+        return 0
+    required = args.output, args.trusted_mature_model, args.engine_revision, args.max_q_gap
+    if any(value is None for value in required):
+        parser.error(
+            "Capture requires --output, --trusted-mature-model, --engine-revision and --max-q-gap"
+        )
     if args.evaluation_record is None:
         if not args.saves or args.after_interactions is not None:
             parser.error("Supply trusted saves or --evaluation-record with --after-interactions")
@@ -254,11 +312,6 @@ def main(argv=None):
         parser.error("--max-q-gap must be finite and nonnegative")
     if args.min_best_q is not None and not math.isfinite(args.min_best_q):
         parser.error("--min-best-q must be finite")
-    if min(args.score_gap, args.city_gap, args.markers_remaining) < 0:
-        parser.error("late-game gap limits must be nonnegative")
-    if args.max_inputs < 1 or args.max_states < 1:
-        parser.error("input and dataset caps must be positive")
-
     from ai.ai_model import HansaNN
 
     try:
