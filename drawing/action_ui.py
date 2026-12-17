@@ -96,7 +96,15 @@ def action_label(index: int, game=None) -> str:
     """Describe one action index using its decoded structured interaction."""
     action = DEFAULT_ACTION_CODEC.decode(index)
     if isinstance(action, PostInteraction):
-        return f"Post {action.post_slot}: {action.shape.value.title()}"
+        shape = action.shape.value.title()
+        if game is not None:
+            post_slot = action.post_slot
+            for route in game.selected_map.routes:
+                if post_slot < len(route.posts):
+                    first, second = (city.name for city in route.cities)
+                    return f"{first}–{second} #{post_slot + 1}: {shape}"
+                post_slot -= len(route.posts)
+        return f"Post {action.post_slot}: {shape}"
     if isinstance(action, RouteInteraction):
         return _route_action_label(action, game)
     if isinstance(action, IncomeInteraction):
