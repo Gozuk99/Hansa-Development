@@ -55,6 +55,13 @@ would reveal hidden cards. The capture adds the archive SHA-256, start SHA-256,
 and interaction offset. The existing caps, late-position filter, and dedup
 still apply. Keep captures outside training and the fixed evaluation suite.
 
+If you do not know which step to inspect, run
+`python tools/capture_close_calls.py --evaluation-record game-N-ID.json.gz --list-late-steps`.
+This verifies the same completed replay and prints up to `--max-inputs` late-game
+positions in replay order, without loading a model or saving any positions.
+Use a listed `after_interactions` number for capture. A listing shows proximity
+to game end, not model uncertainty.
+
 No in-training capture, automatic maturity estimation, optional-module
 counterfactuals, replay branching, HTN corpus ingestion, or rollout evaluation
 is included in this pilot.
