@@ -82,6 +82,12 @@ exists; otherwise it starts from the current playable model.
 The command has no option that deletes or resets the checkpoint, playable model,
 or CSV history.
 
+On Windows, if an evaluation suite finishes between 11:00 AM (inclusive)
+and noon (exclusive) local time, the CLI saves the batch, stops training
+and requests sleep for the entire computer. Waking the computer does not
+start another batch. Pass `--disable-evaluation-sleep` to keep running.
+Other platforms do not schedule a stop or request sleep.
+
 Training uses an exact shuffled twenty-game curriculum cycle: ten fresh (50%),
 five early (25%), two mid (10%), two late (10%), and one end position (5%). Independently,
 5% of training games disable only the broad epsilon-random branch for every
