@@ -15,7 +15,7 @@ class WinOddsTests(TestCase):
         self.addCleanup(pygame.display.quit)
 
     def test_equal_opening_for_each_player_without_mutating_game(self):
-        for count, expected in ((3, "33.3%"), (4, "25%"), (5, "20%")):
+        for count in (3, 4, 5):
             with self.subTest(count=count):
                 game = GameConfiguration(
                     player_count=count, player_controls=(PlayerControl.HUMAN,) * count, seed=101
@@ -25,8 +25,9 @@ class WinOddsTests(TestCase):
                 font = Mock(wraps=window.font)
                 draw_win_odds(window.display.canvas, font, game, opening=window.opening_odds)
                 text = [call.args[0] for call in font.render.call_args_list]
-                self.assertEqual(text.count(expected), count)
-                self.assertIn("Equal opening", text)
+                self.assertEqual(text.count("1.0"), count)
+                self.assertIn("Even = 1.0", text)
+                self.assertFalse(any("%" in label for label in text))
                 self.assertEqual(before, (game.rng.getstate(), tuple(game.ai_action_mask())))
                 for index, player in enumerate(game.players):
                     swatch = window.display.canvas.get_at((10, 63 + index * 25))
