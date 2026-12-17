@@ -62,6 +62,27 @@ positions in replay order, without loading a model or saving any positions.
 Use a listed `after_interactions` number for capture. A listing shows proximity
 to game end, not model uncertainty.
 
+To find close calls without saving positions, repeat `--evaluation-record`
+for the trusted archives you want to inspect. For example:
+
+```text
+python tools/capture_close_calls.py --evaluation-record game-1.json.gz --evaluation-record game-2.json.gz --list-close-steps --trusted-mature-model mature.pth --max-q-gap 2 --top 3 --max-archives 2 --max-inputs 10
+```
+
+The summary counts archives checked and rejected, positions scored, and close
+calls. At most the first ten eligible positions per verified archive are scored
+in this example, including non-matches. Rejected archives are reported without
+hiding successful results and give a nonzero exit status. Sources are unchanged.
+
+To save just one result, copy its archive and `after_interactions` offset into
+the existing capture command. For example, if game 1 lists offset 7:
+
+```text
+python tools/capture_close_calls.py --evaluation-record game-1.json.gz --after-interactions 7 --trusted-mature-model mature.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --top 3 --output review-only-close-calls
+```
+
+Keep this review directory separate from holdout inputs and training datasets.
+
 No in-training capture, automatic maturity estimation, optional-module
 counterfactuals, replay branching, HTN corpus ingestion, or rollout evaluation
 is included in this pilot.
