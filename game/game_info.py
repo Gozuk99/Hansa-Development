@@ -1,7 +1,7 @@
 import random
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
-from game.action_execution import execute_action
+from game.action_history import execute_recorded_action
 from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
 from game.legal_actions import get_legal_actions
@@ -313,7 +313,7 @@ class Game:
         """Validate and execute one structured interaction."""
         if action not in self.get_legal_actions():
             raise InvalidActionError(f"Structured action is not legal: {action!r}")
-        execute_action(self, action)
+        execute_recorded_action(self, action)
 
     def apply_ai_action(self, action_index):
         """Decode and execute one action from the 768-entry AI schema."""
@@ -335,7 +335,7 @@ class Game:
             raise InvalidActionError(
                 f"Prevalidated AI action is not enabled in its legal mask: {action_index}"
             )
-        execute_action(self, action)
+        execute_recorded_action(self, action)
 
     def apply_action(self, action_index):
         """Apply one codec-backed action for GUI and manual callers."""
