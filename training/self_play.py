@@ -39,7 +39,8 @@ from game.action_schema import (
     action_schema_metadata,
     validate_action_schema_metadata,
 )
-from game.invariants import validate_game
+from game.game_actions import InvalidActionError
+from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.structured_actions import (
     IncomeInteraction,
@@ -175,6 +176,25 @@ class IncompleteGameError(TrainingRunError):
 
 class ActionLimitExceeded(IncompleteGameError):
     """Raised when a game remains unfinished at its configured interaction limit."""
+
+
+class NoReplacementRouteError(TrainingRunError):
+    """A pending replacement has no eligible route."""
+
+
+def evaluation_failure_kind(error):
+    """Describe the observed error, not whether the model caused it."""
+    if isinstance(error, InvalidActionError):
+        return "action_rejected"
+    if isinstance(error, GameInvariantError):
+        return "board_invariant"
+    if isinstance(error, NoReplacementRouteError):
+        return "no_replacement_route"
+    if isinstance(error, ActionLimitExceeded):
+        return "interaction_limit"
+    if isinstance(error, IncompleteGameError):
+        return "engine_dead_end"
+    return "other_error"
 
 
 @dataclass(frozen=True)
@@ -4054,7 +4074,7 @@ class SelfPlayTrainer:
                             and game.replace_bonus_marker > 0
                         ):
                             self.progress.replacement_route_deadlocks += 1
-                            error = TrainingRunError(
+                            error = NoReplacementRouteError(
                                 "No route can receive the pending replacement bonus marker"
                             )
                             if failure_callback is not None:

@@ -41,6 +41,7 @@ from training.self_play import (
     ActionLimitExceeded,
     IncompleteGameError,
     SelfPlayTrainer,
+    evaluation_failure_kind,
 )
 from training.targeted_state_generator import StateGenerationError
 
@@ -1044,6 +1045,10 @@ class CurriculumRunner:
             "source_state": None if descriptor is None else str(descriptor.path),
             "checkpoint_path": str(self.checkpoint_path),
             "retry_count": retry_count,
+            "failure_kind": evaluation_failure_kind(error),
+            "exception_type": type(error).__name__,
+            "turn_number": None if game is None else game.turn_number,
+            "recorded_interactions": len(action_trace),
             "exception": repr(error),
             "traceback": "".join(
                 traceback.format_exception(type(error), error, error.__traceback__)
