@@ -92,6 +92,17 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 {"v1": "ready", "v2": "missing", "v3": "ambiguous", "current": "ready"},
             )
 
+    def test_reserved_archive_label_cannot_shadow_requested_current_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "archive" / "current"
+            directory.mkdir(parents=True)
+            (directory / "hansa_nn_model.pth").write_bytes(b"archive model")
+            loader = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "Archive label 'current' is reserved"):
+                discover_models(directory.parent, root / "missing.pth", model_loader=loader)
+            loader.assert_not_called()
+
     def test_discovery_reports_a_model_that_fails_compatibility_loading(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -469,11 +480,24 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.evaluate_standard_model",
-                    return_value=((), 0, 0.0),
+                    return_value=(
+                        (
+                            {
+                                "run": "evaluation_fresh",
+                                "winner_tier": "[1]",
+                                "action_count": 1,
+                                "completion_reason": "normal",
+                            },
+                        ),
+                        0,
+                        0.0,
+                    ),
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.standard_game_details",
-                    return_value=(),
+                    return_value=(
+                        {"comparison": "standard", "evaluation_state": "state", "state_seed": 42},
+                    ),
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.evaluate_head_to_head_pair",
@@ -500,6 +524,59 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 [row["selection_mode"] for row in rows],
                 [T0_SELECTION_MODE, T5_SELECTION_MODE],
             )
+
+    def test_exhausted_standard_fixture_has_no_official_summary_and_can_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            _write_test_evaluation_suite(suite)
+            current = ModelArtifact("current", root / "current.pth", "hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "other-hash")
+            row = {
+                "run": "evaluation_fresh",
+                "winner_tier": "[1]",
+                "action_count": 1,
+                "completion_reason": "normal",
+            }
+
+            def game_details(artifact, rows, _entries):
+                return [
+                    {
+                        "model": artifact.name,
+                        "comparison": "standard",
+                        "evaluation_state": "state",
+                        "state_seed": 42,
+                    }
+                    for _ in rows
+                ]
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=((archive, current), ()),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model",
+                    side_effect=[((row,), 1, 0.0), ((), 3, 0.0)],
+                ) as evaluate_standard,
+                mock.patch(
+                    "tools.evaluate_model_lineage.standard_game_details", side_effect=game_details
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "current: 0/1 completed fixture results"):
+                    run_lineage_evaluation(evaluation_suite=suite, output_directory=root / "output")
+                run_directory = next((root / "output").iterdir())
+                with (run_directory / "model_summary.csv").open(encoding="utf-8") as source:
+                    self.assertEqual([row["model"] for row in csv.DictReader(source)], ["v1"])
+
+                evaluate_standard.side_effect = [((), 3, 0.0)]
+                evaluate_standard.reset_mock()
+                with self.assertRaisesRegex(
+                    RuntimeError, "Standard evaluation incomplete for current"
+                ):
+                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run_directory)
+                evaluate_standard.assert_called_once()
+                self.assertEqual(evaluate_standard.call_args.args[0], current)
 
     def test_failed_head_to_head_games_without_scores_are_summarized(self):
         current = ModelArtifact("current", Path("current.pth"), "current-hash")
@@ -648,6 +725,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     "comparison": "standard",
                     "model": artifact.name,
                     "evaluation_state": "state",
+                    "state_seed": 42,
                 }
                 for artifact in artifacts
             )

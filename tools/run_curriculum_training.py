@@ -78,13 +78,21 @@ def parse_args(argv=None):
     parser.add_argument("--retry-limit", type=int, default=5)
     parser.add_argument("--seed", type=int, default=124)
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--playable-model", type=Path, default=DEFAULT_PLAYABLE_MODEL)
-    parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
+    parser.add_argument(
+        "--playable-model",
+        type=Path,
+        help=(
+            "Playable output and fresh-run seed if present. For a custom checkpoint, omit to use "
+            "an isolated output and fall back to reading the default model as the seed, or "
+            "specify a separate non-default output path."
+        ),
+    )
+    parser.add_argument("--csv", type=Path, help="Results CSV (isolated for custom checkpoints)")
     parser.add_argument("--evaluation-suite", type=Path, default=DEFAULT_EVALUATION_SUITE)
     parser.add_argument(
         "--no-evaluation-records",
         action="store_true",
-        help="Skip saving evaluation game records beside the results CSV",
+        help="Skip saving evaluation game records",
     )
     parser.add_argument("--maximum-unfinished-rate", type=float, default=0.05)
     parser.add_argument("--minimum-evaluation-completion", type=float, default=0.95)
@@ -127,6 +135,42 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    checkpoint = args.checkpoint.resolve()
+    default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
+    model_path_omitted = args.playable_model is None
+    if default_run:
+        args.playable_model = args.playable_model or DEFAULT_PLAYABLE_MODEL
+        args.csv = args.csv or DEFAULT_CSV
+        temporary_directory = DEFAULT_DIRECTORY / "states"
+        backup_directory = DEFAULT_DIRECTORY.parent / "backups"
+        failure_directory = ROOT / "training_data/failures"
+        evaluation_records = args.csv.parent / "evaluation_records"
+        shadow_log = args.csv.with_name("filter_shadow.csv")
+    else:
+        run_directory = checkpoint.with_name(f"{checkpoint.name}.run")
+        args.playable_model = args.playable_model or run_directory / DEFAULT_PLAYABLE_MODEL.name
+        args.csv = args.csv or run_directory / DEFAULT_CSV.name
+        temporary_directory = run_directory / "states"
+        backup_directory = run_directory / "backups"
+        failure_directory = run_directory / "failures"
+        evaluation_records = run_directory / "evaluation_records"
+        shadow_log = run_directory / "filter_shadow.csv"
+
+    outputs = {checkpoint, args.playable_model.resolve(), args.csv.resolve(), shadow_log.resolve()}
+    if len(outputs) != 4:
+        raise SystemExit(
+            "Checkpoint, playable model, results, and shadow log must use distinct paths."
+        )
+    if not default_run and outputs.intersection(
+        path.resolve()
+        for path in (
+            DEFAULT_CHECKPOINT,
+            DEFAULT_PLAYABLE_MODEL,
+            DEFAULT_CSV,
+            DEFAULT_CSV.with_name("filter_shadow.csv"),
+        )
+    ):
+        raise SystemExit("A custom run cannot use a protected default training output.")
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         trainer.config = replace(
@@ -140,8 +184,16 @@ def main(argv=None):
                 f"Missing checkpoint {args.checkpoint}; refusing to start fresh with existing "
                 f"results at {args.csv}. Restore the checkpoint or use new output paths."
             )
+        model_seed = args.playable_model
+        if (
+            not default_run
+            and model_path_omitted
+            and not model_seed.exists()
+            and DEFAULT_PLAYABLE_MODEL.is_file()
+        ):
+            model_seed = DEFAULT_PLAYABLE_MODEL
         trainer = SelfPlayTrainer(
-            model=HansaNN(model_file=args.playable_model),
+            model=HansaNN(model_file=model_seed),
             config=TrainingConfig(
                 seed=args.seed,
                 detailed_profiling=args.detailed_profiling,
@@ -177,17 +229,6 @@ def main(argv=None):
             rolling_loss_window=args.rolling_loss_window,
         ),
     )
-    checkpoint = args.checkpoint.resolve()
-    if checkpoint == DEFAULT_CHECKPOINT.resolve():
-        temporary_directory = DEFAULT_DIRECTORY / "states"
-        backup_directory = DEFAULT_DIRECTORY.parent / "backups"
-        failure_directory = ROOT / "training_data/failures"
-    else:
-        run_directory = checkpoint.with_name(f"{checkpoint.name}.run")
-        temporary_directory = run_directory / "states"
-        backup_directory = run_directory / "backups"
-        failure_directory = run_directory / "failures"
-
     runner = BalancedCurriculumRunner(
         trainer,
         config,
@@ -198,12 +239,11 @@ def main(argv=None):
         backup_directory=backup_directory,
         failure_directory=failure_directory,
         evaluation_suite_directory=args.evaluation_suite,
-        evaluation_record_directory=(
-            None if args.no_evaluation_records else args.csv.parent / "evaluation_records"
-        ),
+        evaluation_record_directory=None if args.no_evaluation_records else evaluation_records,
         progress_callback=print,
         stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
     )
+    runner.shadow_filter_csv_path = shadow_log
     runner.run()
     if runner.stopped_after_evaluation:
         print(

@@ -223,7 +223,11 @@ class Game:
     @property
     def replacement_marker_workflow_pending(self):
         """Whether end-of-turn bonus-marker replacement is currently required."""
-        return self.replace_bonus_marker > 0 and self.current_player.actions_remaining == 0
+        return (
+            not self.game_end
+            and self.replace_bonus_marker > 0
+            and self.current_player.actions_remaining == 0
+        )
 
     @property
     def may_advance_player(self):

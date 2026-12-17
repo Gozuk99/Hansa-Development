@@ -142,6 +142,8 @@ def discover_models(archive_directory, current_model, *, model_loader=_load_mode
             (path for path in archive_directory.iterdir() if path.is_dir()),
             key=lambda path: path.name.lower(),
         ):
+            if directory.name.casefold() == "current":
+                raise ValueError(f"Archive label 'current' is reserved; rename {directory}")
             candidates_by_name.append((directory.name, tuple(sorted(directory.rglob(MODEL_GLOB)))))
     candidates_by_name.append(("current", (current_model,) if current_model.is_file() else ()))
 
@@ -781,6 +783,17 @@ def _completed_head_to_head_states(details, expected_entries, current_name, arch
     return frozenset(pairs)
 
 
+def _standard_coverage_complete(details, entries):
+    expected = {(entry["name"], str(entry["seed"])) for entry in entries}
+    actual = {(row["evaluation_state"], str(row["state_seed"])) for row in details}
+    return (
+        bool(entries)
+        and len(details) == len(entries) == len(expected)
+        and actual == expected
+        and all(_result_completed(row) for row in details)
+    )
+
+
 def run_lineage_evaluation(
     *,
     archive_directory=DEFAULT_ARCHIVE_DIRECTORY,
@@ -845,11 +858,12 @@ def run_lineage_evaluation(
             ]
             if (
                 int(existing_summary["standard_evaluation_games"]) != len(entries)
-                or len(existing_details) != len(entries)
+                or not _standard_coverage_complete(existing_details, entries)
                 or existing_summary["model_hash"] != artifact.sha256
             ):
                 raise RuntimeError(
-                    f"Cannot resume: incomplete or incompatible standard results for {artifact.name}"
+                    f"Cannot resume: incomplete or incompatible standard results for {artifact.name}. "
+                    "Start a new run; the existing reports were left unchanged."
                 )
             if progress_callback is not None:
                 progress_callback(
@@ -859,7 +873,7 @@ def run_lineage_evaluation(
         if progress_callback is not None:
             progress_callback(f"Standard fixed evaluation: {artifact.name}")
         with tempfile.TemporaryDirectory(dir=run_directory) as temporary:
-            rows, _incomplete, runtime = evaluate_standard_model(
+            rows, failed_attempts, runtime = evaluate_standard_model(
                 artifact,
                 evaluation_suite,
                 temporary,
@@ -867,8 +881,18 @@ def run_lineage_evaluation(
                 limit=standard_limit,
                 progress_callback=None,
             )
+        details = standard_game_details(artifact, rows, entries)
+        # Failed attempts that later recovered are fine; the final set must match.
+        if not _standard_coverage_complete(details, entries):
+            completed = sum(_result_completed(row) for row in details)
+            raise RuntimeError(
+                f"Standard evaluation incomplete for {artifact.name}: "
+                f"{completed}/{len(entries)} completed fixture results, "
+                f"{failed_attempts} incomplete attempts; no summary was written for this model. "
+                f"Check the fixture coverage before resuming {run_directory}."
+            )
         summary_rows.append(summarize_standard(artifact, rows, runtime))
-        game_details.extend(standard_game_details(artifact, rows, entries))
+        game_details.extend(details)
         _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summary_rows)
         _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
 

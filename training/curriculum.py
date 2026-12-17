@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import pickle
 import random
 import shutil
 import tempfile
@@ -599,17 +600,53 @@ def _file_sha256(path):
 
 def _validate_backup_artifacts(checkpoint_path, model_path):
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    if checkpoint.get("training_checkpoint_format") != TRAINING_CHECKPOINT_FORMAT:
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("training_checkpoint_format") != TRAINING_CHECKPOINT_FORMAT
+    ):
         raise ValueError("Rolling backup contains an invalid training checkpoint format")
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
+    curriculum_state = checkpoint.get("curriculum_state")
     del checkpoint
 
     model = torch.load(model_path, map_location="cpu", weights_only=True)
-    if model.get("model_checkpoint_format") != MODEL_CHECKPOINT_FORMAT:
+    if (
+        not isinstance(model, dict)
+        or model.get("model_checkpoint_format") != MODEL_CHECKPOINT_FORMAT
+    ):
         raise ValueError("Rolling backup contains an invalid model checkpoint format")
     if model.get("model_checkpoint_version") != MODEL_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
+    return curriculum_state
+
+
+def verify_completed_backup(directory):
+    """Check an explicitly trusted completed backup before restoring its files."""
+    directory = Path(directory)
+    metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict) or metadata.get("backup_kind") != "completed_batch":
+        raise ValueError("Not a completed curriculum backup")
+    for filename, key in (
+        ("training_checkpoint.pth", "training_checkpoint_sha256"),
+        ("hansa_nn_model.pth", "model_sha256"),
+        ("results.csv", "results_sha256"),
+    ):
+        if _file_sha256(directory / filename) != metadata.get(key):
+            raise ValueError(f"Completed backup failed integrity verification: {filename}")
+    state = _validate_backup_artifacts(
+        directory / "training_checkpoint.pth", directory / "hansa_nn_model.pth"
+    )
+    if (
+        not isinstance(state, dict)
+        or not isinstance(metadata.get("configuration_signature"), str)
+        or state.get("batch_complete") is not True
+        or state.get("results_sha256") != metadata["results_sha256"]
+        or state.get("batch_number") != metadata.get("batch_number")
+        or state.get("configuration_signature") != metadata.get("configuration_signature")
+    ):
+        raise ValueError("Completed backup has a mismatched checkpoint and results CSV")
+    return metadata
 
 
 class CurriculumRunner:
@@ -649,6 +686,14 @@ class CurriculumRunner:
         if saved.get("batch_complete") is False:
             raise ValueError(
                 "Checkpoint contains an unfinished curriculum batch; restore a completed batch"
+                + self._recovery_hint(saved)
+            )
+        if "results_sha256" in saved and (
+            not self.csv_path.is_file() or _file_sha256(self.csv_path) != saved["results_sha256"]
+        ):
+            raise ValueError(
+                "Checkpoint and results CSV do not match; restore a completed batch"
+                + self._recovery_hint(saved)
             )
         compatible_signatures = {
             self._configuration_signature(**overrides)
@@ -708,12 +753,41 @@ class CurriculumRunner:
         completed_games = self.trainer.progress.completed_games
         return completed_games > 0 and completed_games % ROLLING_BACKUP_INTERVAL == 0
 
-    def _create_rolling_backup(self):
-        if not self._rolling_backup_due():
+    def _backup_directories(self, prefix):
+        return sorted(
+            (
+                path
+                for path in self.backup_directory.glob(f"{prefix}_*")
+                if path.is_dir() and path.name.removeprefix(f"{prefix}_").isdigit()
+            ),
+            key=lambda path: int(path.name.split("_", 1)[1]),
+        )
+
+    def _recovery_hint(self, saved):
+        for directory in reversed(self._backup_directories("batch")):
+            try:
+                metadata = verify_completed_backup(directory)
+            except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError):
+                continue
+            if metadata["configuration_signature"] == saved.get("configuration_signature"):
+                return f". Verified recovery pair: {directory}"
+        return ""
+
+    def _create_rolling_backup(self, *, completed_batch=False):
+        if not completed_batch and not self._rolling_backup_due():
             return None
         completed_games = self.trainer.progress.completed_games
-        final_directory = self.backup_directory / f"game_{completed_games:04d}"
+        prefix = "batch" if completed_batch else "game"
+        number = self.batch_number if completed_batch else completed_games
+        final_directory = self.backup_directory / f"{prefix}_{number:04d}"
         if final_directory.is_dir():
+            if completed_batch:
+                metadata = verify_completed_backup(final_directory)
+                state = self.trainer.curriculum_state
+                if metadata["results_sha256"] != state["results_sha256"] or metadata[
+                    "training_checkpoint_sha256"
+                ] != _file_sha256(self.checkpoint_path):
+                    raise ValueError("Existing completed backup has different run contents")
             return final_directory
 
         self.backup_directory.mkdir(parents=True, exist_ok=True)
@@ -729,7 +803,8 @@ class CurriculumRunner:
             checkpoint_backup = temporary_directory / "training_checkpoint.pth"
             shutil.copy2(self.playable_model_path, model_backup)
             shutil.copy2(self.checkpoint_path, checkpoint_backup)
-            _validate_backup_artifacts(checkpoint_backup, model_backup)
+            if not completed_batch:
+                _validate_backup_artifacts(checkpoint_backup, model_backup)
             checkpoint_hash = _file_sha256(checkpoint_backup)
             model_hash = _file_sha256(model_backup)
             if checkpoint_hash != _file_sha256(self.checkpoint_path):
@@ -737,6 +812,7 @@ class CurriculumRunner:
             if model_hash != _file_sha256(self.playable_model_path):
                 raise OSError("Rolling model copy failed integrity verification")
             metadata = {
+                "backup_kind": "completed_batch" if completed_batch else "training_milestone",
                 "completed_training_games": completed_games,
                 "batch_number": self.batch_number,
                 "timestamp": datetime.now(UTC).isoformat(),
@@ -748,26 +824,26 @@ class CurriculumRunner:
                 "training_checkpoint_sha256": checkpoint_hash,
                 "model_sha256": model_hash,
             }
+            if completed_batch:
+                results_backup = temporary_directory / "results.csv"
+                shutil.copy2(self.csv_path, results_backup)
+                metadata["results_sha256"] = self.trainer.curriculum_state["results_sha256"]
+                metadata["configuration_signature"] = self.trainer.curriculum_state[
+                    "configuration_signature"
+                ]
             (temporary_directory / "metadata.json").write_text(
                 json.dumps(metadata, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
+            if completed_batch:
+                verify_completed_backup(temporary_directory)
             temporary_directory.replace(final_directory)
         except Exception:
             shutil.rmtree(temporary_directory, ignore_errors=True)
             raise
 
-        backups = sorted(
-            (
-                child
-                for child in self.backup_directory.iterdir()
-                if child.is_dir()
-                and child.name.startswith("game_")
-                and child.name.removeprefix("game_").isdigit()
-            ),
-            key=lambda child: int(child.name.removeprefix("game_")),
-        )
-        for expired in backups[:-ROLLING_BACKUP_RETENTION]:
+        retention = 2 if completed_batch else ROLLING_BACKUP_RETENTION
+        for expired in self._backup_directories(prefix)[:-retention]:
             shutil.rmtree(expired)
         return final_directory
 
@@ -1801,6 +1877,11 @@ class CurriculumRunner:
 
     def run(self):
         self.stopped_after_evaluation = False
+        saved = self.trainer.curriculum_state or {}
+        if saved.get("batch_complete") is True and "results_sha256" in saved:
+            # A prior run may have stopped after writing its complete checkpoint
+            # but before publishing the recovery copy.
+            self._create_rolling_backup(completed_batch=True)
         for run_batch_index in range(self.config.iterations):
             self.run_batch_number = run_batch_index + 1
             stage = self.config.stages[self.stage_index]
@@ -1849,12 +1930,15 @@ class CurriculumRunner:
                     ]
                 source_paths = [descriptor.path for descriptor in descriptors]
                 self._append_csv(evaluation_rows)
+                state = self._curriculum_state()
+                state["results_sha256"] = _file_sha256(self.csv_path)
                 self.trainer.save_checkpoint(
                     self.checkpoint_path,
                     source_paths,
-                    curriculum_state=self._curriculum_state(),
+                    curriculum_state=state,
                 )
-                self._report("Saved final batch progress and evaluation result")
+                backup = self._create_rolling_backup(completed_batch=True)
+                self._report(f"Saved final batch progress and evaluation result ({backup.name})")
                 if stop_after_evaluation:
                     self.stopped_after_evaluation = True
                     self._report(
@@ -1871,4 +1955,4 @@ class CurriculumRunner:
                 shutil.rmtree(batch_directory)
             if self.stopped_after_evaluation:
                 break
-        return self._curriculum_state()
+        return self.trainer.curriculum_state

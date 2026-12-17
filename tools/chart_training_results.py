@@ -507,9 +507,15 @@ function renderEvaluationPanel(container) {
   const latest = ordered[ordered.length - 1];
   const failures = Object.entries(latest.failureReasons).map(([reason,count]) =>
     `${reason === 'action_limit' ? 'interaction_limit' : reason}: ${count}`);
+  const fullBatch = records.filter(record => record.batch === latest.batch);
+  const expected = Math.max(...fullBatch.map(record => record.expected));
+  const recorded = fullBatch.reduce((total, record) => total + record.games, 0);
+  if (expected > 0 && recorded < expected) {
+    failures.push(`full suite: ${recorded}/${expected} results recorded`);
+  }
   const status = failures.length
-    ? `<p class="evaluation-warning"><strong>Latest-batch evaluation failures:</strong> ${evaluationEscape(failures.join(', '))}</p>`
-    : '<p class="evaluation-success">All latest evaluation games completed normally.</p>';
+    ? `<p class="evaluation-warning"><strong>Latest-batch evaluation gaps:</strong> ${evaluationEscape(failures.join(', '))}</p>`
+    : '<p class="evaluation-success">All recorded evaluation games in this view completed normally.</p>';
   const latestWindow = dataset.latestSummaries[`${map}|${players}`];
   const windowDisplay = (field, percent = false) => {
     const value = latestWindow ? latestWindow[field] : null;
@@ -517,10 +523,10 @@ function renderEvaluationPanel(container) {
     return percent ? `${(value*100).toFixed(1)}%` : value.toFixed(1);
   };
   const windowScope = latestWindow && latestWindow.batchCount
-    ? `${latestWindow.batchCount} complete batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
+    ? `${latestWindow.batchCount} fully recorded batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
       + `batches ${latestWindow.firstBatch}&ndash;${latestWindow.lastBatch}`
-    : 'No complete batches match these filters';
-  const latestSummary = '<section class="latest-window"><h3>Latest 10 complete batches</h3>'
+    : 'No fully recorded batches match these filters';
+  const latestSummary = '<section class="latest-window"><h3>Latest 10 fully recorded batches</h3>'
     + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators. Win and score metrics use completed games only.</p>`
     + '<div class="statistics latest-window-statistics">'
     + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`

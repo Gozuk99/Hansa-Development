@@ -151,7 +151,8 @@ def _validate_map_graph(game, known_players):
     for city in selected_map.cities:
         _require(len(set(city.routes)) == len(city.routes), f"{city.name} repeats a route")
         _require(
-            all(route in known_routes for route in city.routes), f"{city.name} has an unknown route"
+            all(route in known_routes and city in route.cities for route in city.routes),
+            f"{city.name} city/route links disagree",
         )
         for office in city.offices:
             _require(office.shape in ("square", "circle"), f"invalid office shape in {city.name}")

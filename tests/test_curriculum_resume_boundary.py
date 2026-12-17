@@ -1,12 +1,15 @@
 import copy
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
 
+import torch
+
 from tests import test_curriculum_training as fixtures
 from training.balanced_curriculum import BalancedCurriculumRunner
-from training.curriculum import _pointless_move_attribution_lines
+from training.curriculum import _pointless_move_attribution_lines, verify_completed_backup
 
 
 class CurriculumResumeBoundaryTests(unittest.TestCase):
@@ -49,6 +52,7 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
 
             trainer.curriculum_state = copy.deepcopy(state)
             del trainer.curriculum_state["batch_complete"]
+            del trainer.curriculum_state["results_sha256"]
             self.assertEqual(self.runner(root, trainer).batch_number, state["batch_number"])
 
             with (root / "results.csv").open("a", encoding="utf-8") as output:
@@ -90,6 +94,83 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             states = [call.kwargs["curriculum_state"] for call in save.call_args_list]
             self.assertEqual([state["batch_complete"] for state in states], [False, True])
             self.assertEqual([state["training_generation_number"] for state in states], [1, 1])
+
+    def test_interrupted_active_save_can_restore_the_complete_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = fixtures.FakeTrainer()
+            runner = self.runner(root, trainer)
+            completed = runner.run()
+            backup = runner.backup_directory / "batch_0001"
+            manifest = verify_completed_backup(backup)
+            with mock.patch.object(runner, "_collect_evaluation", side_effect=OSError("stopped")):
+                with self.assertRaisesRegex(OSError, "stopped"):
+                    runner.run()
+
+            self.assertFalse(trainer.curriculum_state["batch_complete"])
+            with self.assertRaisesRegex(ValueError, "Verified recovery pair: .*batch_0001"):
+                self.runner(root, trainer)
+            self.assertEqual(verify_completed_backup(backup), manifest)
+
+            recovery = root / "recovery"
+            recovery.mkdir()
+            for source, target in (
+                ("training_checkpoint.pth", "model.pth"),
+                ("hansa_nn_model.pth", "playable.pth"),
+                ("results.csv", "results.csv"),
+            ):
+                shutil.copyfile(backup / source, recovery / target)
+            recovered = fixtures.FakeTrainer()
+            recovered.curriculum_state = torch.load(recovery / "model.pth", weights_only=True)[
+                "curriculum_state"
+            ]
+            resume = self.runner(recovery, recovered)
+            self.assertEqual(resume.batch_number, completed["batch_number"])
+            self.assertEqual(resume.report_batch_number, 1)
+            self.assertEqual(resume.run()["batch_number"], 2)
+
+    def test_failed_backup_write_keeps_older_pair_and_republishes_on_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = fixtures.FakeTrainer()
+            runner = self.runner(root, trainer)
+            runner.run()
+            original_copy = shutil.copy2
+
+            def fail_results_copy(source, destination):
+                if Path(destination).name == "results.csv":
+                    raise OSError("interrupted backup copy")
+                return original_copy(source, destination)
+
+            with mock.patch("training.curriculum.shutil.copy2", side_effect=fail_results_copy):
+                with self.assertRaisesRegex(OSError, "interrupted backup copy"):
+                    runner.run()
+            verify_completed_backup(runner.backup_directory / "batch_0001")
+            self.assertFalse((runner.backup_directory / "batch_0002").exists())
+
+            self.runner(root, trainer).run()
+            names = sorted(path.name for path in runner.backup_directory.glob("batch_*"))
+            self.assertEqual(names, ["batch_0002", "batch_0003"])
+            for name in names:
+                verify_completed_backup(runner.backup_directory / name)
+
+    def test_completed_checkpoint_rejects_nonmatching_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = fixtures.FakeTrainer()
+            runner = self.runner(root, trainer)
+            runner.run()
+            runner.run()
+            newest = runner.backup_directory / "batch_0002"
+            (newest / "results.csv").write_text("changed backup", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "integrity verification: results.csv"):
+                verify_completed_backup(newest)
+
+            runner.csv_path.write_text("changed", encoding="utf-8")
+            with self.assertRaisesRegex(
+                ValueError, "results CSV do not match.*Verified recovery pair: .*batch_0001"
+            ):
+                self.runner(root, trainer)
 
     def test_timeout_is_not_double_counted_for_promotion(self):
         class OneTimeoutTrainer(fixtures.FakeTrainer):

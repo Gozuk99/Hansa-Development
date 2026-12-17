@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
+from pickle import UnpicklingError
 
 from game.action_schema import TILE_TYPES
 from game.game_info import Game
@@ -231,7 +232,12 @@ class GameConfiguration:
         path = ai_model_path()
         from ai.ai_model import HansaNN
 
-        return HansaNN(model_file=path)
+        try:
+            return HansaNN(model_file=path)
+        except (EOFError, OSError, RuntimeError, UnpicklingError, ValueError) as error:
+            raise ValueError(
+                f"Could not load AI model {path.name}. Choose Human or install a compatible model."
+            ) from error
 
 
 def choose_ranked_ai_action(
