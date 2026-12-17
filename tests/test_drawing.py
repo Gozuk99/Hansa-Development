@@ -1,5 +1,6 @@
 import random
 import unittest
+from pathlib import Path
 
 from tests.action_helpers import legal_action_mask
 from unittest.mock import patch
@@ -25,6 +26,71 @@ class DrawingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pygame.font.init()
+
+    def test_post_label_identifies_the_route_and_local_post(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        route = game.selected_map.routes[1]
+        first, second = (city.name for city in route.cities)
+        post_slot = len(game.selected_map.routes[0].posts)
+        self.assertEqual(action_label(post_slot, game), f"{first}–{second} #1: Trader")
+
+    def test_human_suggestion_ranks_only_legal_actions_for_active_responder(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        game.active_player = 1
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.observation_encoder = object()
+        window.rng = random.Random(124)
+        rng_state = window.rng.getstate()
+        window.suggestion_model = lambda _state: torch.tensor([[999.0, 2.0, 7.0]])
+        with (
+            patch("drawing.game_window.public_game_state", return_value=torch.zeros(4)) as view,
+            patch("drawing.game_window.action_label", return_value="Suggested legal move") as label,
+            patch.object(game, "apply_action") as apply,
+        ):
+            window.suggest_move([1, 2])
+        view.assert_called_once_with(window.observation_encoder, game, game.players[1])
+        label.assert_called_once_with(2, game)
+        apply.assert_not_called()
+        self.assertEqual(window.suggestion, "Suggested legal move")
+        self.assertEqual(window.rng.getstate(), rng_state)
+        self.assertIsNone(game.ai_model)
+
+    def test_human_suggestion_checks_repo_checkpoint_and_reuses_the_game_model(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        game.ai_model = object()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.suggestion_model = None
+        expected = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
+        with (
+            patch("drawing.game_window.Path.is_file", autospec=True, return_value=True) as exists,
+            patch("drawing.game_window.HansaNN") as construct,
+            patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
+        ):
+            window.suggest_move([1])
+        exists.assert_called_once_with(expected)
+        construct.assert_not_called()
+        rank.assert_called_once_with(game.ai_model, [1])
+
+    def test_human_suggestion_requires_checkpoint_and_stays_hidden_for_ai_or_finished(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.suggestion_model = None
+        with (
+            patch("drawing.game_window.Path.is_file", return_value=False) as available,
+            patch("drawing.game_window.HansaNN") as model,
+        ):
+            window.suggest_move([1])
+            self.assertIn("hansa_nn_model.pth", window.suggestion)
+            game.current_player.control = PlayerControl.EASY
+            window.suggest_move([1])
+            game.current_player.control = PlayerControl.HUMAN
+            game.game_end = True
+            window.suggest_move([1])
+        available.assert_called_once()
+        model.assert_not_called()
 
     def test_empty_used_bonus_marker_section_is_hidden(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
