@@ -31,6 +31,7 @@ from game.structured_actions import (
     RouteInteraction,
     TileInteraction,
 )
+from game.win_rollout import LiveRollouts
 from map_data.constants import TAN
 
 
@@ -43,6 +44,7 @@ class GameWindow:
         self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
         self.screen = self.display.canvas.subsurface((WIN_ODDS_WIDTH, 0, self.width, self.height))
         self.opening_odds = fresh_game
+        self.live_rollouts = LiveRollouts()
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
         self.selected = 0
@@ -69,6 +71,7 @@ class GameWindow:
     def _apply_action(self, index):
         self.game.apply_action(index)
         self.opening_odds = False
+        self.live_rollouts.changed()
         if self._htn_actions is not None:
             self._htn_actions.append(index)
 
@@ -484,6 +487,12 @@ class GameWindow:
         return max(controlled_routes, key=alignment)
 
     def run(self):
+        try:
+            self._run()
+        finally:
+            self.live_rollouts.close()
+
+    def _run(self):
         running = True
         while running:
             actions = self.legal_actions()
@@ -494,7 +503,17 @@ class GameWindow:
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
             self.draw_score_panel()
-            draw_win_odds(self.display.canvas, self.font, self.game, opening=self.opening_odds)
+            status, estimate = "unavailable", None
+            if not self.opening_odds and not self.game.game_end:
+                status, estimate = self.live_rollouts.poll(self.game)
+            draw_win_odds(
+                self.display.canvas,
+                self.font,
+                self.game,
+                opening=self.opening_odds,
+                status=status,
+                result=estimate,
+            )
             self.display.present()
 
             action_applied = False
