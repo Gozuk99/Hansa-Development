@@ -1,4 +1,7 @@
+from contextlib import redirect_stdout
 import csv
+from io import StringIO
+import hashlib
 import inspect
 import json
 from pathlib import Path
@@ -13,6 +16,7 @@ from ai.ai_model import HansaNN
 from tests.action_helpers import evaluation_state
 from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
+    EVALUATION_ACTION_LIMIT,
     GAME_DETAIL_FIELDS,
     HEAD_TO_HEAD_FIELDS,
     RUN_CONFIG_FILENAME,
@@ -28,6 +32,7 @@ from tools.evaluate_model_lineage import (
     _write_csv,
     discover_models,
     evaluate_head_to_head_pair,
+    main,
     mirrored_seat_ownership,
     run_lineage_evaluation,
     summarize_head_to_head,
@@ -47,6 +52,7 @@ def _write_test_evaluation_suite(directory):
         "suite_version": 10,
         "seed": 42,
         "player_count": 3,
+        "map_num": 1,
         "save_file": "state.hansa",
         "metadata_file": "state.json",
     }
@@ -330,7 +336,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             self.assertEqual({row["selection_mode"] for row in details}, {T0_SELECTION_MODE})
             self.assertTrue(
                 any(
-                    "engine_dead_end: dead end; retrying both mirrors" in message
+                    "engine_dead_end: dead end in mirror 2/2; retrying both mirrors" in message
                     for message in progress_messages
                 )
             )
@@ -347,6 +353,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             current = ModelArtifact("current", root / "current.pth", "current-hash")
             archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
 
+            completed = SimpleNamespace(completion_reason="20_points", action_trace=(1,))
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage._load_model",
@@ -355,7 +362,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 mock.patch.object(
                     GreedyHeadToHeadTrainer,
                     "collect_game",
-                    side_effect=IncompleteGameError("dead end"),
+                    side_effect=[completed, IncompleteGameError("dead end")] * 3,
                 ) as collect_game,
             ):
                 details = evaluate_head_to_head_pair(
@@ -365,11 +372,100 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     progress_callback=None,
                 )
 
-            self.assertEqual(collect_game.call_count, 3)
+            self.assertEqual(collect_game.call_count, 6)
             self.assertEqual(len(details), 2)
             self.assertEqual({row["completion_reason"] for row in details}, {"engine_dead_end"})
-            self.assertEqual({row["failure_detail"] for row in details}, {"dead end"})
+            self.assertEqual(
+                {row["failure_detail"] for row in details},
+                {
+                    'Pair discarded after mirror 2/2 failed (seats ["v1", "current", "v1"]): dead end'
+                },
+            )
+            self.assertEqual(
+                {row["action_seed"] for row in details}, {100 + ACTION_SEED_OFFSET + 2}
+            )
             self.assertEqual({row["retry_count"] for row in details}, {2})
+
+    def test_cli_reports_completed_and_capped_mirrors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            _write_test_evaluation_suite(suite)
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "archive.pth", "archive-hash")
+            fixed_row = {
+                "run": "evaluation_fresh",
+                "winner_tier": "[1]",
+                "completion_reason": "20_points",
+                "action_count": 8,
+            }
+            details_row = {
+                "comparison": "standard",
+                "evaluation_state": "state",
+                "state_seed": 42,
+                "completion_reason": "20_points",
+            }
+            completed = SimpleNamespace(
+                completion_reason="20_points",
+                action_trace=(1, 2),
+                final_scores=(30, 20, 10),
+                winner_indices=(0,),
+                seat_tiers=(0, 0, 0),
+            )
+            timeout = SimpleNamespace(
+                **{
+                    **vars(completed),
+                    "completion_reason": "action_limit",
+                    "winner_indices": (),
+                }
+            )
+            trainer = mock.Mock()
+            trainer.collect_game.side_effect = [completed, timeout] * 2
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=((current, archive), ()),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model",
+                    return_value=((fixed_row,), 0, 0.0),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.standard_game_details",
+                    return_value=(details_row,),
+                ),
+                mock.patch("tools.evaluate_model_lineage._load_model"),
+                mock.patch.dict(
+                    "tools.evaluate_model_lineage.HEAD_TO_HEAD_TRAINERS",
+                    {"T0": mock.Mock(return_value=trainer), "T5": mock.Mock(return_value=trainer)},
+                ),
+                redirect_stdout(StringIO()) as output,
+            ):
+                main(["--evaluation-suite", str(suite), "--output", str(root / "output")])
+            run = next((root / "output").iterdir())
+            with (run / "game_details.csv").open(encoding="utf-8") as source:
+                mirrors = [
+                    row
+                    for row in csv.DictReader(source)
+                    if row["selection_mode"] == T0_SELECTION_MODE
+                ]
+
+        finished, capped = mirrors
+        self.assertEqual(finished["failure_detail"], "")
+        self.assertEqual(finished["action_count"], capped["action_count"])
+        self.assertEqual(capped["state_seed"], "42")
+        self.assertEqual(capped["action_seed"], str(42 + ACTION_SEED_OFFSET))
+        self.assertEqual(json.loads(capped["seat_ownership"]), ["v1", "current", "v1"])
+        self.assertEqual(capped["winner_players"], "[]")
+        self.assertEqual(
+            capped["failure_detail"],
+            f"Interaction cap {EVALUATION_ACTION_LIMIT}; 2 interactions; "
+            f"action trace SHA-256 {hashlib.sha256(b'[1,2]').hexdigest()}",
+        )
+        self.assertIn("mirror 1/2: completed (20_points), 2 interactions", output.getvalue())
+        self.assertIn(
+            "mirror 2/2: unfinished at interaction cap, 2 interactions", output.getvalue()
+        )
 
     def test_head_to_head_details_are_labeled_t0(self):
         with tempfile.TemporaryDirectory() as temporary:
