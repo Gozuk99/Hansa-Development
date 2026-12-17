@@ -185,13 +185,23 @@ PHASE_BUILDERS = {
 }
 
 
-def get_legal_actions(game):
+def get_legal_actions(game, *, pre_replacement_marker=False):
     """Return every legal structured interaction for the current phase."""
     phase = game.turn_phase
     if phase == TurnPhase.GAME_OVER:
         return []
 
     actions = [action for builder in PHASE_BUILDERS.get(phase, ()) for action in builder(game)]
+    if (
+        pre_replacement_marker
+        and phase == TurnPhase.REPLACE_BONUS_MARKERS
+        and not game.current_player.ending_turn
+    ):
+        actions.extend(
+            action
+            for action in _tile_and_marker_actions(game)
+            if isinstance(action, BonusMarkerInteraction)
+        )
     unique = list(dict.fromkeys(actions))
     if len(unique) != len(actions):
         raise RuntimeError("Legal interaction generation produced a duplicate")
