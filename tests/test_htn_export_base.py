@@ -22,10 +22,11 @@ from game.structured_actions import (
     PostInteraction,
     RouteInteraction,
 )
-from notation.export_base import export_base_game
+from game.turn_state import TurnPhase
+from notation.export_base import _move_item, export_base_game
 from notation.htn import HTNError, parse
 from notation.replay import replay
-from run_headless_game import _write_htn
+from run_headless_game import _write_htn, main
 
 
 def play_supported_match():
@@ -159,8 +160,77 @@ class BaseHTNExportTests(unittest.TestCase):
         )
         game.apply_ai_action(place)
         self.assertIn(place, legal_action_indices(game))
-        with self.assertRaisesRegex(HTNError, "Unsupported Move pickup"):
+        with self.assertRaisesRegex(HTNError, "complete game"):
             export_base_game(replace(trace, action_trace=(place, place)))
+
+    def test_move_steps_order_vacated_posts_and_use_existing_swap_syntax(self):
+        self.assertEqual(_move_item(("A", "B"), ("B", "C")), "M B>C A>B")
+        self.assertEqual(_move_item(("A", "B"), ("B", "A")), "M A<>B")
+        with self.assertRaisesRegex(HTNError, "returning a piece"):
+            _move_item(("A",), ("A",))
+
+    def test_completed_base_cli_exports_actual_ordinary_move(self):
+        picked_and_placed = []
+        actual = []
+
+        def choose(game, legal, rng):
+            phase = game.turn_phase
+            for index in legal:
+                action = DEFAULT_ACTION_CODEC.decode(index)
+                if not isinstance(action, PostInteraction) or action.shape.value != "trader":
+                    continue
+                slot = action.post_slot
+                owner = game.post_context(slot)[1].owner
+                if (
+                    not picked_and_placed
+                    and phase == TurnPhase.ACTIONS
+                    and owner is game.current_player
+                ) or (
+                    len(picked_and_placed) == 1
+                    and phase == TurnPhase.MOVE_PIECES
+                    and owner is None
+                    and slot != picked_and_placed[0]
+                ):
+                    picked_and_placed.append(slot)
+                    return index
+            return select_progress_action(game, legal, rng)
+
+        def play(**kwargs):
+            result = run_game(**kwargs)
+            actual.append(result.replay_record().replay())
+            return result
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "move.htn"
+            argv = [
+                "run_headless_game.py",
+                "--map",
+                "1",
+                "--seed",
+                "128",
+                "--export-htn",
+                str(path),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("game.game_runner.select_progress_action", side_effect=choose),
+                patch("run_headless_game.run_game", side_effect=play),
+            ):
+                main()
+            self.assertEqual(len(picked_and_placed), 2)
+            text = path.read_text(encoding="utf-8")
+            self.assertRegex(text, r" M [A-Z]{3}-[A-Z]{3}\.\d+>[A-Z]{3}-[A-Z]{3}\.\d+")
+            imported = replay(parse(text)).game
+            self.assertEqual(board_ownership(imported), board_ownership(actual[0]))
+            self.assertEqual(imported.projected_scores(), actual[0].projected_scores())
+            review = subprocess.run(
+                [sys.executable, "-B", "tools/import_htn.py", str(path)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Game over. Scores: seat 1: 6, seat 2: 11, seat 3: 22", review.stdout)
 
     def test_completed_base_cli_exports_displacement_and_protects_mission_privacy(self):
         root = Path(__file__).resolve().parents[1]
