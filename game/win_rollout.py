@@ -8,6 +8,12 @@ from threading import Event
 from time import monotonic
 
 from game.tactical_finish import TacticalFinish, find_tactical_finish
+from map_data.constants import (
+    ACTIONS_MAX_VALUES,
+    BANK_MAX_VALUES,
+    BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    PRIVILEGE_COLORS,
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +50,19 @@ def snapshot_for_rollout(game):
     return snapshot
 
 
+def partial_upgrade_adjustment(player):
+    """Small sidebar credit for progress not yet counted in end-game scoring."""
+    tracks = (
+        (player.actions, ACTIONS_MAX_VALUES),
+        (player.bank, BANK_MAX_VALUES),
+        (player.book, BOOK_OF_KNOWLEDGE_MAX_VALUES),
+        (player.privilege, PRIVILEGE_COLORS),
+    )
+    # Keys already affect network points; completed tracks already score.
+    progressed = sum(value not in (track[0], track[-1]) for value, track in tracks)
+    return min(0.1, 0.05 * progressed)
+
+
 def score_outlook(game, revision):
     regions = game.calculate_britannia_region_points() if game.map_num == 3 else {}
     weights = tuple(
@@ -55,6 +74,14 @@ def score_outlook(game, revision):
     total = sum(weights)
     shares = (
         tuple(weight / total for weight in weights) if total else (1 / len(weights),) * len(weights)
+    )
+    count = len(shares)
+    adjustments = tuple(partial_upgrade_adjustment(player) / count for player in game.players)
+    # Reserve a tiny portion of the existing shares; never invent extra shares.
+    remaining = 1 - sum(adjustments)
+    shares = tuple(
+        share * remaining + adjustment
+        for share, adjustment in zip(shares, adjustments, strict=True)
     )
     return RolloutResult(revision, 0, 0, shares)
 
