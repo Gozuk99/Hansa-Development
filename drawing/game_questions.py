@@ -1,4 +1,4 @@
-"""Answer two basic questions about completed local HTN replays."""
+"""Answer basic questions about completed local HTN replays."""
 
 from pathlib import Path
 from queue import SimpleQueue
@@ -9,6 +9,8 @@ from notation.replay import replay
 
 _COUNT = "How many completed games?"
 _WINS = "How often did player 2 win?"
+_NO_UPGRADE = "How often did Player 2 win without upgrading Actions?"
+_QUESTIONS = "\n".join((_COUNT, _WINS, _NO_UPGRADE))
 MAX_FILES = 30
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
@@ -20,7 +22,9 @@ def _question_kind(question):
         return "count"
     if normalized in ("how often did player 2 win", "how many games did player 2 win"):
         return "wins"
-    raise ValueError(f"For now, try “{_COUNT}” or “{_WINS}”")
+    if normalized == _NO_UPGRADE.lower().rstrip("?"):
+        return "no_upgrade"
+    raise ValueError(f"For now, try one of these questions:\n{_QUESTIONS}")
 
 
 def _replay_key(record):
@@ -50,7 +54,7 @@ def answer_question(folder, question):
             if len(files) > MAX_FILES:
                 raise ValueError(f"Choose a smaller folder with at most {MAX_FILES} HTN files.")
 
-    completed = outright = shared = unfinished = excluded = duplicates = 0
+    completed = eligible = outright = shared = unfinished = excluded = duplicates = 0
     seen = set()
     for path in sorted(files):
         try:
@@ -79,11 +83,16 @@ def answer_question(folder, question):
             unfinished += 1
             continue
         completed += 1
+        if kind == "count":
+            continue
+        player_two = next(
+            player for index, player in enumerate(game.players) if result.seat(index) == 2
+        )
+        if kind == "no_upgrade" and player_two.actions_index != 0:
+            continue
+        eligible += 1
         winners = game.end_the_game()
-        if any(
-            result.seat(index) == 2 and player in winners
-            for index, player in enumerate(game.players)
-        ):
+        if player_two in winners:
             if len(winners) == 1:
                 outright += 1
             else:
@@ -97,6 +106,15 @@ def answer_question(folder, question):
     )
     if kind == "count":
         return coverage
+    if kind == "no_upgrade":
+        if not eligible:
+            return f"No completed games where Player 2 never upgraded Actions. {coverage}"
+        return (
+            f"Player 2 never upgraded Actions in {eligible} of {completed} completed games. "
+            f"Of those {eligible}, Player 2 won outright in {outright} "
+            f"({outright / eligible:.1%}) and shared the win in {shared}. "
+            f"Temporary bonus actions do not count as upgrades.\n\n{coverage}"
+        )
     if not completed:
         return f"No completed games to calculate Player 2’s win rate. {coverage}"
     return (
@@ -114,7 +132,7 @@ def start_question():
     root.withdraw()
     try:
         question = simpledialog.askstring(
-            title, f"Type one of these questions:\n{_COUNT}\n{_WINS}", parent=root
+            title, f"Type one of these questions:\n{_QUESTIONS}", parent=root
         )
         if question is None:
             return None
