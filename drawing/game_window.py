@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import random
-from pathlib import Path
 
 import pygame
 import torch
 
-from ai.ai_model import SHARED_MODEL_FILE, HansaNN
+from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
@@ -21,7 +20,7 @@ from game.action_schema import (
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
 )
-from game.game_config import PlayerControl, choose_ranked_ai_action
+from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import save_game
 from game.structured_actions import (
     ControlInteraction,
@@ -58,6 +57,8 @@ class GameWindow:
         self.suggestion = ""
         self.suggestion_model = None
         self.layout = None
+        self.show_score_panel = False
+        self.score_panel_seat = 0
 
     def legal_actions(self) -> list[int]:
         return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
@@ -126,6 +127,48 @@ class GameWindow:
             self.screen.blit(label, position)
             self.action_rects.append((pygame.Rect(position, (panel.width - 24, 21)), action))
 
+    def score_panel_lines(self):
+        game = self.game
+        if game.game_end:
+            return [
+                "Official final scores",
+                "AI win odds unavailable",
+                *(f"Player {p.order}: {p.final_score}" for p in game.players),
+            ]
+        lines = ["Projected public scores", "Mission points excluded", "AI win odds unavailable"]
+        britannia = game.calculate_britannia_region_points() if game.map_num == 3 else {}
+        breakdowns = [
+            game.projected_score_breakdown(player, britannia, include_missions=False)
+            for player in game.players
+        ]
+        lines.extend(
+            f"Player {player.order}: {sum(breakdown.values())}"
+            for player, breakdown in zip(game.players, breakdowns)
+        )
+        player = game.players[self.score_panel_seat]
+        lines.append(f"Details: Player {player.order} (keys 1–{len(game.players)})")
+        lines.extend(
+            f"  {category}: {points}"
+            for category, points in breakdowns[self.score_panel_seat].items()
+        )
+        return lines
+
+    def draw_score_panel(self):
+        lines = (
+            ["P: Hide score panel", *self.score_panel_lines()]
+            if self.show_score_panel
+            else ["P: Show score panel"]
+        )
+        spacing = self.font.get_linesize()
+        panel = pygame.Rect(
+            self.game.selected_map.map_width + 810, 508, 280, len(lines) * spacing + 16
+        )
+        pygame.draw.rect(self.screen, (245, 238, 218), panel)
+        pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
+        for index, line in enumerate(lines):
+            text = self.font.render(line, True, (30, 25, 20))
+            self.screen.blit(text, (panel.x + 10, panel.y + 8 + index * spacing))
+
     def _rank_legal_actions(self, model, legal_actions):
         state = public_game_state(self.observation_encoder, self.game, self.acting_player).float()
         with torch.no_grad():
@@ -152,12 +195,13 @@ class GameWindow:
             return
         try:
             if self.suggestion_model is None:
-                model_path = Path(__file__).resolve().parents[1] / SHARED_MODEL_FILE
-                if not model_path.is_file():
-                    self.suggestion = "Install trusted hansa_nn_model.pth"
-                    return
                 model = self.game.ai_model
                 if model is None:
+                    try:
+                        model_path = ai_model_path()
+                    except ValueError:
+                        self.suggestion = "Install trusted hansa_nn_model.pth"
+                        return
                     model = HansaNN()
                     model.load_model(model_path)
                 self.suggestion_model = model
@@ -351,6 +395,7 @@ class GameWindow:
             self.draw_action_browser(actions)
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
+            self.draw_score_panel()
             self.display.present()
 
             action_applied = False
@@ -359,6 +404,15 @@ class GameWindow:
                     running = False
                 elif event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
+                    self.show_score_panel = not self.show_score_panel
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and self.show_score_panel
+                    and not self.game.game_end
+                    and pygame.K_1 <= event.key < pygame.K_1 + len(self.game.players)
+                ):
+                    self.score_panel_seat = event.key - pygame.K_1
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1

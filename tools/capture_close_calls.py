@@ -64,16 +64,41 @@ def candidate_record(game, model, *, top, max_q_gap, min_best_q):
     return {"top_count": top, "top_q_gap": gap, "candidates": candidates}
 
 
+def _count_encounter(target, staging, fingerprint, incoming_payload):
+    record_path = target / "capture.json"
+    if target.is_symlink() or record_path.is_symlink() or not record_path.is_file():
+        raise ValueError("Invalid existing capture record")
+    position = target / "position.hansa"
+    if position.is_symlink() or not position.is_file():
+        raise ValueError("Invalid existing capture position")
+    stored = json.loads(position.read_text(encoding="utf-8"))
+    # The incoming payload was already verified by load_game; compare the actual
+    # encoded bytes rather than trusting the stored header's claimed digest.
+    if not isinstance(stored, dict) or stored.get("payload") != incoming_payload:
+        raise ValueError("Existing capture position does not match its verified payload")
+    load_game(position, restore_ai_model=False)  # Also validate the stored save's envelope.
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("state_payload_sha256") != fingerprint:
+        raise ValueError("Existing capture does not match the position fingerprint")
+    count = record.get("encounter_count", 1)
+    if type(count) is not int or count < 1:
+        raise ValueError("Invalid existing capture encounter count")
+    record["encounter_count"] = count + 1
+    updated = staging / "capture.json"
+    updated.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    updated.replace(record_path)
+
+
 def run(args, model, model_sha256):
     """Consume at most max_inputs snapshots and add at most max_states total records."""
     if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
         raise ValueError("Choose a separate output directory, not the fixed evaluation suite")
     args.output.mkdir(parents=True, exist_ok=True)
     stored = sum(p.is_dir() for p in args.output.glob("state-*"))
-    summary = dict(examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0)
+    summary = dict(
+        examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0, cap_skipped=0
+    )
     for source in args.saves[: args.max_inputs]:
-        if stored >= args.max_states:
-            break
         summary["examined"] += 1
         # Evaluate and publish the exact same bytes; never reopen a mutable source.
         with TemporaryDirectory(prefix=".capture-", dir=args.output) as directory:
@@ -82,9 +107,8 @@ def run(args, model, model_sha256):
             try:
                 shutil.copyfile(source, position)
                 game = load_game(position, restore_ai_model=False)
-                fingerprint = json.loads(position.read_text(encoding="utf-8"))["metadata"][
-                    "payload_sha256"
-                ]
+                snapshot = json.loads(position.read_text(encoding="utf-8"))
+                fingerprint = snapshot["metadata"]["payload_sha256"]
                 target = args.output / f"state-{fingerprint}"
                 reasons = late_game_reasons(
                     game,
@@ -95,8 +119,12 @@ def run(args, model, model_sha256):
                 if not reasons:
                     summary["ineligible"] += 1
                     continue
-                if target.exists():
+                if target.exists() or target.is_symlink():
+                    _count_encounter(target, staging, fingerprint, snapshot["payload"])
                     summary["duplicate"] += 1
+                    continue
+                if stored >= args.max_states:
+                    summary["cap_skipped"] += 1
                     continue
                 ranking = candidate_record(
                     game,
@@ -110,6 +138,7 @@ def run(args, model, model_sha256):
                     continue
                 record = {
                     "capture_version": 1,
+                    "encounter_count": 1,
                     "save_format_version": SAVE_FORMAT_VERSION,
                     **action_schema_metadata(),
                     **observation_schema_metadata(),

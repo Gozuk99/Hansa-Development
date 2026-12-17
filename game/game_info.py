@@ -588,7 +588,9 @@ class Game:
 
         return largest_network
 
-    def projected_score_breakdown(self, player, britannia_region_points=None):
+    def projected_score_breakdown(
+        self, player, britannia_region_points=None, *, include_missions=True
+    ):
         """Calculate one player's authoritative score if the game ended now."""
         if britannia_region_points is None:
             britannia_region_points = (
@@ -627,7 +629,7 @@ class Game:
             "Largest Network Points": self.calculate_largest_network(player) * player.keys,
             "Britannia Region Points": britannia_region_points.get(player, 0),
         }
-        if self.use_mission_cards and player.mission_card:
+        if include_missions and self.use_mission_cards and player.mission_card:
             breakdown["Mission City Points"] = self.get_mission_card_points(player)
         return breakdown
 

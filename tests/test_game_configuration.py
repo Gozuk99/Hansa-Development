@@ -24,6 +24,18 @@ from map_data.map_attributes import Map
 
 
 class GameConfigurationTests(unittest.TestCase):
+    def test_ai_model_removed_after_path_check_does_not_boot_random_model(self):
+        path = Path("hansa_nn_model.pth")
+        with (
+            mock.patch("game.game_config.ai_model_path", return_value=path),
+            mock.patch("ai.ai_model.HansaNN") as construct,
+        ):
+            construct.return_value.load_model.side_effect = FileNotFoundError
+            with self.assertRaisesRegex(ValueError, "Could not load AI model"):
+                GameConfiguration._load_ai_model()
+        construct.assert_called_once_with()
+        construct.return_value.load_model.assert_called_once_with(path)
+
     def test_missing_ai_weights_do_not_start_a_random_model(self):
         state = NewGameMenuState()
         state.player_controls[1] = PlayerControl.EASY

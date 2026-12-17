@@ -30,13 +30,17 @@ Each capture contains the intact `position.hansa` plus `capture.json` with the
 ranked legal groups, thresholds, model hash, supplied engine revision and source
 context. The revision is recorded as supplied; run from a clean checkout and
 pass its actual revision. Use one writer per directory and a different
-directory to rescore positions with a different model or different thresholds. The validated save payload
-hash ignores header timestamps and deduplicates exact snapshots; it does not
-normalize strategic equivalence or maintain encounter histories. The collector
-works in input order, examining at most `--max-inputs` (default 50) and retaining
-at most `--max-states` total captures in that directory (default 20). Invalid
-saves are skipped and reported; a nonzero exit reports that at least one input
-failed.
+directory to rescore positions with another model or different thresholds.
+The validated payload hash ignores header timestamps and deduplicates exact
+snapshots; it does not normalize strategic equivalence. An eligible duplicate
+increments `encounter_count` without rescoring or replacing the original
+discovery. Existing records without a count start at one.
+
+The collector works in input order, examining at most `--max-inputs` (default
+50) and retaining at most `--max-states` captures (default 20). At capacity it
+still counts eligible repeats within that input budget, but neither scores nor
+saves new positions. Invalid inputs or existing records are skipped and
+reported; a nonzero exit reports at least one failure.
 
 No in-training capture, automatic maturity estimation, optional-module
 counterfactuals, replay branching, corpus integration, or rollout evaluation

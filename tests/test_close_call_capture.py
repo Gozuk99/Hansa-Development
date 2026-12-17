@@ -100,14 +100,131 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(data["seed"], 5)
             self.assertEqual(data["top_q_gap"], 2)
             self.assertEqual(data["model_sha256"], "b" * 64)
-            result = run(self.args(output, [source], max_states=1), FrozenQ(game), "b" * 64)
-            self.assertEqual(result["examined"], 0)
+            self.assertEqual(data["encounter_count"], 2)
+
+            metadata_path = captured / "capture.json"
+            del data["encounter_count"]  # Existing captures imply one original encounter.
+            metadata_path.write_text(json.dumps(data), encoding="utf-8")
+            game.players[1].score += 1
+            distinct = save_game(game, root / "distinct.hansa")
+            unused_model = Mock()
+            result = run(
+                self.args(output, [distinct, duplicate], max_states=1),
+                unused_model,
+                "c" * 64,
+            )
+            self.assertEqual(
+                (result["examined"], result["duplicate"], result["cap_skipped"]), (2, 1, 1)
+            )
+            unused_model.forward_q.assert_not_called()
+            self.assertEqual(
+                json.loads(metadata_path.read_text(encoding="utf-8")),
+                data | {"encounter_count": 2},
+            )
+            self.assertEqual((captured / "position.hansa").read_bytes(), source.read_bytes())
             result = run(
                 self.args(root / "limited", [source, duplicate], max_inputs=1),
                 FrozenQ(game),
                 "b" * 64,
             )
             self.assertEqual((result["examined"], result["saved"]), (1, 1))
+
+    def test_failed_encounter_publish_does_not_damage_discovery(self):
+        game = Game(1, 4, seed=5)
+        game.players[0].score = GAME_END_SCORE - 4
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            source = save_game(game, root / "first.hansa")
+            output = root / "captures"
+            args = self.args(output, [source])
+            self.assertEqual(run(args, FrozenQ(game), "b" * 64)["saved"], 1)
+            (record,) = output.glob("state-*/capture.json")
+            previous = record.read_bytes()
+            with patch.object(Path, "replace", side_effect=OSError("interrupted")):
+                result = run(args, Mock(), "b" * 64)
+            self.assertEqual((result["invalid"], result["duplicate"]), (1, 0))
+            self.assertEqual(record.read_bytes(), previous)
+            self.assertEqual(list(output.glob(".capture-*")), [])
+
+    def test_symlinked_state_directory_and_bad_metadata_fail_closed(self):
+        game = Game(1, 4, seed=5)
+        game.players[0].score = GAME_END_SCORE - 4
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            source = save_game(game, root / "first.hansa")
+            output = root / "captures"
+            args = self.args(output, [source])
+            self.assertEqual(run(args, FrozenQ(game), "b" * 64)["saved"], 1)
+            (captured,) = output.glob("state-*")
+            record = captured / "capture.json"
+            original = record.read_bytes()
+            outside = root / "outside"
+            captured.rename(outside)
+            try:
+                captured.symlink_to(outside, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Directory symlinks are unavailable: {error}")
+            invalid = run(args, Mock(), "b" * 64)
+            self.assertEqual((invalid["invalid"], invalid["saved"]), (1, 0))
+            self.assertEqual((outside / "capture.json").read_bytes(), original)
+            self.assertEqual(list(output.iterdir()), [captured])
+
+            captured.unlink()
+            outside.rename(captured)
+            for contents in (None, "not JSON", "{}"):
+                with self.subTest(contents=contents):
+                    if contents is None:
+                        record.unlink()
+                    else:
+                        record.write_text(contents, encoding="utf-8")
+                    invalid = run(args, Mock(), "b" * 64)
+                    self.assertEqual((invalid["invalid"], invalid["saved"]), (1, 0))
+                    self.assertEqual(list(output.iterdir()), [captured])
+                    self.assertEqual(
+                        record.read_text(encoding="utf-8") if record.exists() else None, contents
+                    )
+                    self.assertEqual(
+                        (captured / "position.hansa").read_bytes(), source.read_bytes()
+                    )
+
+    def test_bad_stored_position_never_changes_encounter_metadata(self):
+        game = Game(1, 4, seed=5)
+        game.players[0].score = GAME_END_SCORE - 4
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            source = save_game(game, root / "first.hansa")
+            output = root / "captures"
+            args = self.args(output, [source])
+            self.assertEqual(run(args, FrozenQ(game), "b" * 64)["saved"], 1)
+            (captured,) = output.glob("state-*")
+            record = captured / "capture.json"
+            original_record = record.read_bytes()
+            position = captured / "position.hansa"
+
+            # Keep the original claimed fingerprint but replace the payload.
+            modified = json.loads(position.read_text(encoding="utf-8"))
+            modified["payload"] = "Y29ycnVwdA=="
+            position.write_text(json.dumps(modified), encoding="utf-8")
+            self.assertEqual(run(args, Mock(), "b" * 64)["invalid"], 1)
+            self.assertEqual(record.read_bytes(), original_record)
+
+            modified = json.loads(source.read_text(encoding="utf-8"))
+            modified["metadata"]["map_num"] = 2
+            position.write_text(json.dumps(modified), encoding="utf-8")
+            self.assertEqual(run(args, Mock(), "b" * 64)["invalid"], 1)
+            self.assertEqual(record.read_bytes(), original_record)
+
+            position.unlink()
+            self.assertEqual(run(args, Mock(), "b" * 64)["invalid"], 1)
+            self.assertEqual(record.read_bytes(), original_record)
+
+            try:
+                position.symlink_to(source)
+            except OSError:
+                return
+            self.assertEqual(run(args, Mock(), "b" * 64)["invalid"], 1)
+            self.assertEqual(record.read_bytes(), original_record)
+            self.assertEqual(list(output.iterdir()), [captured])
 
     def test_cli_uses_only_the_explicit_model_for_a_save_with_ai_seats(self):
         game = Game(1, 4, seed=5)
