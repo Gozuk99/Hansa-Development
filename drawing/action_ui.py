@@ -73,6 +73,22 @@ def fit_text(font, text, max_width):
     return text.rstrip() + suffix
 
 
+def wrap_text(font, text, max_width):
+    """Wrap instructions at word boundaries without shortening them."""
+    lines = []
+    line = ""
+    for word in text.split():
+        candidate = f"{line} {word}" if line else word
+        if line and font.size(candidate)[0] > max_width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        lines.append(line)
+    return lines
+
+
 def phase_prompt(game) -> str:
     """Describe what the current phase requires from the active human."""
     prompts = {
