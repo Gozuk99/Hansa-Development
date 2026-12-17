@@ -65,6 +65,12 @@ def choice_label(result, index):
 
 def suggestions(game, model, count):
     """Rank the acting seat's legal next interactions without selecting or applying one."""
+    ranked, _ = ranked_action_values(game, model)
+    return ranked[:count]
+
+
+def ranked_action_values(game, model):
+    """Return ranked semantic choices and their raw per-index Q values from one pass."""
     import torch
 
     from ai.observation_encoder import ObservationEncoder
@@ -74,7 +80,7 @@ def suggestions(game, model, count):
     )
 
     if game.game_end:
-        return []
+        return [], []
     observation = ObservationEncoder().build(game)
     legal = tuple(observation.legal_action_mask.nonzero().flatten().tolist())
     groups = None
@@ -95,4 +101,4 @@ def suggestions(game, model, count):
     with torch.inference_mode():
         scores = model.forward_q(observation.features.float().unsqueeze(0))[0].tolist()
     ranked = [(group, sum(scores[i] for i in group) / len(group)) for group in groups]
-    return sorted(ranked, key=lambda item: -item[1])[:count]
+    return sorted(ranked, key=lambda item: -item[1]), scores
