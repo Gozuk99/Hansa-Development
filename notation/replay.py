@@ -423,7 +423,7 @@ class _Translator:
         else:
             raise HTNError("Unsupported action")
 
-    def run(self, turns):
+    def run(self, turns, after_item):
         game = self.game
         for expected, turn in enumerate(turns, 1):
             # HTN ends a turn implicitly. Only a *following* header can prove
@@ -459,6 +459,8 @@ class _Translator:
                     RuntimeError,
                 ) as error:
                     raise item.error(str(error) or "Invalid selection") from error
+                if after_item is not None:
+                    after_item(self.game, item)
             try:
                 validate_game(game)
             except GameInvariantError as error:
@@ -470,8 +472,8 @@ class _Translator:
         return Replay(game, self.start)
 
 
-def replay(record: Record, *, through_turn=None, missions=None) -> Replay:
+def replay(record: Record, *, through_turn=None, missions=None, after_item=None) -> Replay:
     """Replay a prefix on a fresh game. Never apply a suggestion or update a model."""
     if through_turn is not None and not 0 <= through_turn <= len(record.turns):
         raise HTNError("Turn outside record")
-    return _Translator(record.headers, missions).run(record.turns[:through_turn])
+    return _Translator(record.headers, missions).run(record.turns[:through_turn], after_item)

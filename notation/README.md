@@ -1,3 +1,21 @@
+# Export a completed Base game
+
+The headless runner can write a supported completed standard Base game as HTN:
+
+```console
+python run_headless_game.py --map 1 --players 3 --seed 124 --export-htn game.htn
+python tools/import_htn.py game.htn
+```
+
+Export checks the public position after each HTN item and the final scores
+against the local replayer before saving,
+and won't overwrite an existing file. This covers ordinary placement, Income,
+stock-funded displacement, and route claims and replacements. Move, bonus
+marker spends, board-fallback or optional-source displacement, and optional
+setups are refused rather than guessed. No Mission Card IDs are written.
+Export does not record live GUI games or preserve a controller's RNG or the
+future hidden marker draw order.
+
 # Import a game for analysis
 
 **Promo bonus markers are not yet supported by HTN import.** Use records with
