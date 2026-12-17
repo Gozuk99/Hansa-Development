@@ -77,14 +77,23 @@ def describe_choice(game, index):
 
 def review(path, *, step=None, emit=print):
     record, game = load_evaluation_record(path)
+    return replay_record(record, game, step=step, emit=emit)
+
+
+def replay_record(record, game, *, step=None, emit=print):
+    """Replay a loaded record and verify its recorded result."""
     trace = record["action_trace"]
     stop = len(trace) if step is None else step
     if not 0 <= stop <= len(trace):
         raise ValueError(f"Step must be between 0 and {len(trace)}")
-    emit(f"Map {game.map_num}, {len(game.players)} seats, tiers {record['seat_tiers']}")
+    if emit is not None:
+        emit(f"Map {game.map_num}, {len(game.players)} seats, tiers {record['seat_tiers']}")
     for number, index in enumerate(trace[:stop], 1):
         if type(index) is not int or game.game_end:
             raise ValueError(f"Unexpected interaction at step {number}")
+        if emit is None:
+            game.apply_ai_action(index)
+            continue
         turn = f"Turn {game.turn_number}, seat {game.current_player_index + 1}"
         seat = game.active_player + 1
         if game.active_player != game.current_player_index:
@@ -104,6 +113,8 @@ def review(path, *, step=None, emit=print):
         winners = [] if limited else [p.order for p in game.end_the_game()]
         if list(scores) != record["scores"] or winners != record["winner_seats"]:
             raise ValueError("Replay scores or winners differ from the recorded result")
+        if emit is None:
+            return game
         if limited:
             emit(f"Interaction limit: unfinished, projected scores {list(scores)}")
         else:
