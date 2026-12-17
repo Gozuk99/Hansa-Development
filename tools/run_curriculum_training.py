@@ -55,6 +55,11 @@ def parse_args(argv=None):
     parser.add_argument("--playable-model", type=Path, default=DEFAULT_PLAYABLE_MODEL)
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--evaluation-suite", type=Path, default=DEFAULT_EVALUATION_SUITE)
+    parser.add_argument(
+        "--no-evaluation-records",
+        action="store_true",
+        help="Skip saving evaluation game records beside the results CSV",
+    )
     parser.add_argument("--maximum-unfinished-rate", type=float, default=0.05)
     parser.add_argument("--minimum-evaluation-completion", type=float, default=0.95)
     parser.add_argument("--loss-tolerance", type=float, default=0.10)
@@ -143,6 +148,9 @@ def main(argv=None):
         playable_model_path=args.playable_model,
         csv_path=args.csv,
         evaluation_suite_directory=args.evaluation_suite,
+        evaluation_record_directory=(
+            None if args.no_evaluation_records else args.csv.parent / "evaluation_records"
+        ),
         progress_callback=print,
     )
     runner.run()
