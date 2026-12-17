@@ -8,6 +8,8 @@ from ai.ai_model import HansaNN
 from drawing.htn_review import HTNReview, ReviewWindow
 from drawing.new_game_menu import NewGameMenu
 from game.action_validation import state_fingerprint
+from game.game_runner import run_game
+from notation.export_base import export_base_game
 from tests.test_htn import HEADER
 
 
@@ -107,6 +109,50 @@ class HTNReviewTests(unittest.TestCase):
         self.assertFalse(window.error)
         self.assertEqual(window.review.result.game.turn_number, 1)
         self.assertIsNot(window.choices, choices)
+
+    def test_item_zero_applies_the_selected_turn_header_without_any_actions(self):
+        review = HTNReview.open(HEADER + "1. 3: Pt GOT-QUE.1\n2. 1: I1t")
+        record = review.record
+        review.seek(2, item=0)
+        game = review.result.game
+        self.assertEqual(game.turn_number, 2)
+        self.assertEqual(review.result.seat(game.active_player), 1)
+        self.assertEqual(game.current_player.actions_remaining, 2)
+        self.assertIs(review.record, record)
+        self.assertEqual(review.items_shown, 0)
+        review.seek(2, item=1)
+        self.assertEqual(review.result.game.current_player.actions_remaining, 1)
+
+    def test_item_keys_from_completed_game_review_dont_play_the_game(self):
+        review = HTNReview.open(export_base_game(run_game(1, 3, 124).replay_record()))
+        original = review.result.game
+        display = Mock()
+        display.canvas = pygame.Surface((3180, 1255))
+        keys = iter((pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET, pygame.K_ESCAPE))
+        states = []
+
+        def next_event():
+            states.append((review.items_shown, review.result.game.game_end))
+            return pygame.event.Event(pygame.KEYDOWN, key=next(keys))
+
+        with (
+            patch("drawing.htn_review.ScaledDisplay", return_value=display),
+            patch("drawing.htn_review.MODEL_PATH") as path,
+            patch("pygame.event.wait", side_effect=next_event),
+            patch("drawing.game_window.GameWindow") as play,
+        ):
+            path.is_file.return_value = False
+            window = ReviewWindow(review)
+            with patch.object(window, "text", wraps=window.text) as labels:
+                self.assertTrue(window.run())
+                self.assertTrue(
+                    any(call.args[0].startswith("Item ") for call in labels.call_args_list)
+                )
+            play.assert_not_called()
+        count = len(review.items)
+        self.assertEqual(states, [(count, True), (count - 1, False), (count, True)])
+        self.assertTrue(original.game_end)
+        self.assertEqual([p.final_score for p in original.players], [22, 9, 3])
 
     def test_response_is_ranked_for_displaced_seat(self):
         window = self.window("1. 3: Pt GOT-QUE.1 Pt GOT-QUE.2\n2. 1: Pt GOT-QUE.3 Dt GOT-QUE.1 -t")
