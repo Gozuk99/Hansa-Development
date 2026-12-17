@@ -84,6 +84,59 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(window.score_panel_seat, 1)
         self.assertEqual(window.game.current_player.actions_remaining, before)
 
+    def test_view_cycle_leaves_game_state_unchanged(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        window = GameWindow(GameConfiguration(seed=124).create_game())
+        self.addCleanup(window.live_rollouts.close)
+        before = window.legal_actions()
+        self.assertEqual(window.evaluation_mode(), 0)
+        for state in ((True, True), (False, False), (True, False), (False, True)):
+            window.cycle_evaluation_mode()
+            self.assertEqual((window.show_score_panel, window.show_outlook), state)
+        self.assertEqual(window.legal_actions(), before)
+
+    def test_extra_context_choices_page_with_mouse_and_do_not_list_board_posts(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        game = GameConfiguration(seed=124).create_game()
+        window = GameWindow(game)
+        from game.action_codec import DEFAULT_ACTION_CODEC
+        from game.structured_actions import CityInteraction, PieceShape, PostInteraction
+
+        actions = [DEFAULT_ACTION_CODEC.encode(PostInteraction(0, PieceShape.TRADER))]
+        actions.extend(DEFAULT_ACTION_CODEC.encode(CityInteraction(slot)) for slot in range(12))
+        observed = []
+
+        def events():
+            if not observed:
+                self.assertEqual(list(window.choice_rects), actions[1:10])
+                point = window.page_rects[1].center
+            elif len(observed) == 1:
+                self.assertEqual(list(window.choice_rects), actions[10:])
+                point = window.choice_rects[actions[-1]].center
+            else:
+                return [pygame.event.Event(pygame.QUIT)]
+            observed.append(point)
+            click = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)
+            if len(observed) == 1:
+                stale = window.choice_rects[actions[1]].center
+                return [click, click, pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=stale)]
+            return [click]
+
+        with (
+            patch.object(window, "legal_actions", return_value=actions),
+            patch.object(window, "_apply_action") as apply,
+            patch.object(
+                window.display,
+                "to_logical",
+                side_effect=lambda point: (point[0] + WIN_ODDS_WIDTH, point[1]),
+            ),
+            patch("pygame.event.get", side_effect=events),
+        ):
+            window.run()
+        apply.assert_called_once_with(actions[-1])
+
     def test_finished_panel_uses_official_scores_and_completed_breakdown(self):
         game = GameConfiguration(map_num=1, use_mission_cards=True, seed=124).create_game()
         window = GameWindow.__new__(GameWindow)
@@ -157,7 +210,7 @@ class DrawingTests(unittest.TestCase):
         window = GameWindow(GameConfiguration(seed=124).create_game())
         window.suggestion_model = object()
         legal = window.legal_actions()
-        window.draw_action_browser(legal)
+        window.draw_turn_panel(legal)
         point = window.suggest_rect.center
         before = window.game.current_player.actions_remaining
         with (
@@ -180,7 +233,7 @@ class DrawingTests(unittest.TestCase):
         self.assertTrue(window.show_score_panel)
         self.assertEqual(len(window.suggestion), 4)
         self.assertEqual(window.game.current_player.actions_remaining, before)
-        self.assertTrue(all(rect.bottom <= 336 for rect, _ in window.action_rects))
+        self.assertEqual(window.choice_rects, {})
         self.assertLess(10 + 326 + 3 * 18 + window.font.get_linesize(), 508)
         with patch(
             "pygame.event.get",
@@ -190,7 +243,8 @@ class DrawingTests(unittest.TestCase):
             ],
         ):
             window.run()
-        self.assertEqual(window.suggestion, ())
+        self.assertEqual(len(window.suggestion), 4)
+        self.assertEqual(window.game.current_player.actions_remaining, before)
 
     def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()

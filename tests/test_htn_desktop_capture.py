@@ -15,12 +15,50 @@ from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_actions import InvalidActionError
 from game.game_config import GameConfiguration, PlayerControl
 from game.game_runner import legal_action_indices, run_game, select_progress_action
-from game.structured_actions import BonusMarkerInteraction, IncomeInteraction
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    IncomeInteraction,
+    PieceShape,
+    PostInteraction,
+    RouteInteraction,
+)
 from map_data.constants import PRIVILEGE_COLORS
 from notation.export_base import _public_outcome
 from notation.htn import parse
 from notation.replay import replay
 from tests.test_htn_export_base import play_supported_match
+
+
+def board_click_for(window, index, indices):
+    action = DEFAULT_ACTION_CODEC.decode(index)
+    game = window.game
+    positions = []
+    if isinstance(action, PostInteraction):
+        _, post = game.post_context(action.post_slot)
+        button = 1 if action.shape == PieceShape.TRADER else 3
+        positions.append((post.pos, button))
+    if isinstance(action, RouteInteraction):
+        route = game.selected_map.routes[action.route_slot]
+        positions.extend((post.pos, 1) for post in route.posts)
+        for city in route.cities:
+            positions.extend(
+                ((x, y), button)
+                for x in range(int(city.x_pos) + 2, int(city.x_pos + city.width), 5)
+                for y in range(int(city.y_pos) + 2, int(city.y_pos + city.height), 5)
+                for button in (1, 3)
+            )
+        upgrades = [*game.selected_map.upgrade_cities, game.selected_map.specialprestigepoints]
+        for upgrade in upgrades:
+            if upgrade.city_name in {city.name for city in route.cities}:
+                positions.extend(
+                    ((x, y), 1)
+                    for x in range(int(upgrade.x_pos) + 2, int(upgrade.x_pos + upgrade.width), 5)
+                    for y in range(int(upgrade.y_pos) + 2, int(upgrade.y_pos + upgrade.height), 5)
+                )
+    for point, button in positions:
+        if window.action_for_click(point, button, indices) == index:
+            return point, button
+    raise AssertionError(f"No mouse target for {action!r} in {game.turn_phase}")
 
 
 class DesktopHTNCaptureTests(unittest.TestCase):
@@ -129,6 +167,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
         game.players[1].control = PlayerControl.MAGNUS
         display = Mock()
         display.canvas = pygame.Surface((3300, 1350))
+        display.to_logical.side_effect = lambda point: (point[0] + WIN_ODDS_WIDTH, point[1])
         with patch("drawing.game_window.ScaledDisplay", return_value=display):
             window = GameWindow(game, record_htn=True)
         applied = []
@@ -142,10 +181,31 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             applied.append(indices[0])
             return indices[0]
 
-        enter = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
-        quit_event = pygame.event.Event(pygame.QUIT)
+        frames = iter(("keyboard", "income", "income", "ai", "quit"))
+
+        def events():
+            frame = next(frames)
+            if frame == "keyboard":
+                return [
+                    pygame.event.Event(pygame.KEYDOWN, key=key)
+                    for key in (
+                        pygame.K_UP,
+                        pygame.K_DOWN,
+                        pygame.K_RETURN,
+                        pygame.K_KP_ENTER,
+                        pygame.K_e,
+                    )
+                ]
+            if frame == "quit":
+                return [pygame.event.Event(pygame.QUIT)]
+            if frame == "income":
+                point = window.layout.action_rects[income].center
+                click = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)
+                return [click, click]  # At most one play from the same frame.
+            return []
+
         with (
-            patch("pygame.event.get", side_effect=[[enter], [enter], [], [quit_event]]),
+            patch("pygame.event.get", side_effect=events),
             patch.object(window, "choose_ai_action", side_effect=choose_ai),
             patch.object(window, "legal_actions", side_effect=human_income_first),
             patch.object(game, "apply_action", wraps=game.apply_action) as apply,
@@ -205,8 +265,14 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             if not window.acting_player.control.is_human:
                 return []
             indices = legal_action_indices(game)
-            window.selected = indices.index(choose_action(indices))
-            return [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
+            index = choose_action(indices)
+            rect = window.layout.action_rects.get(index) or window.choice_rects.get(index)
+            if rect:
+                point, button = rect.center, 1
+            else:
+                point, button = board_click_for(window, index, indices)
+            self.assertEqual(window.action_for_click(point, button, indices), index)
+            return [pygame.event.Event(pygame.MOUSEBUTTONUP, button=button, pos=point)]
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "desktop.htn"

@@ -27,14 +27,21 @@ from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_acti
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
 from game.structured_actions import (
-    ControlInteraction,
+    AbilityInteraction,
+    BonusMarkerInteraction,
+    CityInteraction,
+    PlayerInteraction,
+    SupplyInteraction,
     PieceShape,
     PostInteraction,
     RouteInteraction,
     TileInteraction,
 )
+from game.turn_state import TurnPhase
 from game.win_rollout import LiveRollouts
 from map_data.constants import TAN
+
+CONTEXT_ROWS = 9
 
 EVALUATION_MODES = (
     ("Outlook only", False, True),
@@ -60,7 +67,6 @@ class GameWindow:
         self.last_outlook = None
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
-        self.selected = 0
         self.observation_encoder = ObservationEncoder()
         self.rng = random.Random()
         saved_rng_state = getattr(game, "_saved_controller_rng_state", None)
@@ -69,7 +75,10 @@ class GameWindow:
         else:
             self.rng.setstate(saved_rng_state)
             del game._saved_controller_rng_state
-        self.action_rects: list[tuple[pygame.Rect, int]] = []
+        self.context_choices: tuple[int, ...] = ()
+        self.context_page = 0
+        self.choice_rects: dict[int, pygame.Rect] = {}
+        self.page_rects: dict[int, pygame.Rect] = {}
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
@@ -96,8 +105,7 @@ class GameWindow:
     def legal_actions(self) -> list[int]:
         return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
 
-    def draw_action_browser(self, actions):
-        self.action_rects.clear()
+    def draw_turn_panel(self, actions):
         panel = pygame.Rect(self.game.selected_map.map_width + 810, 10, 280, 488)
         pygame.draw.rect(self.screen, (245, 238, 218), panel)
         pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
@@ -108,7 +116,7 @@ class GameWindow:
             (30, 25, 20),
         )
         self.screen.blit(heading, (panel.x + 10, panel.y + 10))
-        help_text = self.font.render("Up/Down + Enter; E ends when legal", True, (30, 25, 20))
+        help_text = self.font.render("Click the board or a choice button", True, (30, 25, 20))
         self.screen.blit(help_text, (panel.x + 10, panel.y + 34))
         prompt_text = fit_text(self.font, phase_prompt(self.game), panel.width - 20)
         prompt = self.font.render(prompt_text, True, (117, 70, 42))
@@ -155,23 +163,49 @@ class GameWindow:
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
             )
 
-        if not actions:
-            return
-        self.selected %= len(actions)
-        visible_rows = 11 if self.suggestion and control.is_human else 15
-        start = max(0, min(self.selected - visible_rows // 2, len(actions) - visible_rows))
-        for row, action in enumerate(actions[start : start + visible_rows]):
-            actual = start + row
-            color = (70, 110, 75) if actual == self.selected else (30, 25, 20)
-            label_text = fit_text(
-                self.font,
-                action_label(action, self.game),
-                panel.width - 24,
-            )
-            label = self.font.render(label_text, True, color)
-            position = (panel.x + 12, panel.y + 102 + row * 20)
-            self.screen.blit(label, position)
-            self.action_rects.append((pygame.Rect(position, (panel.width - 24, 21)), action))
+        self.draw_context_choices(panel, actions if control.is_human else ())
+
+    def draw_context_choices(self, panel, actions):
+        self.choice_rects.clear()
+        self.page_rects.clear()
+        choices = tuple(action for action in actions if self.needs_choice_button(action))
+        if choices != self.context_choices:
+            self.context_page = 0
+            self.context_choices = choices
+        start = self.context_page * CONTEXT_ROWS
+        for row, action in enumerate(choices[start : start + CONTEXT_ROWS]):
+            rect = pygame.Rect(panel.x + 10, panel.y + 102 + row * 22, panel.width - 20, 20)
+            self.draw_choice_button(rect, action_label(action, self.game))
+            self.choice_rects[action] = rect
+        for offset, label, x in ((-1, "Previous", 10), (1, "More", 95)):
+            if 0 <= start + offset * CONTEXT_ROWS < len(choices):
+                rect = pygame.Rect(panel.x + x, panel.y + 302, 80, 20)
+                self.draw_choice_button(rect, label)
+                self.page_rects[offset] = rect
+
+    def draw_choice_button(self, rect, label):
+        pygame.draw.rect(self.screen, (229, 216, 186), rect, border_radius=4)
+        label = fit_text(self.font, label, rect.width - 8)
+        text = self.font.render(label, True, (30, 25, 20))
+        self.screen.blit(text, text.get_rect(midleft=(rect.left + 4, rect.centery)))
+
+    def needs_choice_button(self, index):
+        action = DEFAULT_ACTION_CODEC.decode(index)
+        phase = self.game.turn_phase
+        if isinstance(
+            action,
+            (
+                AbilityInteraction,
+                BonusMarkerInteraction,
+                CityInteraction,
+                PlayerInteraction,
+                SupplyInteraction,
+            ),
+        ):
+            return True
+        if isinstance(action, TileInteraction):
+            return phase in (TurnPhase.BUY_TILE_PAYMENT, TurnPhase.INCOME_FAVOUR_RESPONSE)
+        return isinstance(action, RouteInteraction) and phase == TurnPhase.PLACE_ADJACENT_ROUTE
 
     def evaluation_mode(self):
         return next(
@@ -214,7 +248,7 @@ class GameWindow:
             if self.show_score_panel
             else ["P: Show score panel"]
         )
-        lines.insert(0, f"V: Evaluation mode ({EVALUATION_MODES[self.evaluation_mode()][0]})")
+        lines.insert(0, f"V: Cycle views ({EVALUATION_MODES[self.evaluation_mode()][0]})")
         if self.show_outlook:
             if self.game.game_end:
                 hint = "Bar: final points"
@@ -388,12 +422,13 @@ class GameWindow:
     def action_for_click(self, position, button, legal_actions):
         # Middle-click has no game meaning. In particular, it must not fall
         # through to the left-click Trader action while moving pieces.
-        if button == 2:
+        if button not in (1, 3):
             return None
 
-        for rect, action in self.action_rects:
-            if rect.collidepoint(position):
-                return action
+        if button == 1:
+            for action, rect in getattr(self, "choice_rects", {}).items():
+                if action in legal_actions and rect.collidepoint(position):
+                    return action
         layout = getattr(self, "layout", None)
         if layout is not None:
             for action, rect in layout.action_rects.items():
@@ -569,7 +604,7 @@ class GameWindow:
             control = getattr(self.acting_player, "control", PlayerControl.HUMAN)
             self.screen.fill(TAN)
             self.layout = redraw_window(self.screen, self.game, actions)
-            self.draw_action_browser(actions)
+            self.draw_turn_panel(actions)
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
             estimate = self.draw_evaluation()
@@ -582,6 +617,7 @@ class GameWindow:
                 self.last_outlook = current_outlook
 
             action_applied = False
+            page_changed = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
@@ -613,30 +649,7 @@ class GameWindow:
                 elif (
                     control.is_human
                     and not action_applied
-                    and event.type == pygame.KEYDOWN
-                    and actions
-                    and not self.game.game_end
-                ):
-                    if event.key == pygame.K_UP:
-                        self.selected = (self.selected - 1) % len(actions)
-                    elif event.key == pygame.K_DOWN:
-                        self.selected = (self.selected + 1) % len(actions)
-                    elif event.key == pygame.K_e:
-                        controls = [
-                            DEFAULT_ACTION_CODEC.encode(ControlInteraction(slot)) for slot in (0, 1)
-                        ]
-                        control_action = next(
-                            (action for action in controls if action in actions), None
-                        )
-                        if control_action is not None:
-                            self._apply_action(control_action)
-                            action_applied = True
-                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        self._apply_action(actions[self.selected % len(actions)])
-                        action_applied = True
-                elif (
-                    control.is_human
-                    and not action_applied
+                    and not page_changed
                     and event.type == pygame.MOUSEBUTTONUP
                     and actions
                     and not self.game.game_end
@@ -647,6 +660,19 @@ class GameWindow:
                     if event.button == 1 and self.suggest_rect.collidepoint(position):
                         self.suggest_move(actions)
                         continue
+                    if event.button == 1:
+                        page = next(
+                            (
+                                offset
+                                for offset, rect in self.page_rects.items()
+                                if rect.collidepoint(position)
+                            ),
+                            None,
+                        )
+                        if page is not None:
+                            self.context_page += page
+                            page_changed = True  # Redraw before another gameplay click.
+                            continue
                     action = self.action_for_click(position, event.button, actions)
                     if action is not None:
                         self._apply_action(action)

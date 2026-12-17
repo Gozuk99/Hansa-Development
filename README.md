@@ -82,13 +82,11 @@ checkpoint.
   Displacement** when optional pieces are unavailable or declined. Additional
   pieces may use any shape available from the current stock/supply source that
   fits a nearest legal post.
-- Legal-action browser: Up/Down selects an action and Enter applies it.
-- Press `E` to finish the turn when End Turn is legal.
+- Click a choice button for bonus markers, payments, or other prompts. Click End Turn when it appears.
 
 All GUI moves come from `Game.get_legal_actions()` and use the same 768-entry
 codec and structured-action executor as AI and headless play. When multiple
-routes or outcomes share a location, the click position selects among them;
-every legal choice is also available in the action browser.
+routes or outcomes share a location, the click position selects among them.
 
 Press `P` to toggle the optional score panel. It shows each seat's projected
 score from public information. Press the seat number to inspect its breakdown.
