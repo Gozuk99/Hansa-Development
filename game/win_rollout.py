@@ -70,8 +70,8 @@ def _route_presence_adjustments(game):
         for post in route.posts:
             if post.owner is not None:
                 pieces[post.owner.order] += weight
-    # Board presence is a small, diminishing outlook nudge, never points.
-    return tuple(0.1 * count / (count + 2) for count in pieces.values())
+    # Board presence breaks close ties but never outweighs one partial upgrade.
+    return tuple(0.04 * count / (count + 2) for count in pieces.values())
 
 
 def score_outlook(game, revision):
