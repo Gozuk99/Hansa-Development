@@ -10,6 +10,7 @@ from unittest import mock
 import torch
 
 from ai.ai_model import HansaNN
+from game.game_actions import InvalidActionError
 from tests.action_helpers import evaluation_state
 from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
@@ -26,6 +27,8 @@ from tools.evaluate_model_lineage import (
     _completed_head_to_head_states,
     _lineage_run_config,
     _write_csv,
+    _attempt_failure_recorder,
+    captured_failed_attempts,
     discover_models,
     evaluate_head_to_head_pair,
     mirrored_seat_ownership,
@@ -320,8 +323,18 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     root,
                     progress_callback=progress_messages.append,
                     completed_pair_callback=completed_pairs.append,
+                    failure_directory=root / "failures",
                 )
 
+            self.assertEqual(
+                captured_failed_attempts(root / "failures"), ({("T0", "engine_dead_end"): 1}, 0)
+            )
+            paths = list((root / "failures").glob("attempt-*/attempt.json"))
+            failure = json.loads(paths[0].read_text())
+            self.assertEqual((failure["mirror"], failure["retry_count"]), (2, 0))
+            self.assertEqual(failure["state_seed"], 100)
+            self.assertEqual(failure["action_seed"], 100 + ACTION_SEED_OFFSET)
+            self.assertIsNone(failure["action_trace"])
             self.assertEqual(collect_game.call_count, 4)
             self.assertEqual(len(details), 2)
             self.assertEqual(len(completed_pairs), 1)
@@ -334,6 +347,106 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     for message in progress_messages
                 )
             )
+
+    def test_head_to_head_logs_typed_rejection_and_keeps_original_abort(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entries = _write_test_evaluation_suite(root / "suite")
+            (root / "suite" / "manifest.json").write_text(
+                json.dumps([{**entries[0], "map_num": 1}])
+            )
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
+            error = InvalidActionError("Engine rejected the selected interaction")
+
+            def rejected_game(*args, failure_callback, **kwargs):
+                failure_callback(SimpleNamespace(turn_number=12), (7, 8), (), error)
+                raise error
+
+            def fake_save(_game, path):
+                path.write_bytes(b"fake board")
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage._load_model", side_effect=(HansaNN(), HansaNN())
+                ),
+                mock.patch("tools.evaluate_model_lineage.save_game", side_effect=fake_save),
+                mock.patch.object(
+                    GreedyHeadToHeadTrainer, "collect_game", side_effect=rejected_game
+                ) as collect_game,
+                self.assertRaises(InvalidActionError) as raised,
+            ):
+                evaluate_head_to_head_pair(
+                    current, archive, root / "suite", failure_directory=root / "failures"
+                )
+            self.assertIs(raised.exception, error)
+            collect_game.assert_called_once()
+            failures = list((root / "failures").glob("attempt-*/attempt.json"))
+            self.assertEqual(len(failures), 1)
+            attempt = json.loads(failures[0].read_text())
+            self.assertEqual(attempt["failure_kind"], "action_rejected")
+            self.assertEqual(attempt["turn_number"], 12)
+            self.assertEqual(attempt["action_trace"], [7, 8])
+            self.assertEqual(
+                (failures[0].parent / attempt["state_file"]).read_bytes(), b"fake board"
+            )
+            self.assertEqual(
+                captured_failed_attempts(root / "failures"), ({("T0", "action_rejected"): 1}, 0)
+            )
+
+    def test_attempt_report_skips_bad_records_and_counts_observed_retries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            valid = {"selection_mode": "T0", "failure_kind": "action_rejected"}
+            records = [
+                json.dumps(valid),
+                json.dumps(valid),
+                json.dumps({"selection_mode": "T5", "failure_kind": "engine_dead_end"}),
+                "{broken",
+                "{}",
+                "[]",
+                '{"selection_mode":[],"failure_kind":{}}',
+                '{"selection_mode":"unknown","failure_kind":"other_error"}',
+                '{"selection_mode":"T0","failure_kind":"unknown"}',
+                json.dumps(valid),
+            ]
+            for index, record in enumerate(records):
+                path = root / f"attempt-{index}" / "attempt.json"
+                path.parent.mkdir()
+                path.write_text(record, encoding="utf-8")
+
+            read = Path.read_text
+
+            def read_with_unreadable_file(path, **kwargs):
+                if path.parent.name == "attempt-9":
+                    raise PermissionError("unreadable log")
+                return read(path, **kwargs)
+
+            with mock.patch.object(Path, "read_text", read_with_unreadable_file):
+                self.assertEqual(
+                    captured_failed_attempts(root),
+                    ({("T0", "action_rejected"): 2, ("T5", "engine_dead_end"): 1}, 7),
+                )
+
+    def test_diagnostic_and_warning_failure_preserve_original_gameplay_error(self):
+        error = InvalidActionError("playback failed")
+        for progress in (None, mock.Mock(side_effect=OSError("cannot warn"))):
+            with (
+                self.subTest(callback=progress is not None),
+                mock.patch(
+                    "tools.evaluate_model_lineage._save_head_to_head_failure",
+                    side_effect=OSError("cannot save attempt"),
+                ),
+                mock.patch("sys.stderr", mock.Mock(write=mock.Mock(side_effect=OSError))),
+            ):
+                callback = _attempt_failure_recorder(Path("unused"), progress, {})
+                with self.assertRaises(InvalidActionError) as raised:
+                    try:
+                        raise error
+                    except InvalidActionError as observed:
+                        callback(None, None, (), observed)
+                        raise
+                self.assertIs(raised.exception, error)
 
     def test_exhausted_head_to_head_dead_end_is_recorded_instead_of_raised(self):
         with tempfile.TemporaryDirectory() as temporary:
