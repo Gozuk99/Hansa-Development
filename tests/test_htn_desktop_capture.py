@@ -199,14 +199,14 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             self.assertIn("fresh standard Base", window.htn_status)
 
             marker = DEFAULT_ACTION_CODEC.encode(
-                BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"])
+                BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
             )
 
             def choose_grant(game, legal, rng):
                 return marker if marker in legal else select_progress_action(game, legal, rng)
 
             with patch("game.game_runner.select_progress_action", side_effect=choose_grant):
-                unsupported = run_game(1, 3, 129)
+                unsupported = run_game(1, 3, 131)
             self.assertIn(marker, unsupported.action_trace)
             supported_game = window.game
             window.game = unsupported.replay_record().replay()

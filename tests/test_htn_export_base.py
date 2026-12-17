@@ -235,6 +235,24 @@ class BaseHTNExportTests(unittest.TestCase):
             )
             self.assertIn("Game over. Scores: seat 1: 6, seat 2: 11, seat 3: 22", review.stdout)
 
+    def test_completed_base_exports_develop_ability_markers(self):
+        develop = DEFAULT_ACTION_CODEC.encode(
+            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"])
+        )
+
+        def choose(game, legal, rng):
+            return develop if develop in legal else select_progress_action(game, legal, rng)
+
+        with patch("game.game_runner.select_progress_action", side_effect=choose):
+            record = run_game(1, 3, 129).replay_record()
+
+        text = export_base_game(record)
+        self.assertIn(" B DVs[B]", text)
+        self.assertIn(" B DVs[L]", text)
+        result = replay(parse(text))
+        self.assertTrue(result.game.game_end)
+        self.assertEqual(tuple(player.final_score for player in result.game.players), (3, 16, 13))
+
     def test_completed_base_cli_exports_both_action_grants(self):
         grant_indices = {
             DEFAULT_ACTION_CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[kind]))
