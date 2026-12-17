@@ -79,8 +79,20 @@ class DrawingTests(unittest.TestCase):
                 window.display.resize((1024, 500))
                 font = window.font
                 window.font = Mock(wraps=font)
+                window.draw_turn_panel(window.legal_actions())
+                self.assertFalse(
+                    any("click city:" in call.args[0] for call in window.font.render.call_args_list)
+                )
+                window.font.render.reset_mock()
+                route = next(
+                    route
+                    for route in game.selected_map.routes
+                    if not route.region and all(post.required_shape is None for post in route.posts)
+                )
+                for post in route.posts:
+                    post.claim(game.current_player, "square")
                 with patch("drawing.game_window.phase_prompt", return_value=prompt):
-                    window.draw_turn_panel([choice])
+                    window.draw_turn_panel([*window.legal_actions(), choice])
                 window.display.present()
                 messages = [call.args[0] for call in window.font.render.call_args_list]
                 self.assertGreater(font.size(prompt)[0], 260)
