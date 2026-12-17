@@ -507,9 +507,15 @@ function renderEvaluationPanel(container) {
   const latest = ordered[ordered.length - 1];
   const failures = Object.entries(latest.failureReasons).map(([reason,count]) =>
     `${reason === 'action_limit' ? 'interaction_limit' : reason}: ${count}`);
+  const fullBatch = records.filter(record => record.batch === latest.batch);
+  const expected = Math.max(...fullBatch.map(record => record.expected));
+  const recorded = fullBatch.reduce((total, record) => total + record.games, 0);
+  if (expected > 0 && recorded < expected) {
+    failures.push(`full suite: ${recorded}/${expected} results recorded`);
+  }
   const status = failures.length
-    ? `<p class="evaluation-warning"><strong>Latest-batch evaluation failures:</strong> ${evaluationEscape(failures.join(', '))}</p>`
-    : '<p class="evaluation-success">All latest evaluation games completed normally.</p>';
+    ? `<p class="evaluation-warning"><strong>Latest-batch evaluation gaps:</strong> ${evaluationEscape(failures.join(', '))}</p>`
+    : '<p class="evaluation-success">All recorded evaluation games in this view completed normally.</p>';
   const latestWindow = dataset.latestSummaries[`${map}|${players}`];
   const windowDisplay = (field, percent = false) => {
     const value = latestWindow ? latestWindow[field] : null;
@@ -517,11 +523,11 @@ function renderEvaluationPanel(container) {
     return percent ? `${(value*100).toFixed(1)}%` : value.toFixed(1);
   };
   const windowScope = latestWindow && latestWindow.batchCount
-    ? `${latestWindow.batchCount} complete batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
+    ? `${latestWindow.batchCount} fully recorded batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
       + `batches ${latestWindow.firstBatch}&ndash;${latestWindow.lastBatch}`
-    : 'No complete batches match these filters';
-  const latestSummary = '<section class="latest-window"><h3>Latest 10 complete batches</h3>'
-    + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators.</p>`
+    : 'No fully recorded batches match these filters';
+  const latestSummary = '<section class="latest-window"><h3>Latest 10 fully recorded batches</h3>'
+    + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators. Win and score metrics use completed games only.</p>`
     + '<div class="statistics latest-window-statistics">'
     + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`
     + `<div><strong>Average paid actions/game</strong><span>${windowDisplay('averagePaidActions')}</span></div>`
@@ -530,7 +536,7 @@ function renderEvaluationPanel(container) {
     + [2,3,4,5].map(capacity => `<div><strong>Move${capacity} full-capacity</strong>`
       + `<span>${windowDisplay(`move${capacity}FullCapacityRate`,true)}</span></div>`).join('')
     + '</div></section>';
-  const randomBaseline = evaluationRolling(ordered.map(entry => entry.random/entry.games*100));
+  const randomBaseline = evaluationRolling(ordered.map(entry => entry.completed ? entry.random/entry.completed*100 : null));
   const interactionValues = ordered.map(entry => entry.games ? entry.allActions/entry.games : null);
   const paidActionValues = ordered.map(entry => movementAveragePerGame(entry,'spent_action_count'));
   const pathologySeries = [
@@ -824,6 +830,15 @@ def read_results(path: Path, max_points: int):
                         readiness["weighted_totals"][field] += value * samples
                         readiness["sample_totals"][field] += samples
             if run_type == "evaluation":
+                completion_reason = row.get("completion_reason", "normal") or "normal"
+                timeout = completion_reason == "action_limit"
+                completed = row.get(
+                    "completed", "true"
+                ).strip().lower() != "false" and completion_reason not in {
+                    "action_limit",
+                    "engine_dead_end",
+                    "no_replacement_route",
+                }
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
                 evaluation_set = interpreted.evaluation_set or "mid_late_end"
@@ -868,16 +883,12 @@ def read_results(path: Path, max_points: int):
                         },
                     )
                     evaluation["games"] += 1
-                    evaluation["random"] += 1 / int(player_count)
-                    completion_reason = row.get("completion_reason", "normal") or "normal"
+                    if completed:
+                        evaluation["random"] += 1 / int(player_count)
                     evaluation["completion_reasons"][completion_reason] += 1
-                    timeout = completion_reason == "action_limit"
                     evaluation["timeouts"] += int(timeout)
                     action_count = int(_number(row.get("action_count")) or 0)
                     evaluation["all_actions"] += action_count
-                    completed = (
-                        row.get("completed", "true").strip().lower() != "false" and not timeout
-                    )
                     if completed:
                         evaluation["completed"] += 1
                         evaluation["actions"] += action_count
@@ -895,13 +906,16 @@ def read_results(path: Path, max_points: int):
                         if value is not None:
                             evaluation["movement_totals"][field] += value
                             evaluation["movement_games"][field] += 1
-                    for tier, score in zip(assigned_tiers, final_scores):
-                        evaluation["tier_games"][tier] += 1
-                        if isinstance(score, int | float):
-                            evaluation["tier_score"][tier] += score
-                            evaluation["tier_score_games"][tier] += 1
-                    for tier in winner_tiers:
-                        evaluation["tier_wins"][tier] += evaluation_win_share
+                    if completed:
+                        evaluation["tier_games"].update(assigned_tiers)
+                        for tier, score in zip(assigned_tiers, final_scores):
+                            if isinstance(score, int | float):
+                                evaluation["tier_score"][tier] += score
+                                evaluation["tier_score_games"][tier] += 1
+                        for tier in winner_tiers:
+                            evaluation["tier_wins"][tier] += evaluation_win_share
+                if not completed:
+                    assigned_tiers = winner_tiers = final_scores = ()
             for tier in assigned_tiers:
                 counts["tier_games"][str(tier)] += 1
                 counts["tier_games_by_player_count"][(player_count, str(tier))] += 1

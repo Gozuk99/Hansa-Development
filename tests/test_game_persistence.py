@@ -11,6 +11,7 @@ from unittest import mock
 from ai.ai_model import HansaNN
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu
+from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import ACTION_SCHEMA_VERSION
 from game.game_config import GameConfiguration, PlayerControl
 from game.persistence import (
@@ -20,8 +21,10 @@ from game.persistence import (
     load_game,
     save_game,
 )
-from game.loaded_state_validation import validate_loaded_game
+from game.game_runner import create_headless_game
 from game.invariants import GameInvariantError
+from game.loaded_state_validation import validate_loaded_game
+from game.structured_actions import RouteInteraction
 from map_data.map_attributes import BonusMarker, Map, Office
 
 
@@ -427,6 +430,74 @@ class ExactGamePersistenceTests(unittest.TestCase):
         game.current_player.final_score_breakdown = {"Initial Points": 1}
 
         with self.assertRaisesRegex(GameInvariantError, "active game contains final scoring"):
+            validate_loaded_game(game)
+
+    def test_can_save_after_terminal_route_claim_with_replacement_draw(self):
+        game = create_headless_game(1, 3, seed=124)
+        actor, opponent = game.players[:2]
+        route = next(
+            route
+            for route in game.selected_map.routes
+            if route.bonus_marker
+            and len(route.posts) <= actor.personal_supply_squares
+            and route.cities[0].offices[0].shape == "square"
+        )
+        for post in route.posts:
+            post.claim(actor, "square")
+            actor.personal_supply_squares -= 1
+        route.cities[0].offices[0].controller = opponent
+        opponent.personal_supply_squares -= 1
+        opponent.score = 19
+
+        interaction = RouteInteraction(game.selected_map.routes.index(route), 0)
+        game.apply_action(DEFAULT_ACTION_CODEC.encode(interaction))
+
+        self.assertTrue(game.game_end)
+        self.assertEqual(opponent.score, 20)
+        self.assertEqual(len(game.pending_bonus_markers), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            restored = load_game(save_game(game, Path(directory) / "finished.hansa"))
+        self.assertTrue(restored.game_end)
+        self.assertEqual(restored.pending_bonus_markers, game.pending_bonus_markers)
+        self.assertEqual(restored.replace_bonus_marker, game.replace_bonus_marker)
+
+    def test_saved_state_validation_rejects_extraneous_city_route_link(self):
+        game = self.configured_game()
+        route = game.selected_map.routes[0]
+        city = next(city for city in game.selected_map.cities if city not in route.cities)
+        city.routes.append(route)
+
+        with self.assertRaisesRegex(GameInvariantError, "city/route links disagree"):
+            validate_loaded_game(game)
+
+    def test_finished_save_validates_final_score_and_breakdown(self):
+        game = self.configured_game()
+        game.current_player.score = 20
+        game.check_for_game_end()
+        self.assertTrue(validate_loaded_game(game))
+
+        player = game.current_player
+        player.final_score_breakdown.pop("Britannia Region Points")
+        self.assertTrue(validate_loaded_game(game))
+        player.final_score += 1
+        with self.assertRaisesRegex(GameInvariantError, "final score"):
+            validate_loaded_game(game)
+
+        player.final_score -= 1
+        player.final_score_breakdown["Largest Network Points"] += 1
+        player.final_score_breakdown["Initial Points"] -= 1
+        with self.assertRaisesRegex(GameInvariantError, "final scoring breakdown"):
+            validate_loaded_game(game)
+
+    def test_saved_state_validation_rejects_missing_board_route(self):
+        game = self.configured_game()
+        routes = game.selected_map.routes
+        route = next(route for route in reversed(routes) if not route.bonus_marker)
+        routes.remove(route)
+        for city in route.cities:
+            city.routes.remove(route)
+
+        with self.assertRaisesRegex(GameInvariantError, "route layout"):
             validate_loaded_game(game)
 
     def test_saved_state_validation_rejects_incorrect_completed_city_count(self):

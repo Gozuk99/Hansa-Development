@@ -6353,7 +6353,7 @@ class SelfPlayTrainer:
 
     @classmethod
     def from_checkpoint(cls, path):
-        checkpoint = torch.load(path, map_location=device)
+        checkpoint = torch.load(path, map_location=device, weights_only=True)
         if checkpoint.get("training_checkpoint_format") != TRAINING_CHECKPOINT_FORMAT:
             raise ValueError("Not a Hansa shared-model training checkpoint")
         checkpoint_version = checkpoint.get("training_checkpoint_version")
