@@ -19,6 +19,7 @@ import torch
 
 from ai.ai_model import MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
 from game.persistence import save_game
+from training.evaluation_records import save_evaluation_record
 from training.results_schema import (
     TRAINING_MATURITIES,
     interpret_results_row,
@@ -622,6 +623,7 @@ class CurriculumRunner:
         temporary_directory="training_output/curriculum/states",
         failure_directory="training_data/failures",
         evaluation_suite_directory="training_data/generated/evaluation",
+        evaluation_record_directory=None,
         backup_directory="training_output/backups",
         progress_callback=None,
     ):
@@ -634,6 +636,7 @@ class CurriculumRunner:
         self.temporary_directory = Path(temporary_directory)
         self.failure_directory = Path(failure_directory)
         self.evaluation_suite_directory = Path(evaluation_suite_directory)
+        self.evaluation_record_directory = evaluation_record_directory
         self.backup_directory = Path(backup_directory)
         self.progress_callback = progress_callback
         self._captured_errors = set()
@@ -1707,6 +1710,17 @@ class CurriculumRunner:
                         evaluation_suite_version=evaluation_suite_version,
                     )
                 )
+                if self.evaluation_record_directory is not None:
+                    try:
+                        save_evaluation_record(
+                            self.evaluation_record_directory, descriptor.path, trajectory, rows[-1]
+                        )
+                    except Exception as error:
+                        # An optional archive must never invalidate a completed evaluation.
+                        self._report(
+                            f"WARNING: could not record evaluation game {self.report_game_number}: "
+                            f"{error}"
+                        )
         finally:
             self.trainer.progress = progress
             self.trainer.rng.setstate(rng_state)

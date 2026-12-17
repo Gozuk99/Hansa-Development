@@ -108,6 +108,36 @@ scores. See `run_headless_game.py --help` for all available options.
   completion across maps, player counts, and seeds.
 - `tools/validate_pr.py` runs the repository validation suite.
 
+## Review a curriculum evaluation
+
+The training CLI saves each accepted evaluation trace beside the CSV under
+`evaluation_records/batch-<batch#>/game-<game#>-<checksum>.json.gz`.
+Use the numbers in the results CSV. Keep the shared `evaluation_records/starts/`
+folder with those files: each distinct starting save is archived once, including
+the exact marker supply and in-progress position. These are **trusted local
+files only**, not portable HTN, clipboard data or public game positions.
+
+To review the latest evaluation in PowerShell:
+
+```powershell
+$record = Get-ChildItem training_output/curriculum/evaluation_records -Recurse -Filter 'game-*.json.gz' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+python tools/review_evaluation.py $record.FullName
+python tools/review_evaluation.py $record.FullName --step 0 --top 5
+```
+
+The first command prints the interactions and verifies scores and winners.
+The second shows five legal next choices from the start without playing one.
+`--step N` stops after N interactions (a Move can take several). Q scores
+come from the current local model or a trusted `--model PATH`, not necessarily
+the original evaluator. Post numbers follow this engine's route order.
+
+Fresh records start at setup; generated scenarios start at their saved
+position. A retained interaction-limit game is marked unfinished. Training
+games, discarded retries and separate lineage runs are not archived here.
+Use `--no-evaluation-records` to disable recording. Archive write failures
+are logged without stopping the batch.
+
 ## Validation
 
 Run the same deterministic validation used by pull requests:

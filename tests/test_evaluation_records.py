@@ -1,0 +1,182 @@
+import gzip
+import json
+from pathlib import Path
+import random
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from ai.ai_model import HansaNN
+from game.action_validation import state_fingerprint
+from game.persistence import load_game
+from tests.action_helpers import evaluation_state
+from tests.test_curriculum_training import (
+    FakeTrainer,
+    TestRunner,
+    deadlocked_trajectory,
+    completed_trajectory,
+)
+from tools.review_evaluation import review, suggestions
+from tools.run_curriculum_training import parse_args
+from training.curriculum import CurriculumConfig, StateDescriptor
+from training.evaluation_records import load_evaluation_record, save_evaluation_record
+from training.self_play import SelfPlayTrainer, TrainingConfig
+
+
+class EvaluationRecordTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.archive = self.root / "records"
+
+    def runner(self, trainer):
+        return TestRunner(
+            trainer,
+            CurriculumConfig(training_games_per_batch=1, update_batch_size=1),
+            checkpoint_path=self.root / "checkpoint.pth",
+            playable_model_path=self.root / "playable.pth",
+            csv_path=self.root / "results.csv",
+            temporary_directory=self.root / "states",
+            failure_directory=self.root / "failures",
+            evaluation_suite_directory=self.root / "evaluation",
+            backup_directory=self.root / "backups",
+            evaluation_record_directory=self.archive,
+        )
+
+    def test_cli_default_records_only_evaluations_and_can_be_disabled(self):
+        self.assertFalse(parse_args([]).no_evaluation_records)
+        self.assertTrue(parse_args(["--no-evaluation-records"]).no_evaluation_records)
+        trainer = FakeTrainer()
+        self.runner(trainer).run()
+        self.assertEqual(trainer.evaluation_calls, [False, True])
+        paths = list(self.archive.glob("batch-*/*.json.gz"))
+        self.assertEqual(len(paths), 1)
+        record, _ = load_evaluation_record(paths[0])
+        self.assertEqual(record["game"], 2)
+        self.assertEqual(record["batch"], 1)
+        self.assertEqual(record["run"], "evaluation_mid_late_end")
+
+    def test_retry_keeps_only_accepted_trace_and_actual_seed(self):
+        trainer = FakeTrainer()
+        runner = self.runner(trainer)
+        runner.batch_number = 1
+        with patch.object(
+            trainer, "collect_game", side_effect=[deadlocked_trajectory(), completed_trajectory()]
+        ):
+            rows, _, incomplete = runner._collect_evaluation(runner.config.stages[0], self.root)
+        self.assertEqual(incomplete, 1)
+        (path,) = self.archive.glob("batch-*/*.json.gz")
+        record, _ = load_evaluation_record(path)
+        self.assertEqual(record["retry_count"], 1)
+        self.assertEqual(record["action_seed"], rows[0]["action_seed"])
+        self.assertEqual(record["completion_reason"], "normal")
+
+    def test_record_failure_does_not_change_training_or_prevent_checkpoint(self):
+        trainer = FakeTrainer()
+        runner = self.runner(trainer)
+        messages = []
+        runner.progress_callback = messages.append
+        with patch("training.curriculum.save_evaluation_record", side_effect=OSError("disk full")):
+            runner.run()
+        self.assertTrue(any("disk full" in line for line in messages))
+        self.assertEqual(trainer.update_calls, 1)
+        self.assertTrue(runner.checkpoint_path.exists())
+        self.assertIn("evaluation_", runner.csv_path.read_text(encoding="utf-8"))
+
+    def test_recording_is_passive_and_replay_starts_from_exact_saved_position(self):
+        trainer = SelfPlayTrainer(
+            model=HansaNN(), config=TrainingConfig(seed=234, disable_move_action=False)
+        )
+        runner = self.runner(trainer)
+        runner.batch_number = 1
+        start = evaluation_state("map1_3p_near_score")
+        runner.evaluation_record_directory = None
+        _, baseline, _ = runner._collect_evaluation(runner.config.stages[0], self.root)
+        self.assertFalse(self.archive.exists())
+        before = trainer.rng.getstate(), random.getstate(), torch.get_rng_state()
+        runner.evaluation_record_directory = self.archive
+        rows, recorded, _ = runner._collect_evaluation(runner.config.stages[0], self.root)
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0].action_trace, baseline[0].action_trace)
+        self.assertEqual(recorded[0].final_scores, baseline[0].final_scores)
+        self.assertEqual(trainer.rng.getstate(), before[0])
+        self.assertEqual(random.getstate(), before[1])
+        self.assertTrue(torch.equal(torch.get_rng_state(), before[2]))
+        (path,) = self.archive.glob("batch-*/*.json.gz")
+        record, game = load_evaluation_record(path)
+        self.assertEqual(record["action_trace"], list(recorded[0].action_trace))
+        self.assertEqual(game.turn_number, load_game(start).turn_number)
+        self.assertGreater(game.turn_number, 1)
+        final = review(path, emit=lambda _: None)
+        self.assertTrue(final.game_end)
+        self.assertEqual([p.final_score for p in final.players], record["scores"])
+        partial = review(path, step=1, emit=lambda _: None)
+        game.apply_ai_action(record["action_trace"][0])
+        self.assertEqual(state_fingerprint(partial), state_fingerprint(game))
+        with self.assertRaisesRegex(ValueError, "Step"):
+            review(path, step=-1, emit=lambda _: None)
+        save_evaluation_record(self.archive, start, recorded[0], {**rows[0], "game#": 99})
+        self.assertEqual(len(list((self.archive / "starts").glob("*.hansa"))), 1)
+        self.assertEqual(len(list(self.archive.glob("batch-*/*.json.gz"))), 2)
+
+    def test_suggestions_are_legal_and_do_not_advance_the_board(self):
+        game = load_game(evaluation_state("map1_3p_near_score"))
+        before = state_fingerprint(game)
+        model = HansaNN()
+        ranked = suggestions(game, model, 5)
+        self.assertEqual(len(ranked), 5)
+        self.assertEqual(ranked, sorted(ranked, key=lambda item: -item[1]))
+        legal = game.ai_action_mask()
+        for group, _ in ranked:
+            self.assertTrue(all(legal[index] for index in group))
+        self.assertEqual(before, state_fingerprint(game))
+        self.assertTrue(all(p.grad is None for p in model.parameters()))
+
+    def test_partial_fresh_game_is_not_reported_as_a_win(self):
+        start = evaluation_state("map3_5p_fresh_mixed")
+        trainer = SelfPlayTrainer(
+            model=HansaNN(), config=TrainingConfig(max_actions=3, disable_move_action=False)
+        )
+        trajectory = trainer.collect_game(start, evaluation=True, capture_action_limit=True)
+        self.assertEqual(trajectory.completion_reason, "action_limit")
+        runner = self.runner(trainer)
+        row = runner._trajectory_row(
+            trajectory,
+            StateDescriptor(start, None, 3, 5, 124, evaluation_set="fresh"),
+            runner.config.stages[0],
+            "evaluation",
+            0,
+            None,
+            1,
+        )
+        path = save_evaluation_record(self.archive, start, trajectory, row)
+        messages = []
+        game = review(path, emit=messages.append)
+        self.assertFalse(game.game_end)
+        self.assertIn("unfinished", messages[-1])
+        self.assertNotIn("winners", messages[-1])
+        self.assertEqual(len(messages), len(trajectory.action_trace) + 2)
+
+    def test_corrupt_or_incompatible_archives_fail_before_loading_the_save(self):
+        self.runner(FakeTrainer()).run()
+        (path,) = self.archive.glob("batch-*/*.json.gz")
+        original = path.read_bytes()
+        record = json.loads(gzip.decompress(original))
+        with patch("training.evaluation_records.load_game") as load:
+            for field, value, message in (
+                ("action_schema_version", -1, "incompatible action schema"),
+                ("action_trace", [], "checksum mismatch"),
+            ):
+                with self.subTest(field=field):
+                    path.write_bytes(gzip.compress(json.dumps({**record, field: value}).encode()))
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_evaluation_record(path)
+            path.write_bytes(original)
+            (start,) = (self.archive / "starts").glob("*.hansa")
+            start.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "starting save checksum mismatch"):
+                load_evaluation_record(path)
+            load.assert_not_called()
