@@ -80,8 +80,9 @@ class NewGameMenuState:
 
 
 @dataclass(frozen=True)
-class FreshHTNGame:
+class FreshGame:
     game: Game
+    record_htn: bool
 
 
 class NewGameMenu:
@@ -332,7 +333,7 @@ class NewGameMenu:
         except ValueError as error:
             self.error = str(error)
         else:
-            self.result = FreshHTNGame(game) if record_htn else game
+            self.result = FreshGame(game, record_htn)
             self.running = False
 
     def _ask_about_games(self):

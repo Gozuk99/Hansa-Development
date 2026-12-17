@@ -13,8 +13,10 @@ from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, redraw_window
+from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
 from drawing.save_dialogs import choose_htn_file, choose_save_file
 from drawing.scaled_display import ScaledDisplay
+from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
     ROUTE_OFFICE_SLOT_START,
@@ -23,6 +25,7 @@ from game.action_schema import (
 )
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
+from game.score_details import score_details
 from game.structured_actions import (
     ControlInteraction,
     PieceShape,
@@ -30,17 +33,29 @@ from game.structured_actions import (
     RouteInteraction,
     TileInteraction,
 )
+from game.win_rollout import LiveRollouts
 from map_data.constants import TAN
 
 
+EVALUATION_MODES = (
+    ("Outlook only", False, True),
+    ("Both", True, True),
+    ("Hidden", False, False),
+    ("Score only", True, False),
+)
+
+
 class GameWindow:
-    def __init__(self, game, *, record_htn=False):
+    def __init__(self, game, *, record_htn=False, fresh_game=False):
         self.game = game
         self._htn_actions = [] if record_htn else None
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
-        self.display = ScaledDisplay((self.width, self.height), "Hansa Teutonica")
-        self.screen = self.display.canvas
+        self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
+        self.screen = self.display.canvas.subsurface((WIN_ODDS_WIDTH, 0, self.width, self.height))
+        self.opening_odds = fresh_game
+        self.live_rollouts = LiveRollouts()
+        self.last_outlook = None
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
         self.selected = 0
@@ -62,12 +77,19 @@ class GameWindow:
         self.suggestion_model = None
         self.layout = None
         self.show_score_panel = False
+        self.show_outlook = True
         self.score_panel_seat = 0
 
     def _apply_action(self, index):
         self.game.apply_action(index)
+        self.opening_odds = False
+        self.live_rollouts.changed()
         if self._htn_actions is not None:
             self._htn_actions.append(index)
+
+    def map_position(self, position):
+        x, y = self.display.to_logical(position)
+        return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
         return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
@@ -149,30 +171,39 @@ class GameWindow:
             self.screen.blit(label, position)
             self.action_rects.append((pygame.Rect(position, (panel.width - 24, 21)), action))
 
+    def evaluation_mode(self):
+        return next(
+            index
+            for index, (_, score, outlook) in enumerate(EVALUATION_MODES)
+            if (score, outlook) == (self.show_score_panel, self.show_outlook)
+        )
+
+    def cycle_evaluation_mode(self):
+        next_index = (self.evaluation_mode() + 1) % len(EVALUATION_MODES)
+        _, self.show_score_panel, self.show_outlook = EVALUATION_MODES[next_index]
+
     def score_panel_lines(self):
         game = self.game
-        if game.game_end:
-            return [
-                "Official final scores",
-                "AI win odds unavailable",
-                *(f"Player {p.order}: {p.final_score}" for p in game.players),
+        details = score_details(game)
+        lines = (
+            ["Official final scores"]
+            if game.game_end
+            else [
+                "Score if the game ended now",
+                "Mission points excluded",
             ]
-        lines = ["Projected public scores", "Mission points excluded", "AI win odds unavailable"]
-        britannia = game.calculate_britannia_region_points() if game.map_num == 3 else {}
-        breakdowns = [
-            game.projected_score_breakdown(player, britannia, include_missions=False)
-            for player in game.players
-        ]
+        )
         lines.extend(
-            f"Player {player.order}: {sum(breakdown.values())}"
-            for player, breakdown in zip(game.players, breakdowns)
+            f"Player {player.order}: {row.total}"
+            for player, row in zip(game.players, details, strict=True)
         )
         player = game.players[self.score_panel_seat]
         lines.append(f"Details: Player {player.order} (keys 1–{len(game.players)})")
-        lines.extend(
-            f"  {category}: {points}"
-            for category, points in breakdowns[self.score_panel_seat].items()
-        )
+        categories = details[self.score_panel_seat].categories
+        lines.extend(f"  {category}: {points}" for category, points in categories.items())
+        network = categories.get("Largest Network Points", 0)
+        if network and player.keys:
+            lines.append(f"  Network: {network // player.keys} offices × {player.keys} keys")
         return lines
 
     def draw_score_panel(self):
@@ -181,6 +212,7 @@ class GameWindow:
             if self.show_score_panel
             else ["P: Show score panel"]
         )
+        lines.insert(0, f"V: Evaluation mode ({EVALUATION_MODES[self.evaluation_mode()][0]})")
         spacing = self.font.get_linesize()
         panel = pygame.Rect(
             self.game.selected_map.map_width + 810, 508, 280, len(lines) * spacing + 16
@@ -188,6 +220,7 @@ class GameWindow:
         pygame.draw.rect(self.screen, (245, 238, 218), panel)
         pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
         for index, line in enumerate(lines):
+            line = fit_text(self.font, line, panel.width - 20)
             text = self.font.render(line, True, (30, 25, 20))
             self.screen.blit(text, (panel.x + 10, panel.y + 8 + index * spacing))
 
@@ -476,7 +509,33 @@ class GameWindow:
 
         return max(controlled_routes, key=alignment)
 
+    def draw_evaluation(self):
+        if not self.show_outlook:
+            self.display.canvas.fill(TAN, (0, 0, WIN_ODDS_WIDTH, self.height))
+            return None
+        status, estimate = "unavailable", None
+        if not self.opening_odds and not self.game.game_end:
+            status, estimate = self.live_rollouts.poll(self.game)
+        draw_win_odds(
+            self.display.canvas,
+            self.font,
+            self.game,
+            opening=self.opening_odds,
+            status=status,
+            result=estimate,
+        )
+        if self.game.game_end and self.show_score_panel:
+            review = compare_outlook(self.game, self.last_outlook)
+            draw_outlook_review(self.display.canvas, self.font, review, left=0, top=215)
+        return estimate
+
     def run(self):
+        try:
+            self._run()
+        finally:
+            self.live_rollouts.close()
+
+    def _run(self):
         running = True
         while running:
             actions = self.legal_actions()
@@ -487,7 +546,13 @@ class GameWindow:
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
             self.draw_score_panel()
+            estimate = self.draw_evaluation()
             self.display.present()
+            current_outlook = capture_outlook(
+                self.game, estimate, revision=self.live_rollouts.revision
+            )
+            if current_outlook is not None:
+                self.last_outlook = current_outlook
 
             action_applied = False
             for event in pygame.event.get():
@@ -495,26 +560,27 @@ class GameWindow:
                     running = False
                 elif event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_v:
+                    self.cycle_evaluation_mode()
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
                     self.show_score_panel = not self.show_score_panel
                 elif (
                     event.type == pygame.KEYDOWN
                     and self.show_score_panel
-                    and not self.game.game_end
                     and pygame.K_1 <= event.key < pygame.K_1 + len(self.game.players)
                 ):
                     self.score_panel_seat = event.key - pygame.K_1
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1
-                    and self.save_rect.collidepoint(self.display.to_logical(event.pos))
+                    and self.save_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.save_current_game()
                 elif (
                     self.game.game_end
                     and event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1
-                    and self.htn_rect.collidepoint(self.display.to_logical(event.pos))
+                    and self.htn_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.export_completed_htn()
                 elif (
@@ -548,7 +614,9 @@ class GameWindow:
                     and actions
                     and not self.game.game_end
                 ):
-                    position = self.display.to_logical(event.pos)
+                    position = self.map_position(event.pos)
+                    if position[0] < 0:
+                        continue
                     if event.button == 1 and self.suggest_rect.collidepoint(position):
                         self.suggest_move(actions)
                         continue
