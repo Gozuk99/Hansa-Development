@@ -86,6 +86,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             (GameConfiguration(map_num=2), True),
             (GameConfiguration(map_num=3), True),
             (GameConfiguration(use_mission_cards=True), False),
+            (GameConfiguration(use_emperors_favour=True), True),
             (GameConfiguration(randomize_starting_bonus_marker_locations=True), False),
         ):
             menu = object.__new__(NewGameMenu)
@@ -235,6 +236,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
     def test_finished_export_refuses_a_different_displayed_winner(self):
         record = run_game(1, 3, 124).replay_record()
         window = GameWindow.__new__(GameWindow)
+        window._htn_favours = None
         window.game = record.replay()
         window._htn_actions = list(record.action_trace)
         self.assertEqual([player.order for player in window.game.end_the_game()], [1])
@@ -252,6 +254,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
     def test_desktop_export_refuses_incomplete_unsupported_and_divergent_sessions(self):
         run = run_game(1, 3, 124)
         window = GameWindow.__new__(GameWindow)
+        window._htn_favours = None
         with patch("drawing.game_window.choose_htn_file") as dialog:
             window.game = GameConfiguration(seed=124).create_game()
             window._htn_actions = []
@@ -277,7 +280,10 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             window.game = unsupported.replay_record().replay()
             window._htn_actions = list(unsupported.action_trace)
             window.export_completed_htn()
-            self.assertRegex(window.htn_status, r"Unsupported (choice|bonus marker) at decision")
+            self.assertRegex(
+                window.htn_status,
+                r"Unsupported (choice|bonus marker) at decision|Unsupported Move:",
+            )
             window.game = supported_game
 
             window._htn_actions = list(run.action_trace)
