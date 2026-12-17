@@ -15,6 +15,7 @@ from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, redraw_window
 from drawing.save_dialogs import choose_htn_file, choose_save_file
 from drawing.scaled_display import ScaledDisplay
+from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
     ROUTE_OFFICE_SLOT_START,
@@ -34,13 +35,14 @@ from map_data.constants import TAN
 
 
 class GameWindow:
-    def __init__(self, game, *, record_htn=False):
+    def __init__(self, game, *, record_htn=False, fresh_game=False):
         self.game = game
         self._htn_actions = [] if record_htn else None
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
-        self.display = ScaledDisplay((self.width, self.height), "Hansa Teutonica")
-        self.screen = self.display.canvas
+        self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
+        self.screen = self.display.canvas.subsurface((WIN_ODDS_WIDTH, 0, self.width, self.height))
+        self.opening_odds = fresh_game
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
         self.selected = 0
@@ -66,8 +68,13 @@ class GameWindow:
 
     def _apply_action(self, index):
         self.game.apply_action(index)
+        self.opening_odds = False
         if self._htn_actions is not None:
             self._htn_actions.append(index)
+
+    def map_position(self, position):
+        x, y = self.display.to_logical(position)
+        return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
         return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
@@ -487,6 +494,7 @@ class GameWindow:
             if self.game.game_end:
                 draw_end_game(self.screen, self.game.end_the_game())
             self.draw_score_panel()
+            draw_win_odds(self.display.canvas, self.font, self.game, opening=self.opening_odds)
             self.display.present()
 
             action_applied = False
@@ -507,14 +515,14 @@ class GameWindow:
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1
-                    and self.save_rect.collidepoint(self.display.to_logical(event.pos))
+                    and self.save_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.save_current_game()
                 elif (
                     self.game.game_end
                     and event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1
-                    and self.htn_rect.collidepoint(self.display.to_logical(event.pos))
+                    and self.htn_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.export_completed_htn()
                 elif (
@@ -548,7 +556,9 @@ class GameWindow:
                     and actions
                     and not self.game.game_end
                 ):
-                    position = self.display.to_logical(event.pos)
+                    position = self.map_position(event.pos)
+                    if position[0] < 0:
+                        continue
                     if event.button == 1 and self.suggest_rect.collidepoint(position):
                         self.suggest_move(actions)
                         continue
