@@ -3,7 +3,7 @@
 This analyzes one opponent and selection mode; it never runs a game. A tied
 final score receives the midrank, regardless of game-rule victory tiebreakers.
 Only complete mirrored pairs count; results are conditional on completion,
-not a promotion decision. Use --holdout-manifest to verify planned coverage,
+not a promotion decision. The report separates results by map and player count. Use --holdout-manifest to verify planned coverage,
 bind results to the lineage suite fingerprint, and suppress metrics for an
 incomplete holdout. This checks disjointness from v11 monitoring, not exposure
 to training or prior tuning; lock the suite before selecting the candidate.
@@ -81,6 +81,11 @@ def report(rows, archive, mode, *, expected=None):
         raise ValueError("Holdout rows must identify one current model")
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
+    groups = {}
+    for entry in (expected or {}).values():
+        key = (entry["map_num"], entry["player_count"])
+        group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
+        group["expected"] += 1
     for state, pair in by_state.items():
         if expected is not None:
             if state not in expected:
@@ -94,6 +99,9 @@ def report(rows, archive, mode, *, expected=None):
             )
             if any(str(row[field]) != str(value) for row in pair for field, value in fields):
                 raise ValueError(f"{state}: result does not match its holdout fixture")
+        key = (int(pair[0]["map"]), int(pair[0]["player_count"]))
+        group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
+        group["recorded"] += 1
         if len(pair) == 1:
             incomplete.append(state)
             continue
@@ -141,7 +149,9 @@ def report(rows, archive, mode, *, expected=None):
                     for score in own
                 )
             )
-        margins.append(mean(pair_margins))
+        margin = mean(pair_margins)
+        group["margins"].append(margin)
+        margins.append(margin)
         ranks.append(mean(pair_ranks))
 
     eligible = bool(margins) and (expected is None or not (missing or incomplete))
@@ -151,6 +161,19 @@ def report(rows, archive, mode, *, expected=None):
         "recorded_pairs": len(by_state),
         "complete_pairs": len(margins),
         "incomplete_states": sorted(incomplete),
+        "by_map_and_player_count": [
+            {
+                "map": map_num,
+                "player_count": player_count,
+                "recorded_pairs": group["recorded"],
+                "complete_pairs": len(group["margins"]),
+                "mean_score_margin_per_seat": (
+                    mean(group["margins"]) if eligible and group["margins"] else None
+                ),
+                **({"expected_pairs": group["expected"]} if expected is not None else {}),
+            }
+            for (map_num, player_count), group in sorted(groups.items())
+        ],
         "mean_score_margin_per_seat": mean(margins) if eligible else None,
         "mean_current_normalized_score_rank": mean(ranks) if eligible else None,
     }
