@@ -245,6 +245,11 @@ class NewGameMenu:
             "Load Saved Game",
             self._load_saved_game,
         )
+        self.button(
+            pygame.Rect(250, 856, 210, 44),
+            "Import HTN",
+            self._import_htn,
+        )
         self.display.present()
 
     def _draw_mode_buttons(self, y, module, x=330):
@@ -303,6 +308,18 @@ class NewGameMenu:
         except ValueError as error:
             self.error = str(error)
         else:
+            self.running = False
+
+    def _import_htn(self):
+        from drawing.htn_review import import_dialog
+
+        try:
+            review = import_dialog()
+        except Exception as error:
+            self.error = f"HTN import failed: {error}"
+            return
+        if review is not None:
+            self.result = review
             self.running = False
 
     def _load_saved_game(self):
