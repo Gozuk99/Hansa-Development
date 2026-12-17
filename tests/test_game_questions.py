@@ -1,5 +1,6 @@
 from pathlib import Path
 from queue import Empty
+import re
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import ModuleType
@@ -27,7 +28,10 @@ class GameQuestionsTests(unittest.TestCase):
     def folder(self, root):
         for name, text in (
             ("finished.htn", self.finished),
-            ("copy.htn", self.finished + "\n{same game}\n"),
+            (
+                "copy.htn",
+                self.finished.replace('[StartSeat "1"]', '[Ruleset "HTBB-1"]') + "\n{same game}\n",
+            ),
             ("open.htn", HEADER),
             ("unsupported.htn", "not a game"),
             ("not-htn.hansa", self.finished),
@@ -73,6 +77,31 @@ class GameQuestionsTests(unittest.TestCase):
                 parent=tk.Tk.return_value,
             )
             self.assertEqual(tk.Tk.return_value.destroy.call_count, 2)
+
+    def test_distinct_seat_setup_stays_distinct_and_unsupported_setup_is_excluded(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Rotate both the starting seat and every HTN turn/response seat,
+            # preserving the game actions and final scores but not their seats.
+            rotated = self.finished.replace('[StartSeat "1"]', '[StartSeat "2"]')
+            rotated = re.sub(
+                r"(^(?:[0-9]+\. )|\()([1-3]):",
+                lambda match: f"{match[1]}{int(match[2]) % 3 + 1}:",
+                rotated,
+                flags=re.MULTILINE,
+            )
+            for filename, text in (
+                ("original.htn", self.finished),
+                ("rotated.htn", rotated),
+                ("bad-ruleset.htn", '[Ruleset "unknown"]\n' + self.finished),
+                ("unsupported.htn", '[Promo "on"]\n' + self.finished),
+            ):
+                (root / filename).write_text(text, encoding="utf-8")
+            self.assertEqual(
+                answer_question(root, "How many completed games?"),
+                "2 completed HTN records in this folder. "
+                "Excluded: 0 unfinished, 2 unreadable or unsupported, 0 duplicate HTN.",
+            )
 
     def test_empty_count_and_wins_are_not_estimates(self):
         with TemporaryDirectory() as directory:
