@@ -321,8 +321,7 @@ class NewGameMenu:
         try:
             configuration = self.state.build_configuration()
             record_htn = (
-                configuration.map_num == 1
-                and not configuration.use_mission_cards
+                not configuration.use_mission_cards
                 and not configuration.use_emperors_favour
                 and not configuration.use_promo_markers
                 and not configuration.randomize_starting_bonus_marker_locations

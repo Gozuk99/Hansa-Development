@@ -36,7 +36,6 @@ from game.structured_actions import (
 from game.win_rollout import LiveRollouts
 from map_data.constants import TAN
 
-
 EVALUATION_MODES = (
     ("Outlook only", False, True),
     ("Both", True, True),
@@ -315,7 +314,7 @@ class GameWindow:
             self.htn_status = "HTN export requires a finished game"
             return
         if self._htn_actions is None:
-            self.htn_status = "Start a fresh standard Base game to export"
+            self.htn_status = "Start a fresh standard game to export"
             return
         try:
             record = ReplayRecord(
