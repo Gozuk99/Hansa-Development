@@ -20,17 +20,14 @@ def draw_win_odds(canvas, font, game, *, opening):
     if game.game_end:
         label("Final scores", 9, 12)
         values = [(player, player.final_score) for player in game.players]
-        suffix = ""
     elif opening:
-        label("Win odds", 9, 12)
-        label("Equal opening", 9, 33)
-        values = [(player, 100 / len(game.players)) for player in game.players]
-        suffix = "%"
+        label("Win outlook", 9, 12)
+        label("Even = 1.0", 9, 33)
+        values = [(player, 1.0) for player in game.players]
     else:
-        label("Win odds", 9, 12)
+        label("Win outlook", 9, 12)
         label("Unavailable", 9, 33)
         values = [(player, None) for player in game.players]
-        suffix = ""
 
     values.sort(key=lambda row: (-(row[1] or 0), row[0].order))
     for index, (player, value) in enumerate(values):
@@ -39,4 +36,5 @@ def draw_win_odds(canvas, font, game, *, opening):
         color = COLOR_NAMES.get(player.color, f"P{player.order}")
         label(color.title(), 24, y)
         if value is not None:
-            label(f"{value:.1f}".removesuffix(".0") + suffix, 90, y)
+            value_text = str(value) if game.game_end else f"{value:.1f}"
+            label(value_text, 90, y)
