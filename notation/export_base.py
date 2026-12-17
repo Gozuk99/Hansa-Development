@@ -52,6 +52,26 @@ def _displacement_response(game, action, posts):
     return f"{'R' if mandatory else 'A'}{shape} {posts[action.post_slot]}"
 
 
+def _move_item(pickups, placements):
+    """Write pickup-first relocations as steps on a progressively updated board."""
+    pending = dict(zip(pickups, placements, strict=True))
+    steps = []
+    while pending:
+        for source, destination in pending.items():
+            if destination not in pending:
+                steps.append(f"{source}>{destination}")
+                break
+            if source != destination and pending[destination] == source:
+                steps.append(f"{source}<>{destination}")
+                break
+        else:
+            raise HTNError("Unsupported Move: returning a piece or rotating three or more pieces")
+        del pending[source]
+        # Only a swap can still have a pending source at its destination.
+        pending.pop(destination, None)
+    return "M " + " ".join(steps)
+
+
 def _seat(owner):
     return owner.order if owner is not None else None
 
@@ -144,6 +164,8 @@ def export_base_game(record):
     turns = {}
     responses = []
     outcomes = []
+    pickups = []
+    placements = []
     for number, index in enumerate(record.action_trace, 1):
         if game.game_end:
             raise HTNError(f"Decision {number} comes after game end")
@@ -169,15 +191,24 @@ def export_base_game(record):
                 responses.append(_displacement_response(game, action, posts))
             except HTNError as error:
                 raise HTNError(f"Decision {number}: {error}") from error
+        elif phase == TurnPhase.MOVE_PIECES:
+            post = game.post_context(action.post_slot)[1]
+            if post.owner is actor:
+                if placements:
+                    raise HTNError(f"Unsupported Move pickup after placement at decision {number}")
+                pickups.append(posts[action.post_slot])
+            else:
+                placements.append(posts[action.post_slot])
         elif phase != TurnPhase.ACTIONS:
             raise HTNError(f"Unsupported {phase.value} at decision {number}")
         elif isinstance(action, PostInteraction):
             owner = game.post_context(action.post_slot)[1].owner
             if owner is actor:
-                raise HTNError(f"Unsupported Move pickup at decision {number}")
-            displacing = owner is not None
-            verb = "D" if displacing else "P"
-            item = f"{verb}{action.shape.value[0]} {posts[action.post_slot]}"
+                pickups.append(posts[action.post_slot])
+            else:
+                displacing = owner is not None
+                verb = "D" if displacing else "P"
+                item = f"{verb}{action.shape.value[0]} {posts[action.post_slot]}"
         elif isinstance(action, RouteInteraction):
             route = game.selected_map.routes[action.route_slot]
             item = f"C {routes[action.route_slot]}{_claim_reward(route, action.interaction_slot)}"
@@ -188,7 +219,14 @@ def export_base_game(record):
 
         squares, circles = actor.general_stock_squares, actor.general_stock_circles
         game.apply_structured_action(action)
-        if displacing:
+        if phase == TurnPhase.MOVE_PIECES and not actor.holding_pieces:
+            try:
+                item = _move_item(pickups, placements)
+            except HTNError as error:
+                raise HTNError(f"Decision {number}: {error}") from error
+            pickups.clear()
+            placements.clear()
+        elif displacing:
             paid = "t" * (actor.general_stock_squares - squares)
             paid += "m" * (actor.general_stock_circles - circles)
             item += " -" + paid
