@@ -1,4 +1,5 @@
 from collections import Counter
+from copy import deepcopy
 from dataclasses import replace
 import math
 from pathlib import Path
@@ -28,7 +29,9 @@ from game.game_actions import InvalidActionError
 from game.persistence import load_game
 from game.turn_state import TurnPhase
 from map_data.constants import MAX_POSTS
+from training.near_term_win import generate_near_term_win
 from training.self_play import (
+    ActionSelection,
     ALL_MOVE_TURN_LOCAL_TARGET,
     CASE_A_FAMILY_RANK_MARGIN,
     CASE_A_FAMILY_RANK_WEIGHT,
@@ -3377,7 +3380,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     model=TinyDualHead().to(device),
                     config=TrainingConfig(seed=811),
                 )
-                trajectory = mock.Mock(decisions=tiny_training_decisions(decision_count))
+                trajectory = mock.Mock(
+                    completed=True, decisions=tiny_training_decisions(decision_count)
+                )
                 with mock.patch.object(
                     trainer.optimizer,
                     "step",
@@ -3612,7 +3617,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             )
             for decision in tiny_training_decisions(3)
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -3690,7 +3695,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 ),
             )
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -3864,7 +3869,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 pointless_final_placement_piece_count=2,
             ),
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -4139,7 +4144,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(selection.model_rank, 1)
         self.assertEqual(selection.legal_action_count, 1)
 
-    def test_action_limit_returns_neutral_incomplete_trajectory_for_learning(self):
+    def test_action_limit_returns_incomplete_diagnostics_without_training_decisions(self):
         trainer = self.trainer()
         trainer.config = replace(trainer.config, max_actions=1)
 
@@ -4152,8 +4157,85 @@ class SelfPlayTrainingTests(unittest.TestCase):
         finalize_turn.assert_called_once()
         self.assertEqual(trajectory.completion_reason, "action_limit")
         self.assertEqual(trajectory.terminal_rewards, (0.0, 0.0, 0.0))
-        self.assertEqual(len(trajectory.decisions), 1)
+        self.assertEqual(trajectory.decisions, ())
+        self.assertFalse(trajectory.completed)
+        self.assertEqual(trainer.progress.decisions, 0)
+        self.assertEqual(trainer.progress.tier_games, {})
         self.assertEqual(trainer.progress.completed_games, 0)
+
+    def test_final_interaction_at_cap_is_only_a_timeout_when_unfinished(self):
+        fixture = generate_near_term_win(14_000_042, max_attempts=2)
+        game = fixture.game
+        game.set_interactive_errors(False)
+        winner = game.current_player_index
+        for index in fixture.action_indices[:-1]:
+            game.apply_ai_action(index)
+        income = next(
+            action for action in game.get_legal_actions() if isinstance(action, IncomeInteraction)
+        )
+        for index, reason in (
+            (fixture.action_indices[-1], "20_points"),
+            (DEFAULT_ACTION_CODEC.encode(income), "action_limit"),
+        ):
+            with self.subTest(reason=reason):
+                trainer = SelfPlayTrainer(
+                    model=TinyDualHead(), config=TrainingConfig(max_actions=1)
+                )
+                scores = torch.zeros((1, ACTION_SPACE_SIZE))
+                selected = ActionSelection(index, False, 1, int(sum(game.ai_action_mask())))
+                failure_callback = mock.Mock()
+                with (
+                    mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
+                    mock.patch.object(
+                        trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
+                    ),
+                    mock.patch.object(trainer, "_select_action", return_value=selected),
+                    mock.patch("training.self_play.record_shadow_policy_metrics"),
+                ):
+                    trajectory = trainer.collect_game(
+                        STATE,
+                        evaluation=True,
+                        capture_action_limit=True,
+                        failure_callback=failure_callback,
+                    )
+
+                completed = reason == "20_points"
+                self.assertEqual(trajectory.completion_reason, reason)
+                self.assertEqual(trajectory.completed, completed)
+                self.assertEqual(len(trajectory.decisions), 1)
+                self.assertEqual(trainer.progress.decisions, int(completed))
+                self.assertEqual(trajectory.action_trace, (index,))
+                self.assertEqual(trajectory.winner_indices, (winner,) if completed else ())
+                self.assertEqual(trainer.progress.completed_games, int(completed))
+                self.assertEqual(trainer.progress.game_completion_failures, int(not completed))
+                self.assertEqual(failure_callback.call_count, int(not completed))
+
+    def test_optimizer_rejects_unfinished_even_in_a_mixed_batch(self):
+        trainer = SelfPlayTrainer(model=TinyDualHead())
+        eligible = mock.Mock(completed=True, decisions=(object(),))
+        unfinished = mock.Mock(completed=False, decisions=(object(),))
+        with (
+            mock.patch.object(trainer.model, "train") as train,
+            mock.patch.object(trainer.optimizer, "step") as step,
+            self.assertRaisesRegex(TrainingRunError, "unfinished trajectory"),
+        ):
+            trainer.update_model((eligible, unfinished))
+        train.assert_not_called()
+        step.assert_not_called()
+        self.assertEqual(trainer.progress.training_updates, 0)
+
+    def test_direct_train_rejects_unfinished_episode(self):
+        trainer = SelfPlayTrainer(model=TinyDualHead())
+        unfinished = mock.Mock(completed=False, decisions=(object(),))
+        with (
+            mock.patch.object(trainer, "collect_game", return_value=unfinished) as collect,
+            mock.patch.object(trainer.optimizer, "step") as step,
+            self.assertRaisesRegex(TrainingRunError, "unfinished trajectory"),
+        ):
+            trainer.train((STATE,), episodes=2)
+        collect.assert_called_once()
+        step.assert_not_called()
+        self.assertEqual(trainer.progress.training_updates, 0)
 
     def test_completed_trajectory_after_ten_thousand_interactions_keeps_terminal_reward(self):
         trainer = self.trainer()
@@ -5660,7 +5742,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         model = IndependentOutputs().to(device)
         trainer = SelfPlayTrainer(model=model, config=TrainingConfig())
         decision = replace(training_decision(7, 0, (100,), 100), reward_to_go=100.0)
-        trajectory = mock.Mock(decisions=(decision,))
+        trajectory = mock.Mock(completed=True, decisions=(decision,))
 
         trainer.update_model((trajectory,))
 
@@ -5680,7 +5762,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         with mock.patch.object(trainer.optimizer, "step", wraps=trainer.optimizer.step) as step:
             with self.assertRaisesRegex(TrainingRunError, "non-finite effective-batch loss"):
-                trainer.update_model((mock.Mock(decisions=(sample,)),))
+                trainer.update_model((mock.Mock(completed=True, decisions=(sample,)),))
 
         step.assert_not_called()
         self.assertTrue(
@@ -5793,7 +5875,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             ),
             reward_to_go=100.0,
         )
-        trajectory = mock.Mock(decisions=(decision,))
+        trajectory = mock.Mock(completed=True, decisions=(decision,))
 
         trainer.update_model((trajectory,))
 

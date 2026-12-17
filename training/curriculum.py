@@ -1476,6 +1476,10 @@ class CurriculumRunner:
                 writer.writeheader()
             writer.writerows(rows)
 
+    def _record_completed_training_game(self):
+        self.game_number += 1
+        self.report_game_number += 1
+
     def _collect_training(self, stage, directory):
         descriptors = []
         pending_rows = []
@@ -1505,9 +1509,7 @@ class CurriculumRunner:
             pending_game_numbers.clear()
 
         total_games = self.config.training_games_per_batch
-        game_index = 0
-        while game_index < total_games:
-            completed_game = False
+        for game_index in range(total_games):
             retry_reason = None
             training_exploration_mode = None
             for retry_count in range(self.config.retry_limit + 1):
@@ -1523,13 +1525,6 @@ class CurriculumRunner:
                     descriptor = self._generate_state(stage, seed, directory)
                 except StateGenerationError as error:
                     unfinished += 1
-                    if retry_count == self.config.retry_limit:
-                        self.game_number += 1
-                        self._report(
-                            f"Discarded generator seed after {retry_count} retries; "
-                            f"continuing training game {game_index + 1}/{total_games}"
-                        )
-                        break
                     retry_reason = f"generation constraints: {error}"
                     continue
                 generation_seconds = perf_counter() - generation_started
@@ -1560,19 +1555,19 @@ class CurriculumRunner:
                         if isinstance(error, ActionLimitExceeded)
                         else "no_legal_interaction"
                     )
-                    if retry_count == self.config.retry_limit:
-                        self.game_number += 1
-                        self._report(
-                            f"Discarded starting position after {retry_count} retries "
-                            f"({reason}); "
-                            f"continuing training game {game_index + 1}/{total_games}"
-                        )
-                        break
                     retry_reason = (
                         f"{reason}: {error}" if reason == "no_legal_interaction" else reason
                     )
                     continue
-                result = getattr(trajectory, "completion_reason", "normal")
+                result = trajectory.completion_reason
+                if not trajectory.completed:
+                    unfinished += 1
+                    retry_reason = result
+                    self._report(
+                        f"Discarded unfinished training game {game_index + 1}/{total_games}: "
+                        f"{result}, {len(trajectory.action_trace)} interactions; not used for training"
+                    )
+                    continue
                 if self.trainer.config.pointless_move_attribution_audit_enabled:
                     pointless_move_audit_trajectories.append(
                         (
@@ -1616,56 +1611,14 @@ class CurriculumRunner:
                     f"; generate {generation_seconds:.2f}s" if generation_seconds >= 1 else ""
                 )
                 learning = f"; learn {learning_seconds:.2f}s" if learning_seconds >= 1 else ""
-                displayed_result = (
-                    "interaction_limit reached" if result == "action_limit" else result
-                )
                 self._report(
-                    f"Training game {game_index + 1}/{total_games}: {displayed_result}; "
+                    f"Training game {game_index + 1}/{total_games}: {result}; "
                     f"{len(trajectory.action_trace)} interactions; "
                     f"{trajectory.spent_action_count} paid actions; "
                     f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
                 )
                 pending_game_numbers.append(game_index + 1)
-                completed = result not in {"no_replacement_route", "action_limit"}
-                if not completed:
-                    unfinished += 1
-                    if result == "action_limit":
-                        self.game_number += 1
-                        self.report_game_number += 1
-                        pending_rows.append(
-                            self._trajectory_row(
-                                trajectory,
-                                descriptor,
-                                stage,
-                                "training_timeout",
-                                retry_count,
-                                game_loss,
-                                self.report_game_number,
-                                generation_seconds=generation_seconds,
-                                learning_seconds=learning_seconds,
-                                training_sample_coverage=training_sample_coverage,
-                            )
-                        )
-                        if len(pending_game_numbers) == self.config.update_batch_size:
-                            save_completed_group()
-                        completed_game = True
-                        break
-                    if len(pending_game_numbers) == self.config.update_batch_size:
-                        save_completed_group()
-                    if retry_count < self.config.retry_limit:
-                        retry_reason = "no_replacement_route"
-                        continue
-                    save_completed_group()
-                    self.game_number += 1
-                    self._report(
-                        f"Discarded starting position after {retry_count} retries; "
-                        f"continuing training game {game_index + 1}/{total_games}"
-                    )
-                    break
-
-                self.game_number += 1
-                self.report_game_number += 1
-                completed_game = True
+                self._record_completed_training_game()
                 row = self._trajectory_row(
                     trajectory,
                     descriptor,
@@ -1686,8 +1639,13 @@ class CurriculumRunner:
                 ):
                     save_completed_group()
                 break
-            if completed_game:
-                game_index += 1
+            else:
+                save_completed_group()
+                raise CurriculumRunError(
+                    f"Training game {game_index + 1}/{total_games} did not complete after "
+                    f"{self.config.retry_limit + 1} attempts ({retry_reason}); "
+                    "no unfinished game was used for training"
+                )
         save_completed_group()
         if self.trainer.config.pointless_move_attribution_audit_enabled:
             for line in _pointless_move_attribution_lines(pointless_move_audit_trajectories):

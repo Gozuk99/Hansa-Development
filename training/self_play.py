@@ -519,6 +519,7 @@ class CompletedTrajectory:
     normal_move_capacity_5_moved_4: int = 0
     normal_move_capacity_5_moved_5: int = 0
     pointless_move_attribution: dict[str, int] = field(default_factory=dict)
+    completed: bool = True
 
 
 @dataclass(frozen=True)
@@ -3728,6 +3729,7 @@ class SelfPlayTrainer:
         *,
         reason="normal",
         completed=True,
+        retain_diagnostic_decisions=False,
         timings=None,
         movement_metrics=None,
         shadow_policy_metrics=None,
@@ -3737,24 +3739,24 @@ class SelfPlayTrainer:
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
         policy_averages = shadow_policy_metrics.averages()
-        reward_to_go_decisions = assign_reward_to_go(
-            decisions,
-            terminal_rewards,
-            self.config.gamma,
-        )
-        training_decisions = apply_local_training_targets(reward_to_go_decisions)
-        record_applied_move1_utilization_penalties(movement_metrics, training_decisions)
-        shadow_filter_records = (
-            shadow_filter_audit.flagged_outcomes(
-                reward_to_go_decisions,
-                training_decisions,
+        training_decisions = ()
+        shadow_filter_records = ()
+        if completed or retain_diagnostic_decisions:
+            reward_to_go_decisions = assign_reward_to_go(
+                decisions,
                 terminal_rewards,
-                final_scores,
-                winner_indices,
+                self.config.gamma,
             )
-            if shadow_filter_audit is not None
-            else ()
-        )
+            training_decisions = apply_local_training_targets(reward_to_go_decisions)
+            record_applied_move1_utilization_penalties(movement_metrics, training_decisions)
+            if shadow_filter_audit is not None:
+                shadow_filter_records = shadow_filter_audit.flagged_outcomes(
+                    reward_to_go_decisions,
+                    training_decisions,
+                    terminal_rewards,
+                    final_scores,
+                    winner_indices,
+                )
         scaffold_margins = movement_metrics.move1_scaffold_best_pickup_minus_best_placement
         scaffold_margin_mean = (
             sum(scaffold_margins) / len(scaffold_margins) if scaffold_margins else None
@@ -3839,11 +3841,12 @@ class SelfPlayTrainer:
                 if self.config.pointless_move_attribution_audit_enabled
                 else {}
             ),
+            completed=completed,
         )
         if completed:
             self.progress.completed_games += 1
-        self.progress.decisions += len(decisions)
-        self._record_tier_metrics(trajectory)
+            self.progress.decisions += len(decisions)
+            self._record_tier_metrics(trajectory)
         return trajectory
 
     def collect_game(
@@ -4069,6 +4072,7 @@ class SelfPlayTrainer:
                                 seat_tiers,
                                 reason="no_replacement_route",
                                 completed=False,
+                                retain_diagnostic_decisions=evaluation,
                                 timings=timings(),
                                 movement_metrics=movement_metrics,
                                 shadow_policy_metrics=shadow_policy_metrics,
@@ -4986,6 +4990,8 @@ class SelfPlayTrainer:
                 end_is_pending = game.game_end or game.game_end_pending_immediate_resolution
                 if game_end_trigger_player is None and end_is_pending and not end_was_pending:
                     game_end_trigger_player = observation.observer_index
+                if game.game_end:
+                    break
             else:
                 finalize_all_move_turn(
                     decisions,
@@ -5002,8 +5008,7 @@ class SelfPlayTrainer:
                     failure_callback(game, tuple(action_trace), seat_tiers, error)
                 if evaluation and not capture_action_limit:
                     raise error
-                # A timeout is not a game loss. Keep every authoritative reward
-                # and penalty already earned, but add no invented terminal value.
+                # Preserve the trace for diagnostics, not training.
                 return self._complete_trajectory(
                     decisions,
                     (0.0,) * len(game.players),
@@ -5013,6 +5018,7 @@ class SelfPlayTrainer:
                     seat_tiers,
                     reason="action_limit",
                     completed=False,
+                    retain_diagnostic_decisions=evaluation,
                     timings=timings(),
                     movement_metrics=movement_metrics,
                     shadow_policy_metrics=shadow_policy_metrics,
@@ -5666,6 +5672,8 @@ class SelfPlayTrainer:
     def update_model(self, trajectories, *, curriculum_maturities=None) -> float:
         """Update from representative batches within each trajectory's configured cap."""
         trajectories = tuple(trajectories)
+        if any(trajectory.completed is not True for trajectory in trajectories):
+            raise TrainingRunError("Cannot train from an unfinished trajectory")
         if not trajectories or any(not trajectory.decisions for trajectory in trajectories):
             raise TrainingRunError("Cannot train from an empty trajectory batch")
         if curriculum_maturities is None:
@@ -6293,8 +6301,8 @@ class SelfPlayTrainer:
         for episode in range(episodes):
             state = states[(starting_game_count + episode) % len(states)]
             trajectory = self.collect_game(state, quiet=quiet)
-            trajectories.append(trajectory)
             self.update_model((trajectory,))
+            trajectories.append(trajectory)
         return tuple(trajectories)
 
     def save_checkpoint(

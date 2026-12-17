@@ -21,6 +21,7 @@ from training.curriculum import (
     SHADOW_FILTER_CSV_FIELDS,
     CurriculumConfig,
     CurriculumRunner,
+    CurriculumRunError,
     CurriculumStage,
     PromotionCriteria,
     StateDescriptor,
@@ -44,6 +45,7 @@ from tests.action_helpers import evaluation_state
 from tools.run_curriculum_training import (
     evaluation_sleep_callback,
     evaluation_sleep_window_open,
+    main as run_curriculum_main,
     parse_args as parse_curriculum_args,
     sleep_computer,
 )
@@ -55,6 +57,8 @@ VALIDATION_STATE = evaluation_state("map1_3p_near_score")
 def completed_trajectory():
     decision = SimpleNamespace(policy_tier=1)
     return SimpleNamespace(
+        completed=True,
+        completion_reason="normal",
         decisions=(decision,),
         winner_indices=(0,),
         seat_tiers=(1, 3, 5),
@@ -135,6 +139,7 @@ def completed_trajectory():
 
 def deadlocked_trajectory():
     trajectory = completed_trajectory()
+    trajectory.completed = False
     trajectory.completion_reason = "no_replacement_route"
     trajectory.winner_indices = ()
     return trajectory
@@ -142,6 +147,7 @@ def deadlocked_trajectory():
 
 def action_limited_trajectory():
     trajectory = completed_trajectory()
+    trajectory.completed = False
     trajectory.completion_reason = "action_limit"
     trajectory.winner_indices = ()
     return trajectory
@@ -1694,42 +1700,61 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual([row["game#"] for row in rows], ["1", "2"])
             self.assertEqual([row["batch#"] for row in rows], ["1", "1"])
 
-    def test_action_limit_trains_without_retry_or_completed_csv_row(self):
+    def test_cli_retries_cap_and_updates_only_completed_training_game(self):
         class LimitedTrainer(FakeTrainer):
-            def collect_game(self, path, *, failure_callback=None, evaluation=False, **_kwargs):
-                if not evaluation:
+            def collect_game(self, path, *, evaluation=False, **kwargs):
+                if not evaluation and not self.collect_calls:
                     self.collect_calls += 1
                     return action_limited_trajectory()
-                return super().collect_game(
-                    path, failure_callback=failure_callback, evaluation=evaluation
-                )
+                return super().collect_game(path, evaluation=evaluation, **kwargs)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             trainer = LimitedTrainer()
-            runner = self.runner(root, trainer)
-            messages = []
-            runner.progress_callback = messages.append
+            results = root / "results.csv"
+            checkpoint = root / "test-checkpoint.pth"
 
-            runner.run()
+            def generate(_stage, seed, _directory, **_kwargs):
+                return StateDescriptor(VALIDATION_STATE, None, 1, 3, seed)
 
-            self.assertEqual(trainer.update_calls, 1)
-            self.assertEqual(trainer.collect_calls, 2)
-            self.assertEqual(runner.generated_seeds, [124, 10000])
-            with (root / "results.csv").open(newline="", encoding="utf-8") as source:
-                rows = list(csv.DictReader(source))
-            self.assertEqual(len(rows), 2)
-            self.assertEqual(
-                [row["run"] for row in rows],
-                ["training_end", "evaluation_mid_late_end"],
-            )
-            self.assertEqual(rows[0]["completion_reason"], "action_limit")
-            self.assertTrue(
-                any(
-                    "Training game 1/1: interaction_limit reached; 1 interactions; "
-                    "5 paid actions;" in message
-                    for message in messages
+            with (
+                mock.patch("tools.run_curriculum_training.HansaNN"),
+                mock.patch("tools.run_curriculum_training.SelfPlayTrainer", return_value=trainer),
+                mock.patch(
+                    "training.balanced_curriculum.BalancedCurriculumRunner._generate_state",
+                    side_effect=generate,
+                ),
+                mock.patch("builtins.print") as messages,
+            ):
+                status = run_curriculum_main(
+                    [
+                        "--iterations",
+                        "1",
+                        "--retry-limit",
+                        "1",
+                        "--checkpoint",
+                        str(checkpoint),
+                        "--csv",
+                        str(results),
+                        "--evaluation-suite",
+                        str(root / "empty-suite"),
+                        "--no-evaluation-records",
+                        "--disable-evaluation-sleep",
+                    ]
                 )
+
+            self.assertEqual(status, 0)
+            self.assertEqual(trainer.update_calls, 1)
+            self.assertEqual(trainer.progress.training_updates, 1)
+            self.assertEqual(trainer.progress.completed_games, 1)
+            self.assertEqual(trainer.collect_calls, 3)
+            self.assertEqual(trainer.saved_curriculum_state["training_generation_number"], 1)
+            with results.open(newline="", encoding="utf-8") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual([row["completion_reason"] for row in rows], ["normal", "normal"])
+            self.assertEqual([row["retry_count"] for row in rows], ["1", "0"])
+            self.assertTrue(
+                any("not used for training" in str(call) for call in messages.call_args_list)
             )
 
     def test_dead_end_saves_failure_and_retries_with_new_seed(self):
@@ -1767,7 +1792,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(len(list((root / "failures").iterdir())), 1)
             self.assertEqual(trainer.exploration_modes, [True, True, False])
 
-    def test_replacement_deadlock_is_trained_marked_unfinished_and_retried(self):
+    def test_replacement_deadlock_is_not_trained_and_is_retried(self):
         class RetryTrainer(FakeTrainer):
             def collect_game(self, path, *, failure_callback=None, evaluation=False, **_kwargs):
                 if not evaluation and self.collect_calls == 0:
@@ -1784,7 +1809,7 @@ class CurriculumTrainingTests(unittest.TestCase):
 
             runner.run()
 
-            self.assertEqual(trainer.update_calls, 2)
+            self.assertEqual(trainer.update_calls, 1)
             with (root / "results.csv").open(newline="", encoding="utf-8") as source:
                 rows = list(csv.DictReader(source))
             self.assertNotIn("completed", rows[0])
@@ -1794,31 +1819,31 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertEqual([row["retry_count"] for row in rows], ["1", "0"])
 
-    def test_exhausted_retries_discard_state_and_continue_until_game_completes(self):
-        class RetryTrainer(FakeTrainer):
-            def collect_game(self, path, *, failure_callback=None, evaluation=False, **_kwargs):
-                if not evaluation and self.collect_calls < 2:
-                    self.collect_calls += 1
-                    return deadlocked_trajectory()
-                return super().collect_game(
-                    path, failure_callback=failure_callback, evaluation=evaluation
-                )
+    def test_exhausted_retries_stop_without_saving_or_counting_unfinished_games(self):
+        class StuckTrainer(FakeTrainer):
+            def collect_game(self, _path, **_kwargs):
+                self.collect_calls += 1
+                return deadlocked_trajectory()
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            trainer = RetryTrainer()
+            trainer = StuckTrainer()
             runner = self.runner(root, trainer, retry_limit=1)
+            runner.checkpoint_path.write_bytes(b"existing checkpoint")
+            existing_csv = b"kind,batch,game_index\ntraining,0,1\n"
+            runner.csv_path.write_bytes(existing_csv)
 
-            runner.run()
+            with self.assertRaisesRegex(CurriculumRunError, "did not complete after 2 attempts"):
+                runner.run()
 
-            self.assertEqual(trainer.update_calls, 3)
-            self.assertEqual(runner.generated_seeds, [124, 125, 10131, 10000])
-            with (root / "results.csv").open(newline="", encoding="utf-8") as source:
-                rows = list(csv.DictReader(source))
-            self.assertEqual(
-                [row["run"] for row in rows],
-                ["training_end", "evaluation_mid_late_end"],
-            )
+            self.assertEqual(trainer.collect_calls, 2)
+            self.assertEqual(trainer.update_calls, 0)
+            self.assertEqual(trainer.checkpoint_calls, 0)
+            self.assertEqual(trainer.progress.completed_games, 0)
+            self.assertEqual(runner.game_number, 0)
+            self.assertEqual(runner.generated_seeds, [124, 125])
+            self.assertEqual(runner.checkpoint_path.read_bytes(), b"existing checkpoint")
+            self.assertEqual(runner.csv_path.read_bytes(), existing_csv)
 
     def test_generation_failure_retries_with_a_new_seed(self):
         class GenerationRetryRunner(TestRunner):

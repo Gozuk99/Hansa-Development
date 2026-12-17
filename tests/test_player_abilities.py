@@ -8,6 +8,7 @@ from map_data.constants import (
     BANK_MAX_VALUES,
     BOOK_OF_KNOWLEDGE_MAX_VALUES,
     CITY_KEYS_MAX_VALUES,
+    COLOR_NAMES,
     PRIVILEGE_COLORS,
 )
 
@@ -40,6 +41,34 @@ class PlayerAbilityTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             game.current_player.start_move()
         self.assertIn("Starting move", output.getvalue())
+
+    def test_pickup_message_names_only_an_actual_britannia_region(self):
+        for map_num, region in ((1, None), (2, None), (3, None), (3, "Scotland"), (3, "Wales")):
+            with self.subTest(map_num=map_num, region=region):
+                game = create_headless_game(map_num, 4, seed=124)
+                game.set_interactive_errors(True)
+                player = game.current_player
+                post = next(
+                    post
+                    for route in game.selected_map.routes
+                    for post in route.posts
+                    if post.region == region and post.can_be_claimed_by("square")
+                )
+                post.claim(player, "square")
+                player.pieces_to_pickup = 4
+                output = io.StringIO()
+
+                with contextlib.redirect_stdout(output):
+                    player.pick_up_piece(post)
+
+                origin = f" from {region} region" if region else ""
+                self.assertEqual(
+                    output.getvalue(),
+                    f"Picked up Player {COLOR_NAMES[player.color]}'s square{origin}. 3 moves left.\n",
+                )
+                self.assertEqual(player.holding_pieces, [("square", player, region)])
+                self.assertEqual(player.pieces_to_pickup, 3)
+                self.assertIsNone(post.owner)
 
     def test_rulebook_tracks_and_starting_values(self):
         self.assertEqual(CITY_KEYS_MAX_VALUES, [1, 2, 2, 3, 4])
