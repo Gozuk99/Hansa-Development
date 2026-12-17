@@ -22,7 +22,7 @@ from game.action_schema import (
     TILE_SLOT_BY_TYPE,
 )
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
-from game.persistence import save_game
+from game.persistence import SAVE_EXTENSION, save_game
 from game.structured_actions import (
     ControlInteraction,
     PieceShape,
@@ -238,6 +238,9 @@ class GameWindow:
         try:
             filename = choose_save_file(self.game)
             if filename is None:
+                return
+            if filename.suffix.lower() != SAVE_EXTENSION:
+                self.save_status = "Use a .hansa filename"
                 return
             saved_path = save_game(
                 self.game,
