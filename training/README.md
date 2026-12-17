@@ -1,9 +1,8 @@
 # Curriculum Self-Play Training
 
-Curriculum training uses checkpoint format version 5. Earlier training checkpoints
-remain usable for game inference when their action and observation schemas match,
-but they cannot be resumed because they do not contain the complete tier, reward,
-and curriculum configuration.
+Curriculum training writes checkpoint format version 7. Compatible version 5
+and 6 training checkpoints can be migrated through the existing loader;
+unsupported formats are rejected. Use only artifacts from trusted sources.
 
 Observation-version-1 model and format-5 training checkpoints have an explicit
 transfer into observation version 2 because the tensor shape is unchanged. This
@@ -148,12 +147,39 @@ Normal runs retain only high-level generation, play, and learning timers. Pass
 `--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
 metrics for a diagnostic run; detailed profiling is disabled by default.
 
-Every 100 completed training games, the runner copies the active playable model
-and resumable training checkpoint into `training_output/backups/game_XXXX/`.
-Each snapshot includes integrity hashes and progress metadata. A snapshot is
-published only after both artifacts validate, and the newest ten snapshots are
-retained. Manual model releases belong under `releases/` and are never created
-or rotated by curriculum training.
+The runner stages a verified recovery snapshot after each completed training and
+evaluation batch. The newest two `training_output/backups/batch_XXXX/` directories
+hold independent copies of the training checkpoint, full results CSV, playable
+model, and a hash manifest. The checkpoint binds the exact CSV bytes; matching
+batch numbers alone do not prove the files go together. The last completed
+snapshot remains available if training or a newer backup is interrupted.
+Custom checkpoint paths have a separate backup directory.
+
+An active checkpoint can be marked incomplete while the batch is in progress.
+It cannot resume partway through a batch. If the runner stops on an incomplete
+checkpoint or a mismatched CSV, keep the originals and copy all three files from
+the newest verified completed snapshot to new paths. Pass those paths as
+`--checkpoint`, `--csv`, and `--playable-model` with the same curriculum settings.
+The error identifies a compatible snapshot when one is available. You can also
+verify a trusted directory without restoring it:
+
+```bash
+python -c 'from training.curriculum import verify_completed_backup; print(verify_completed_backup("training_output/backups/batch_0001"))'
+```
+
+The `game_XXXX/` snapshots taken every 100 completed training games remain as
+milestone exports, not resumable checkpoint-and-CSV pairs. The newest ten
+milestones are retained separately. Legacy checkpoints lack an exact CSV binding
+and aren't promoted to verified recovery snapshots until a new batch completes.
+Before the first upgraded write, the runner preserves any existing checkpoint,
+playable model, and results CSV in a separate `legacy_batch_XXXX/` directory. An
+intentional new CSV can still start at batch one. If the copy fails or the backup
+directory holds different files, the runner stops before writing training progress.
+This copy preserves bytes,
+but does not establish that the legacy files belong together. Confirm their
+provenance before restoring them to new paths; the verifier does not accept
+legacy copies as verified recovery snapshots.
+Manual model releases belong under `releases/` and are never created or rotated.
 
 ## Training policy tiers
 

@@ -22,6 +22,9 @@ from map_data.map3 import Map3
 from player_info.player_attributes import DisplacedPlayer, Player
 
 
+GAME_END_SCORE = 20
+
+
 class Game:
     def __init__(
         self,
@@ -223,7 +226,11 @@ class Game:
     @property
     def replacement_marker_workflow_pending(self):
         """Whether end-of-turn bonus-marker replacement is currently required."""
-        return self.replace_bonus_marker > 0 and self.current_player.actions_remaining == 0
+        return (
+            not self.game_end
+            and self.replace_bonus_marker > 0
+            and self.current_player.actions_remaining == 0
+        )
 
     @property
     def may_advance_player(self):
@@ -714,7 +721,7 @@ class Game:
         # Check if the bonus marker pool is empty or any player has reached the score threshold
         end_conditions_met = (
             self.bonus_pool_exhausted_during_claim
-            or any(player.score >= 20 for player in self.players)
+            or any(player.score >= GAME_END_SCORE for player in self.players)
             or self.current_full_cities_count >= self.selected_map.max_full_cities
         )
 

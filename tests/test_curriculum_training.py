@@ -214,7 +214,14 @@ class FakeTrainer:
         self.checkpoint_calls += 1
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("checkpoint", encoding="utf-8")
+        torch.save(
+            {
+                "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
+                "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
+                "curriculum_state": curriculum_state,
+            },
+            target,
+        )
         self.curriculum_state = curriculum_state
         self.saved_curriculum_state = curriculum_state
 
@@ -227,7 +234,13 @@ class FakeModel:
         self.save_calls += 1
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("playable model", encoding="utf-8")
+        torch.save(
+            {
+                "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
+                "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
+            },
+            target,
+        )
         return target
 
 
@@ -1351,8 +1364,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             trainer.progress.completed_games = 99
             runner = self.runner(root, trainer)
 
-            with mock.patch("training.curriculum._validate_backup_artifacts"):
-                runner.run()
+            runner.run()
 
             backup = root / "backups" / "game_0100"
             self.assertTrue((backup / "hansa_nn_model.pth").is_file())
@@ -1394,7 +1406,10 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(trainer.evaluation_calls, [False, True])
             self.assertEqual(runner.generated_seeds, [124, 10000])
             self.assertTrue((root / "model.pth").is_file())
-            self.assertEqual((root / "playable.pth").read_text(encoding="utf-8"), "playable model")
+            self.assertEqual(
+                torch.load(root / "playable.pth", weights_only=True)["model_checkpoint_format"],
+                MODEL_CHECKPOINT_FORMAT,
+            )
             self.assertEqual(list((root / "states").iterdir()), [])
             self.assertEqual(state, trainer.saved_curriculum_state)
             with (root / "results.csv").open(newline="", encoding="utf-8") as source:

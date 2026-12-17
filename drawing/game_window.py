@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 import pygame
 import torch
 
+from ai.ai_model import SHARED_MODEL_FILE, HansaNN
 from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
@@ -52,6 +54,9 @@ class GameWindow:
         self.action_rects: list[tuple[pygame.Rect, int]] = []
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
+        self.suggest_rect = pygame.Rect(0, 0, 0, 0)
+        self.suggestion = ""
+        self.suggestion_model = None
         self.layout = None
 
     def legal_actions(self) -> list[int]:
@@ -59,7 +64,7 @@ class GameWindow:
 
     def draw_action_browser(self, actions):
         self.action_rects.clear()
-        panel = pygame.Rect(self.game.selected_map.map_width + 810, 10, 280, 440)
+        panel = pygame.Rect(self.game.selected_map.map_width + 810, 10, 280, 488)
         pygame.draw.rect(self.screen, (245, 238, 218), panel)
         pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
         control = getattr(self.acting_player, "control", PlayerControl.HUMAN)
@@ -80,7 +85,7 @@ class GameWindow:
             (30, 25, 20),
         )
         self.screen.blit(city_help, (panel.x + 10, panel.y + 74))
-        self.save_rect = pygame.Rect(panel.x + 10, panel.bottom - 38, 120, 28)
+        self.save_rect = pygame.Rect(panel.x + 10, panel.y + 402, 120, 28)
         pygame.draw.rect(self.screen, (117, 70, 42), self.save_rect, border_radius=5)
         save_label = self.font.render("Save Game", True, (255, 255, 255))
         self.screen.blit(save_label, save_label.get_rect(center=self.save_rect.center))
@@ -90,6 +95,19 @@ class GameWindow:
                 self.font.render(status, True, (30, 25, 20)),
                 (self.save_rect.right + 8, self.save_rect.y + 5),
             )
+
+        self.suggest_rect = pygame.Rect(0, 0, 0, 0)
+        if actions and control.is_human and not self.game.game_end:
+            self.suggest_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
+            pygame.draw.rect(self.screen, (70, 110, 75), self.suggest_rect, border_radius=5)
+            label = self.font.render("Suggest Move", True, (255, 255, 255))
+            self.screen.blit(label, label.get_rect(center=self.suggest_rect.center))
+            if self.suggestion:
+                status = fit_text(self.font, self.suggestion, panel.width - 20)
+                self.screen.blit(
+                    self.font.render(status, True, (30, 25, 20)),
+                    (panel.x + 10, panel.y + 466),
+                )
 
         if not actions:
             return
@@ -108,21 +126,47 @@ class GameWindow:
             self.screen.blit(label, position)
             self.action_rects.append((pygame.Rect(position, (panel.width - 24, 21)), action))
 
+    def _rank_legal_actions(self, model, legal_actions):
+        state = public_game_state(self.observation_encoder, self.game, self.acting_player).float()
+        with torch.no_grad():
+            output = model(state.unsqueeze(0))
+            scores = (output.q_values if hasattr(output, "q_values") else output).squeeze(0)
+        return [(index, float(scores[index])) for index in legal_actions]
+
     def choose_ai_action(self, legal_actions):
-        player = self.acting_player
-        state = public_game_state(self.observation_encoder, self.game, player).float()
         if self.game.ai_model is None:
             raise RuntimeError("The game has no shared AI model")
-        with torch.no_grad():
-            output = self.game.ai_model(state.unsqueeze(0))
-            scores = (output.q_values if hasattr(output, "q_values") else output).squeeze(0)
-        ranked = [(index, float(scores[index])) for index in legal_actions]
         return choose_ranked_ai_action(
-            ranked,
-            player.control,
+            self._rank_legal_actions(self.game.ai_model, legal_actions),
+            self.acting_player.control,
             self.rng,
             dict(self.game.configuration.difficulty_top_k),
         )
+
+    def suggest_move(self, legal_actions):
+        if (
+            not legal_actions
+            or self.game.game_end
+            or not getattr(self.acting_player, "control", PlayerControl.HUMAN).is_human
+        ):
+            return
+        try:
+            if self.suggestion_model is None:
+                model_path = Path(__file__).resolve().parents[1] / SHARED_MODEL_FILE
+                if not model_path.is_file():
+                    self.suggestion = "Install trusted hansa_nn_model.pth"
+                    return
+                model = self.game.ai_model
+                if model is None:
+                    model = HansaNN()
+                    model.load_model(model_path)
+                self.suggestion_model = model
+            ranked = self._rank_legal_actions(self.suggestion_model, legal_actions)
+            action = max(ranked, key=lambda item: item[1])[0]
+        except Exception:
+            self.suggestion = "Couldn't use the suggestion model"
+        else:
+            self.suggestion = action_label(action, self.game)
 
     def save_current_game(self):
         try:
@@ -352,14 +396,17 @@ class GameWindow:
                     and actions
                     and not self.game.game_end
                 ):
-                    action = self.action_for_click(
-                        self.display.to_logical(event.pos),
-                        event.button,
-                        actions,
-                    )
+                    position = self.display.to_logical(event.pos)
+                    if event.button == 1 and self.suggest_rect.collidepoint(position):
+                        self.suggest_move(actions)
+                        continue
+                    action = self.action_for_click(position, event.button, actions)
                     if action is not None:
                         self.game.apply_action(action)
                         action_applied = True
+
+            if action_applied:
+                self.suggestion = ""
 
             if running and not control.is_human and not self.game.game_end and actions:
                 self.game.apply_ai_action(self.choose_ai_action(actions))

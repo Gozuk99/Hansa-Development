@@ -208,7 +208,7 @@ def save_game(
     return target
 
 
-def load_game(filename: str | Path) -> Game:
+def load_game(filename: str | Path, *, restore_ai_model: bool = True) -> Game:
     """Load an exact game snapshot created by :func:`save_game`.
 
     Save files contain Python object data and must only be opened when they
@@ -280,7 +280,7 @@ def load_game(filename: str | Path) -> Game:
             "Saved-game summary does not match its engine state: " + ", ".join(mismatches)
         )
     configuration = getattr(game, "configuration", None)
-    if configuration is not None:
+    if configuration is not None and restore_ai_model:
         try:
             game.ai_model = configuration._load_ai_model() if configuration.has_ai_players else None
         except Exception as error:

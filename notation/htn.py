@@ -85,12 +85,20 @@ def parse(text: str) -> Record:
             tag, raw = header.groups()
             if tag in headers:
                 raise HTNError(f"{where}: duplicate {tag}")
-            headers[tag] = json.loads(raw)
+            try:
+                headers[tag] = json.loads(raw)
+            except json.JSONDecodeError as error:
+                value_column = column + header.start(2) - start + error.pos
+                raise HTNError(f"line {line}:{value_column}: Invalid {tag} header value") from error
             pos = header.end()
         elif turn := _TURN.match(text, start):
             if number:
                 turns.append(Turn(number, seat, tuple(items)))
-            number, seat = map(int, turn.groups())
+            try:
+                number = int(turn[1])
+            except ValueError as error:
+                raise HTNError(f"{where}: Invalid turn number") from error
+            seat = int(turn[2])
             items = []
             pos = turn.end()
         elif number and (match := _ITEM.match(text, start)):

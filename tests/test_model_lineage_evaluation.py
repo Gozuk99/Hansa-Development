@@ -31,7 +31,9 @@ from tools.evaluate_model_lineage import (
     mirrored_seat_ownership,
     run_lineage_evaluation,
     summarize_head_to_head,
+    summarize_standard,
 )
+from training.curriculum import ACTION_SEED_OFFSET
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
 
 
@@ -43,6 +45,8 @@ def _write_test_evaluation_suite(directory):
     entry = {
         "name": "state",
         "suite_version": 10,
+        "seed": 42,
+        "player_count": 3,
         "save_file": "state.hansa",
         "metadata_file": "state.json",
     }
@@ -87,6 +91,17 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 {row["model"]: row["status"] for row in rows},
                 {"v1": "ready", "v2": "missing", "v3": "ambiguous", "current": "ready"},
             )
+
+    def test_reserved_archive_label_cannot_shadow_requested_current_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "archive" / "current"
+            directory.mkdir(parents=True)
+            (directory / "hansa_nn_model.pth").write_bytes(b"archive model")
+            loader = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "Archive label 'current' is reserved"):
+                discover_models(directory.parent, root / "missing.pth", model_loader=loader)
+            loader.assert_not_called()
 
     def test_discovery_reports_a_model_that_fails_compatibility_loading(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -465,11 +480,24 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.evaluate_standard_model",
-                    return_value=((), 0, 0.0),
+                    return_value=(
+                        (
+                            {
+                                "run": "evaluation_fresh",
+                                "winner_tier": "[1]",
+                                "action_count": 1,
+                                "completion_reason": "normal",
+                            },
+                        ),
+                        0,
+                        0.0,
+                    ),
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.standard_game_details",
-                    return_value=(),
+                    return_value=(
+                        {"comparison": "standard", "evaluation_state": "state", "state_seed": 42},
+                    ),
                 ),
                 mock.patch(
                     "tools.evaluate_model_lineage.evaluate_head_to_head_pair",
@@ -497,12 +525,66 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 [T0_SELECTION_MODE, T5_SELECTION_MODE],
             )
 
+    def test_exhausted_standard_fixture_has_no_official_summary_and_can_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            _write_test_evaluation_suite(suite)
+            current = ModelArtifact("current", root / "current.pth", "hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "other-hash")
+            row = {
+                "run": "evaluation_fresh",
+                "winner_tier": "[1]",
+                "action_count": 1,
+                "completion_reason": "normal",
+            }
+
+            def game_details(artifact, rows, _entries):
+                return [
+                    {
+                        "model": artifact.name,
+                        "comparison": "standard",
+                        "evaluation_state": "state",
+                        "state_seed": 42,
+                    }
+                    for _ in rows
+                ]
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=((archive, current), ()),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model",
+                    side_effect=[((row,), 1, 0.0), ((), 3, 0.0)],
+                ) as evaluate_standard,
+                mock.patch(
+                    "tools.evaluate_model_lineage.standard_game_details", side_effect=game_details
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "current: 0/1 completed fixture results"):
+                    run_lineage_evaluation(evaluation_suite=suite, output_directory=root / "output")
+                run_directory = next((root / "output").iterdir())
+                with (run_directory / "model_summary.csv").open(encoding="utf-8") as source:
+                    self.assertEqual([row["model"] for row in csv.DictReader(source)], ["v1"])
+
+                evaluate_standard.side_effect = [((), 3, 0.0)]
+                evaluate_standard.reset_mock()
+                with self.assertRaisesRegex(
+                    RuntimeError, "Standard evaluation incomplete for current"
+                ):
+                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run_directory)
+                evaluate_standard.assert_called_once()
+                self.assertEqual(evaluate_standard.call_args.args[0], current)
+
     def test_failed_head_to_head_games_without_scores_are_summarized(self):
         current = ModelArtifact("current", Path("current.pth"), "current-hash")
         archive = ModelArtifact("v1", Path("v1.pth"), "archive-hash")
         details = (
             {
                 "selection_mode": T5_SELECTION_MODE,
+                "evaluation_state": "state",
                 "seat_ownership": '["current", "v1", "current"]',
                 "final_scores": "[]",
                 "winner_models": "[]",
@@ -511,6 +593,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             },
             {
                 "selection_mode": T5_SELECTION_MODE,
+                "evaluation_state": "state",
                 "seat_ownership": '["v1", "current", "v1"]',
                 "final_scores": "[]",
                 "winner_models": "[]",
@@ -527,20 +610,74 @@ class ModelLineageEvaluationTests(unittest.TestCase):
         self.assertEqual(summary["archived_controlled_seats"], 3)
         self.assertIsNone(summary["current_average_final_score"])
         self.assertIsNone(summary["archived_average_final_score"])
+        self.assertIsNone(summary["current_win_rate_per_controlled_seat"])
+
+    def test_standard_summary_supports_fresh_and_legacy_early_without_timeouts(self):
+        model = ModelArtifact("current", Path("current.pth"), "hash")
+        for run in ("evaluation_fresh", "evaluation_early"):
+            won = {
+                "run": run,
+                "winner_tier": "[1]",
+                "action_count": 20,
+                "completion_reason": "normal",
+            }
+            timeout = {**won, "winner_tier": "[]", "completion_reason": "action_limit"}
+            summary = summarize_standard(model, (won, timeout), 1)
+            self.assertEqual(summary["early_t1_win_rate"], 1)
+            self.assertEqual(summary["overall_t1_win_rate"], 1)
+            self.assertEqual(summary["timeouts"], 1)
+            self.assertEqual(summary["standard_evaluation_games"], 2)
+
+    def test_head_to_head_metrics_exclude_both_mirrors_of_a_timeout(self):
+        current = ModelArtifact("current", Path("current.pth"), "hash")
+        archive = ModelArtifact("v1", Path("v1.pth"), "other")
+        game = {
+            "evaluation_state": "ok",
+            "selection_mode": T0_SELECTION_MODE,
+            "seat_ownership": '["current", "v1", "current"]',
+            "winner_models": '["current"]',
+            "final_scores": "[20, 2, 10]",
+            "action_count": 100,
+            "completion_reason": "normal",
+        }
+        mirror = {**game, "seat_ownership": '["v1", "current", "v1"]'}
+        timeout = {
+            **mirror,
+            "evaluation_state": "timeout",
+            "winner_models": "[]",
+            "final_scores": "[99, 99, 99]",
+            "completion_reason": "action_limit",
+        }
+        summary = summarize_head_to_head(
+            current, archive, (game, mirror, {**game, "evaluation_state": "timeout"}, timeout)
+        )
+        self.assertEqual(summary["current_controlled_seats"], 6)
+        self.assertAlmostEqual(summary["current_win_rate_per_controlled_seat"], 2 / 3)
+        self.assertAlmostEqual(summary["current_average_final_score"], 32 / 3)
+        self.assertEqual(summary["timeouts"], 1)
 
     def test_resume_state_validation_requires_complete_mirrored_pairs(self):
-        details = (
-            {"evaluation_state": "first"},
-            {"evaluation_state": "first"},
-            {"evaluation_state": "second"},
-            {"evaluation_state": "second"},
-        )
+        first = {
+            "evaluation_state": "first",
+            "state_seed": "42",
+            "action_seed": str(42 + ACTION_SEED_OFFSET),
+            "retry_count": "0",
+            "seat_ownership": '["current", "v1", "current"]',
+        }
+        second = {**first, "seat_ownership": '["v1", "current", "v1"]'}
+        entries = {"first": {"seed": 42, "player_count": 3}}
         self.assertEqual(
-            _completed_head_to_head_states(details, {"first", "second"}),
-            {"first", "second"},
+            _completed_head_to_head_states((first, second), entries, "current", "v1"),
+            {"first"},
         )
-        with self.assertRaisesRegex(RuntimeError, "both mirrors"):
-            _completed_head_to_head_states(details[:-1], {"first", "second"})
+        for invalid in (
+            (first,),
+            (first, first),
+            (first, {**second, "action_seed": "0"}),
+            (first, {**second, "seat_ownership": '["unknown", "current", "v1"]'}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "both mirrors"):
+                _completed_head_to_head_states(invalid, entries, "current", "v1")
 
     def test_resume_skips_completed_standard_and_head_to_head_work(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -588,12 +725,13 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     "comparison": "standard",
                     "model": artifact.name,
                     "evaluation_state": "state",
+                    "state_seed": 42,
                 }
                 for artifact in artifacts
             )
             head_to_head_details = []
             for selection_mode in (T0_SELECTION_MODE, T5_SELECTION_MODE):
-                for ownership in ('["current", "v1"]', '["v1", "current"]'):
+                for ownership in ('["current", "v1", "current"]', '["v1", "current", "v1"]'):
                     head_to_head_details.append(
                         {
                             "comparison": "head_to_head",
@@ -602,6 +740,9 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             "current_model": current.name,
                             "evaluation_state": "state",
                             "seat_ownership": ownership,
+                            "state_seed": 42,
+                            "action_seed": 42 + ACTION_SEED_OFFSET,
+                            "retry_count": 0,
                             "winner_models": "[]",
                             "final_scores": "[]",
                             "completion_reason": "no_replacement_route",
