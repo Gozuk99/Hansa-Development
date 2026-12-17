@@ -56,11 +56,46 @@ class NearTermWinTests(unittest.TestCase):
         self.assertLess(game.current_full_cities_count, game.selected_map.max_full_cities)
         self.assertEqual(game.end_the_game(), [actor])
 
+    def test_bounded_witnesses_vary_route_seat_capacity_and_player_count(self):
+        cases = (
+            (56, 3, 2, 6, 2, 1),
+            (11, 3, 3, 8, 3, 1),
+            (17, 4, 4, 27, 2, 3),
+            (20, 5, 4, 33, 3, 3),
+        )
+        for seed, players, capacity, route_slot, pieces, seat in cases:
+            with self.subTest(seed=seed, players=players, capacity=capacity):
+                witness = generate_near_term_win(
+                    seed, capacity=capacity, player_count=players, max_attempts=1
+                )
+                game = witness.game
+                self.assertEqual(len(game.players), players)
+                self.assertEqual([player.score for player in game.players], [19] * players)
+                self.assertEqual(game.current_player_index + 1, seat)
+                self.assertEqual(game.current_player.book, capacity)
+                self.assertEqual(witness.target_route_slot, route_slot)
+                self.assertEqual(len(game.selected_map.routes[route_slot].posts), pieces)
+                self.assertFalse(game.game_end)
+                self.assertEqual(len(witness.action_indices), pieces * 2 + 1)
+
+                replay = deepcopy(game)
+                actor = replay.current_player
+                actor.messages_enabled = False
+                for index in witness.action_indices:
+                    action = DEFAULT_ACTION_CODEC.decode(index)
+                    self.assertIn(action, replay.get_legal_actions())
+                    replay.apply_structured_action(action)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.end_the_game(), [actor])
+                self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+
     def test_failed_bounded_search_does_not_emit_an_unverified_position(self):
         with self.assertRaisesRegex(StateGenerationError, "within 1 attempts"):
             generate_near_term_win(0, capacity=2, max_attempts=1)
         with self.assertRaisesRegex(ValueError, "capacity"):
             generate_near_term_win(0, capacity=1)
+        with self.assertRaisesRegex(ValueError, "player_count"):
+            generate_near_term_win(0, player_count=2)
 
 
 if __name__ == "__main__":
