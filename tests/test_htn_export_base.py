@@ -32,13 +32,13 @@ from notation.replay import replay
 from run_headless_game import main
 
 
-def play_supported_match():
-    game = create_headless_game(1, 3, 124)
-    rng = random.Random(124)
+def play_supported_match(seed=124):
+    game = create_headless_game(1, 3, seed)
+    rng = random.Random(seed)
     trace = []
     for _ in range(500):
         if game.game_end:
-            return ReplayRecord(1, 3, 124, tuple(trace)), game
+            return ReplayRecord(1, 3, seed, tuple(trace)), game
         supported = []
         for index in legal_action_indices(game):
             action = DEFAULT_ACTION_CODEC.decode(index)

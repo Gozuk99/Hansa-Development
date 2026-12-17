@@ -103,6 +103,31 @@ class GameQuestionsTests(unittest.TestCase):
                 "Excluded: 0 unfinished, 2 unreadable or unsupported, 0 duplicate HTN.",
             )
 
+    def test_player_two_no_upgrade_rate_uses_only_qualifying_games(self):
+        winning_record, _ = play_supported_match(128)
+        upgraded_win = self.finished.replace('[StartSeat "1"]', '[StartSeat "3"]')
+        upgraded_win = re.sub(
+            r"(^(?:[0-9]+\. )|\()([1-3]):",
+            lambda match: f"{match[1]}{(int(match[2]) + 1) % 3 + 1}:",
+            upgraded_win,
+            flags=re.MULTILINE,
+        )
+        question = "How often did Player 2 win without upgrading Actions?"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "upgraded-win.htn").write_text(upgraded_win, encoding="utf-8")
+            self.assertIn(
+                "No completed games where Player 2 never upgraded", answer_question(root, question)
+            )
+            (root / "loss.htn").write_text(self.finished, encoding="utf-8")
+            (root / "win.htn").write_text(export_base_game(winning_record), encoding="utf-8")
+            self.assertIn(
+                "Player 2 never upgraded Actions in 2 of 3 completed games. "
+                "Of those 2, Player 2 won outright in 1 (50.0%) and shared the win in 0. "
+                "Temporary bonus actions do not count as upgrades.",
+                answer_question(root, question),
+            )
+
     def test_empty_count_and_wins_are_not_estimates(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
