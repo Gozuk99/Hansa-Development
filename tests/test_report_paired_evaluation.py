@@ -1,12 +1,13 @@
 from contextlib import redirect_stdout
 import csv
+import hashlib
 from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.report_paired_evaluation import main, report
+from tools.report_paired_evaluation import holdout_plan, main, report
 
 
 class PairedEvaluationReportTests(unittest.TestCase):
@@ -65,6 +66,158 @@ class PairedEvaluationReportTests(unittest.TestCase):
             with redirect_stdout(output):
                 main([str(path), "--archive", "v9", "--mode", "T0"])
         self.assertEqual(json.loads(output.getvalue())["complete_pairs"], 1)
+
+    def holdout_files(self, root):
+        entries = []
+        for i, (map_num, count) in enumerate(
+            ((m, n) for m in (1, 2, 3) for n in (3, 4, 5)), start=42
+        ):
+            name = f"fixture-{i}"
+            entry = {
+                "name": name,
+                "seed": i,
+                "map_num": map_num,
+                "player_count": count,
+                "evaluation_set": "fresh",
+                "save_file": f"{name}.hansa",
+                "metadata_file": f"{name}.json",
+            }
+            entries.append(entry)
+            (root / entry["save_file"]).write_bytes(f"trusted-fixture-{i}".encode())
+            (root / entry["metadata_file"]).write_text("{}", encoding="utf-8")
+        manifest = root / "manifest.json"
+        manifest.write_text(json.dumps(entries), encoding="utf-8")
+
+        monitoring = root / "monitoring.json"
+        (root / "monitor.hansa").write_bytes(b"monitoring position")
+        (root / "monitor.json").write_text("{}", encoding="utf-8")
+        monitoring.write_text(
+            json.dumps(
+                [
+                    {
+                        **entries[0],
+                        "name": "monitor",
+                        "seed": 1000000000,
+                        "save_file": "monitor.hansa",
+                        "metadata_file": "monitor.json",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        # Recreate the persistent hash independently of the report helper.
+        fingerprints = b"".join(
+            hashlib.sha256((root / entry[key]).read_bytes()).digest()
+            for entry in entries
+            for key in ("save_file", "metadata_file")
+        )
+        fingerprint = hashlib.sha256(
+            json.dumps(entries, sort_keys=True).encode() + fingerprints
+        ).hexdigest()
+        config = root / "run_config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "evaluation_suite_sha256": fingerprint,
+                    "head_to_head_limit": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return manifest, monitoring, config
+
+    def test_holdout_metrics_require_all_expected_matched_pairs(self):
+        with TemporaryDirectory() as directory:
+            expected = holdout_plan(*self.holdout_files(Path(directory)))
+        rows = []
+        for name, entry in expected.items():
+            pair = self.pair(name, [12, 12, 6], [9, 21, 15])
+            ownership = [
+                ["current" if i % 2 == 0 else "v9" for i in range(entry["player_count"])],
+                ["v9" if i % 2 == 0 else "current" for i in range(entry["player_count"])],
+            ]
+            for row, owners in zip(pair, ownership, strict=True):
+                row.update(
+                    state_seed=str(entry["seed"]),
+                    evaluation_set="fresh",
+                    map=str(entry["map_num"]),
+                    player_count=str(entry["player_count"]),
+                    seat_ownership=json.dumps(owners),
+                    final_scores=json.dumps([10] * len(owners)),
+                )
+            rows.extend(pair)
+        actual = report(rows, "v9", "T0", expected=expected)
+        self.assertTrue(actual["coverage_complete"])
+        self.assertEqual(actual["expected_pairs"], 9)
+        self.assertEqual(actual["mean_score_margin_per_seat"], 0)
+        mixed = rows[:-2] + [{**row, "current_model": "other"} for row in rows[-2:]]
+        with self.assertRaisesRegex(ValueError, "one current model"):
+            report(mixed, "v9", "T0", expected=expected)
+        missing = report(rows[:-2], "v9", "T0", expected=expected)
+        self.assertFalse(missing["coverage_complete"])
+        self.assertEqual(missing["missing_states"], ["fixture-50"])
+        self.assertIsNone(missing["mean_score_margin_per_seat"])
+        rows[-1]["state_seed"] = "51"
+        with self.assertRaisesRegex(ValueError, "does not match its holdout fixture"):
+            report(rows, "v9", "T0", expected=expected)
+
+    def test_holdout_accepts_real_lineage_fingerprint_with_legacy_evaluation_set(self):
+        from tools.evaluate_model_lineage import _lineage_run_config, load_evaluation_manifest
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, monitoring, config = self.holdout_files(root)
+            entries = json.loads(manifest.read_text(encoding="utf-8"))
+            entries[0].pop("evaluation_set")
+            ignored = {**entries[1], "evaluation_set": "retired", "save_file": "absent.hansa"}
+            manifest.write_text(json.dumps([*entries, ignored]), encoding="utf-8")
+            settings = _lineage_run_config(
+                root,
+                load_evaluation_manifest(root),
+                evaluation_rotation=0,
+                standard_limit=None,
+                head_to_head_limit=None,
+            )
+            config.write_text(json.dumps(settings), encoding="utf-8")
+            expected = holdout_plan(manifest, monitoring, config)
+
+        pair = self.pair(entries[0]["name"], [12, 12, 6], [9, 21, 15])
+        for row in pair:
+            row["evaluation_set"] = "mid_late_end"
+        actual = report(pair, "v9", "T0", expected=expected)
+        self.assertEqual(actual["complete_pairs"], 1)
+        self.assertEqual(actual["expected_pairs"], 9)
+        self.assertIsNone(actual["mean_score_margin_per_seat"])
+
+    def test_holdout_rejects_monitoring_overlap_and_changed_suite_bytes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, monitoring, config = self.holdout_files(root)
+            mixed = json.loads(monitoring.read_text(encoding="utf-8"))
+            mixed[0]["seed"] = 42
+            monitoring.write_text(json.dumps(mixed), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                holdout_plan(manifest, monitoring, config)
+            mixed[0]["seed"] = 1000000000
+            monitoring.write_text(json.dumps(mixed), encoding="utf-8")
+            (root / "fixture-42.hansa").write_bytes(b"changed fixture")
+            with self.assertRaisesRegex(ValueError, "exact holdout suite"):
+                holdout_plan(manifest, monitoring, config)
+
+    def test_holdout_rejects_reused_save_bytes_and_limited_lineage_run(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, monitoring, config = self.holdout_files(root)
+            (root / "monitor.hansa").write_bytes((root / "fixture-42.hansa").read_bytes())
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                holdout_plan(manifest, monitoring, config)
+            (root / "monitor.hansa").write_bytes(b"monitoring position")
+            settings = json.loads(config.read_text(encoding="utf-8"))
+            settings["head_to_head_limit"] = 5
+            config.write_text(json.dumps(settings), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "limited head-to-head"):
+                holdout_plan(manifest, monitoring, config)
 
     def test_unmatched_seed_and_duplicate_mirror_do_not_produce_metrics(self):
         first, second = self.pair("first", [12, 12, 6], [9, 21, 15])

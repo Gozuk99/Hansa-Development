@@ -27,6 +27,82 @@ class DrawingTests(unittest.TestCase):
     def setUpClass(cls):
         pygame.font.init()
 
+    def test_score_panel_public_totals_refresh_and_never_read_missions(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        for map_num, count in ((1, 3), (2, 4), (3, 5), (1, 5), (2, 5)):
+            with self.subTest(map_num=map_num, count=count):
+                game = GameConfiguration(
+                    map_num=map_num,
+                    player_count=count,
+                    player_controls=(PlayerControl.HUMAN,) * count,
+                    use_mission_cards=map_num == 1,
+                    seed=124,
+                ).create_game()
+                window = GameWindow(game)
+                self.assertFalse(window.show_score_panel)
+                with patch.object(game, "get_mission_card_points", side_effect=AssertionError):
+                    before = window.score_panel_lines()
+                    self.assertIn("Mission points excluded", before)
+                    self.assertIn("AI win odds unavailable", before)
+                    self.assertEqual(sum(line.startswith("Player ") for line in before), count)
+                    self.assertNotIn("Mission City Points", "\n".join(before))
+                    game.players[0].score += 3
+                    after = window.score_panel_lines()
+                    self.assertNotEqual(before, after)
+                    self.assertIn("  Initial Points: 3", after)
+                    window.draw_score_panel()
+                    window.show_score_panel = True
+                    with patch("pygame.draw.rect", wraps=pygame.draw.rect) as draw_rect:
+                        window.draw_score_panel()
+                    panel = draw_rect.call_args_list[0].args[2]
+                    self.assertLessEqual(panel.bottom, window.height)
+                    window.score_panel_seat = count - 1
+                    selected = window.score_panel_lines()
+                    self.assertIn(f"Details: Player {count} (keys 1–{count})", selected)
+                    self.assertNotIn("  Initial Points: 3", selected)
+                    self.assertIn("Player 1: 3", selected)
+
+    def test_score_panel_keyboard_toggle_and_select(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        window = GameWindow(GameConfiguration(seed=124).create_game())
+
+        def key(code):
+            return pygame.event.Event(pygame.KEYDOWN, key=code)
+
+        before = window.game.current_player.actions_remaining
+        with patch(
+            "pygame.event.get",
+            side_effect=[
+                [key(pygame.K_3), key(pygame.K_p), key(pygame.K_2)],
+                [key(pygame.K_4), key(pygame.K_p), pygame.event.Event(pygame.QUIT)],
+            ],
+        ):
+            window.run()
+        self.assertFalse(window.show_score_panel)
+        self.assertEqual(window.score_panel_seat, 1)
+        self.assertEqual(window.game.current_player.actions_remaining, before)
+
+    def test_finished_panel_displays_official_scores_without_private_breakdown(self):
+        game = GameConfiguration(map_num=1, use_mission_cards=True, seed=124).create_game()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        game.game_end = True
+        for seat, player in enumerate(game.players, 1):
+            player.final_score = 20 + seat
+        with patch.object(game, "projected_score_breakdown", side_effect=AssertionError):
+            self.assertEqual(
+                window.score_panel_lines(),
+                [
+                    "Official final scores",
+                    "AI win odds unavailable",
+                    "Player 1: 21",
+                    "Player 2: 22",
+                    "Player 3: 23",
+                ],
+            )
+
     def test_post_label_identifies_the_route_and_local_post(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
         route = game.selected_map.routes[1]
@@ -50,28 +126,104 @@ class DrawingTests(unittest.TestCase):
         ):
             window.suggest_move([1, 2])
         view.assert_called_once_with(window.observation_encoder, game, game.players[1])
-        label.assert_called_once_with(2, game)
+        self.assertEqual([call.args[0] for call in label.call_args_list], [2, 1])
         apply.assert_not_called()
-        self.assertEqual(window.suggestion, "Suggested legal move")
+        self.assertEqual(
+            window.suggestion,
+            (
+                "Model preference (not win odds)",
+                "62.2%: Suggested legal move",
+                "37.8%: Suggested legal move",
+            ),
+        )
         self.assertEqual(window.rng.getstate(), rng_state)
         self.assertIsNone(game.ai_model)
 
-    def test_human_suggestion_checks_repo_checkpoint_and_reuses_the_game_model(self):
+    def test_suggestion_preference_includes_undisplayed_moves_and_drops_nonfinite(self):
+        window = GameWindow.__new__(GameWindow)
+        window.game = GameConfiguration(seed=124).create_game()
+        window.suggestion_model = object()
+        ranked = [(1, 10.0), (2, 10.0), (3, 0.0), (4, 0.0), (5, float("nan")), (6, float("inf"))]
+        with (
+            patch.object(window, "_rank_legal_actions", return_value=ranked) as rank,
+            patch("drawing.game_window.action_label", side_effect=lambda action, _: str(action)),
+        ):
+            window.suggest_move([1, 2, 3, 4, 5, 6])
+            self.assertEqual(window.suggestion[1:], ("36.6%: 1", "36.6%: 2", "13.4%: 3"))
+            rank.return_value = ranked[-2:]
+            window.suggest_move([5, 6])
+            self.assertEqual(window.suggestion, ("No finite suggestion scores",))
+
+    def test_suggestion_click_and_score_panel_do_not_overlap(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        window = GameWindow(GameConfiguration(seed=124).create_game())
+        window.suggestion_model = object()
+        legal = window.legal_actions()
+        window.draw_action_browser(legal)
+        point = window.suggest_rect.center
+        before = window.game.current_player.actions_remaining
+        with (
+            patch(
+                "pygame.event.get",
+                side_effect=[
+                    [pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)],
+                    [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p)],
+                    [pygame.event.Event(pygame.QUIT)],
+                ],
+            ),
+            patch.object(window, "_rank_legal_actions", return_value=[(a, 0.0) for a in legal]),
+            patch.object(window.display, "to_logical", side_effect=lambda point: point),
+        ):
+            window.run()
+        self.assertTrue(window.show_score_panel)
+        self.assertEqual(len(window.suggestion), 4)
+        self.assertEqual(window.game.current_player.actions_remaining, before)
+        self.assertTrue(all(rect.bottom <= 336 for rect, _ in window.action_rects))
+        self.assertLess(10 + 326 + 3 * 18 + window.font.get_linesize(), 508)
+        with patch(
+            "pygame.event.get",
+            return_value=[
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+                pygame.event.Event(pygame.QUIT),
+            ],
+        ):
+            window.run()
+        self.assertEqual(window.suggestion, ())
+
+    def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
         game.ai_model = object()
         window = GameWindow.__new__(GameWindow)
         window.game = game
         window.suggestion_model = None
+        with (
+            patch("drawing.game_window.ai_model_path", side_effect=ValueError) as lookup,
+            patch("drawing.game_window.HansaNN") as construct,
+            patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
+        ):
+            window.suggest_move([1])
+        lookup.assert_not_called()
+        construct.assert_not_called()
+        rank.assert_called_once_with(game.ai_model, [1])
+        self.assertTrue(window.suggestion[1].startswith("100.0%: "))
+        self.assertIs(window.suggestion_model, game.ai_model)
+
+    def test_human_suggestion_loads_the_repo_checkpoint_when_needed(self):
+        window = GameWindow.__new__(GameWindow)
+        window.game = GameConfiguration(map_num=1, seed=124).create_game()
+        window.suggestion_model = None
         expected = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
         with (
-            patch("drawing.game_window.Path.is_file", autospec=True, return_value=True) as exists,
+            patch("game.game_config.Path.is_file", autospec=True, return_value=True) as exists,
             patch("drawing.game_window.HansaNN") as construct,
             patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
         ):
             window.suggest_move([1])
         exists.assert_called_once_with(expected)
-        construct.assert_not_called()
-        rank.assert_called_once_with(game.ai_model, [1])
+        model = construct.return_value
+        model.load_model.assert_called_once_with(expected)
+        rank.assert_called_once_with(model, [1])
 
     def test_human_suggestion_requires_checkpoint_and_stays_hidden_for_ai_or_finished(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
@@ -79,11 +231,11 @@ class DrawingTests(unittest.TestCase):
         window.game = game
         window.suggestion_model = None
         with (
-            patch("drawing.game_window.Path.is_file", return_value=False) as available,
+            patch("drawing.game_window.ai_model_path", side_effect=ValueError) as available,
             patch("drawing.game_window.HansaNN") as model,
         ):
             window.suggest_move([1])
-            self.assertIn("hansa_nn_model.pth", window.suggestion)
+            self.assertEqual(window.suggestion, ("Install trusted hansa_nn_model.pth",))
             game.current_player.control = PlayerControl.EASY
             window.suggest_move([1])
             game.current_player.control = PlayerControl.HUMAN

@@ -10,6 +10,7 @@ from map_data.constants import (
     BOOK_OF_KNOWLEDGE_MAX_VALUES,
     CITY_KEYS_MAX_VALUES,
     PRIVILEGE_COLORS,
+    STARTING_BONUS_MARKER_TYPES,
 )
 from map_data.map1 import Map1
 from map_data.map2 import Map2
@@ -258,7 +259,7 @@ def _validate_optional_modules(game, known_players):
     )
     marker_counts = Counter(markers)
     allowed_counts = {**Map.STANDARD_BONUS_MARKER_SUPPLY, **Map.PROMO_BONUS_MARKERS}
-    for starting_marker in ("Move3", "SwapOffice", "PlaceAdjacent"):
+    for starting_marker in STARTING_BONUS_MARKER_TYPES:
         allowed_counts[starting_marker] += 1
     _require(
         all(count <= allowed_counts[marker] for marker, count in marker_counts.items()),

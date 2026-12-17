@@ -88,9 +88,18 @@ number cannot authorize promotion.
 Existing lineage tooling already discovers and hashes archived models,
 mirrors seats on fixed starts, offers T0 and T5 separately, and records wins,
 scores, timeouts, and failure reasons. The fixed v11 suite and replay records
-are useful for monitoring. [#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
-still needs a registered holdout run and independent baseline, normalized
-placement and paired score/statistical reporting, per-seat/regression views,
+are useful for monitoring. The paired report already gives score-based
+normalized midranks and paired per-seat score margins from saved lineage
+rows; it does not reconstruct rules-based finishing placement or compute
+uncertainty. For a separately prepared holdout, invoke it with
+`--holdout-manifest PATH` to verify the lineage suite fingerprint, the nine
+map/player-count combinations, v11 seed/save disjointness, and completed
+mirrors. This checks coverage of the registered manifest, not sample size,
+prior training exposure, or model promotion.
+
+[#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
+still needs a registered holdout run and independent baseline, rules-based
+placement and paired uncertainty reporting, per-seat/regression views,
 turn and meaningful-progress/repetition telemetry, comprehensive provenance,
 and an owner-approved champion process. The interaction cap and evaluator
 diagnostics are not proof that all of those requirements are implemented.
