@@ -126,11 +126,70 @@ class DrawingTests(unittest.TestCase):
         ):
             window.suggest_move([1, 2])
         view.assert_called_once_with(window.observation_encoder, game, game.players[1])
-        label.assert_called_once_with(2, game)
+        self.assertEqual([call.args[0] for call in label.call_args_list], [2, 1])
         apply.assert_not_called()
-        self.assertEqual(window.suggestion, "Suggested legal move")
+        self.assertEqual(
+            window.suggestion,
+            (
+                "Model preference (not win odds)",
+                "62.2%: Suggested legal move",
+                "37.8%: Suggested legal move",
+            ),
+        )
         self.assertEqual(window.rng.getstate(), rng_state)
         self.assertIsNone(game.ai_model)
+
+    def test_suggestion_preference_includes_undisplayed_moves_and_drops_nonfinite(self):
+        window = GameWindow.__new__(GameWindow)
+        window.game = GameConfiguration(seed=124).create_game()
+        window.suggestion_model = object()
+        ranked = [(1, 10.0), (2, 10.0), (3, 0.0), (4, 0.0), (5, float("nan")), (6, float("inf"))]
+        with (
+            patch.object(window, "_rank_legal_actions", return_value=ranked) as rank,
+            patch("drawing.game_window.action_label", side_effect=lambda action, _: str(action)),
+        ):
+            window.suggest_move([1, 2, 3, 4, 5, 6])
+            self.assertEqual(window.suggestion[1:], ("36.6%: 1", "36.6%: 2", "13.4%: 3"))
+            rank.return_value = ranked[-2:]
+            window.suggest_move([5, 6])
+            self.assertEqual(window.suggestion, ("No finite suggestion scores",))
+
+    def test_suggestion_click_and_score_panel_do_not_overlap(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        window = GameWindow(GameConfiguration(seed=124).create_game())
+        window.suggestion_model = object()
+        legal = window.legal_actions()
+        window.draw_action_browser(legal)
+        point = window.suggest_rect.center
+        before = window.game.current_player.actions_remaining
+        with (
+            patch(
+                "pygame.event.get",
+                side_effect=[
+                    [pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)],
+                    [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p)],
+                    [pygame.event.Event(pygame.QUIT)],
+                ],
+            ),
+            patch.object(window, "_rank_legal_actions", return_value=[(a, 0.0) for a in legal]),
+            patch.object(window.display, "to_logical", side_effect=lambda point: point),
+        ):
+            window.run()
+        self.assertTrue(window.show_score_panel)
+        self.assertEqual(len(window.suggestion), 4)
+        self.assertEqual(window.game.current_player.actions_remaining, before)
+        self.assertTrue(all(rect.bottom <= 336 for rect, _ in window.action_rects))
+        self.assertLess(10 + 326 + 3 * 18 + window.font.get_linesize(), 508)
+        with patch(
+            "pygame.event.get",
+            return_value=[
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+                pygame.event.Event(pygame.QUIT),
+            ],
+        ):
+            window.run()
+        self.assertEqual(window.suggestion, ())
 
     def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
@@ -147,6 +206,7 @@ class DrawingTests(unittest.TestCase):
         lookup.assert_not_called()
         construct.assert_not_called()
         rank.assert_called_once_with(game.ai_model, [1])
+        self.assertTrue(window.suggestion[1].startswith("100.0%: "))
         self.assertIs(window.suggestion_model, game.ai_model)
 
     def test_human_suggestion_loads_the_repo_checkpoint_when_needed(self):
@@ -175,7 +235,7 @@ class DrawingTests(unittest.TestCase):
             patch("drawing.game_window.HansaNN") as model,
         ):
             window.suggest_move([1])
-            self.assertIn("hansa_nn_model.pth", window.suggestion)
+            self.assertEqual(window.suggestion, ("Install trusted hansa_nn_model.pth",))
             game.current_player.control = PlayerControl.EASY
             window.suggest_move([1])
             game.current_player.control = PlayerControl.HUMAN
