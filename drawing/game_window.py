@@ -19,6 +19,7 @@ from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
+    ROUTE_COMPLETE_SLOT,
     ROUTE_OFFICE_SLOT_START,
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
@@ -120,12 +121,22 @@ class GameWindow:
         for row, line in enumerate(wrap_text(self.font, phase_prompt(self.game), panel.width - 20)):
             prompt = self.font.render(line, True, (117, 70, 42))
             self.screen.blit(prompt, (panel.x + 10, panel.y + 32 + row * spacing))
-        if actions and control.is_human:
-            for row, line in enumerate(
-                ("Left-click city: claim an office", "Right-click city: finish, no office")
+        if control.is_human and self.game.turn_phase == TurnPhase.ACTIONS:
+            route_slots = {
+                action.interaction_slot
+                for index in actions
+                if isinstance(action := DEFAULT_ACTION_CODEC.decode(index), RouteInteraction)
+            }
+            if any(
+                ROUTE_OFFICE_SLOT_START <= slot < ROUTE_OUTCOME_SLOT_START for slot in route_slots
             ):
-                help_text = self.font.render(line, True, (30, 25, 20))
-                self.screen.blit(help_text, (panel.x + 10, panel.y + 66 + row * spacing))
+                help_text = self.font.render("Left-click city: claim an office", True, (30, 25, 20))
+                self.screen.blit(help_text, (panel.x + 10, panel.y + 66))
+            if ROUTE_COMPLETE_SLOT in route_slots:
+                help_text = self.font.render(
+                    "Right-click city: finish, no office", True, (30, 25, 20)
+                )
+                self.screen.blit(help_text, (panel.x + 10, panel.y + 66 + spacing))
 
         self.save_rect = pygame.Rect(panel.x + 10, panel.y + 402, 120, 28)
         pygame.draw.rect(self.screen, (117, 70, 42), self.save_rect, border_radius=5)
