@@ -10,7 +10,7 @@ import torch
 
 from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
-from drawing.action_ui import action_label, fit_text, phase_prompt
+from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, redraw_window
 from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
@@ -116,17 +116,17 @@ class GameWindow:
             (30, 25, 20),
         )
         self.screen.blit(heading, (panel.x + 10, panel.y + 10))
-        help_text = self.font.render("Click the board or a choice button", True, (30, 25, 20))
-        self.screen.blit(help_text, (panel.x + 10, panel.y + 34))
-        prompt_text = fit_text(self.font, phase_prompt(self.game), panel.width - 20)
-        prompt = self.font.render(prompt_text, True, (117, 70, 42))
-        self.screen.blit(prompt, (panel.x + 10, panel.y + 54))
-        city_help = self.font.render(
-            "City — L: office | R: complete route, no office",
-            True,
-            (30, 25, 20),
-        )
-        self.screen.blit(city_help, (panel.x + 10, panel.y + 74))
+        spacing = self.font.get_linesize()
+        for row, line in enumerate(wrap_text(self.font, phase_prompt(self.game), panel.width - 20)):
+            prompt = self.font.render(line, True, (117, 70, 42))
+            self.screen.blit(prompt, (panel.x + 10, panel.y + 32 + row * spacing))
+        if actions and control.is_human:
+            for row, line in enumerate(
+                ("Left-click city: claim an office", "Right-click city: finish, no office")
+            ):
+                help_text = self.font.render(line, True, (30, 25, 20))
+                self.screen.blit(help_text, (panel.x + 10, panel.y + 66 + row * spacing))
+
         self.save_rect = pygame.Rect(panel.x + 10, panel.y + 402, 120, 28)
         pygame.draw.rect(self.screen, (117, 70, 42), self.save_rect, border_radius=5)
         save_label = self.font.render("Save Game", True, (255, 255, 255))
