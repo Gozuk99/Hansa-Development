@@ -4986,6 +4986,8 @@ class SelfPlayTrainer:
                 end_is_pending = game.game_end or game.game_end_pending_immediate_resolution
                 if game_end_trigger_player is None and end_is_pending and not end_was_pending:
                     game_end_trigger_player = observation.observer_index
+                if game.game_end:
+                    break
             else:
                 finalize_all_move_turn(
                     decisions,
