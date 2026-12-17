@@ -1,6 +1,7 @@
-"""Capture close late-game decisions from trusted saved games, without playing moves."""
+"""Capture close late-game decisions from trusted saves or a selected replay step."""
 
 import argparse
+from copy import deepcopy
 from dataclasses import asdict
 import hashlib
 import json
@@ -20,9 +21,11 @@ from ai.observation_schema import observation_schema_metadata  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_info import GAME_END_SCORE  # noqa: E402
-from game.persistence import SAVE_FORMAT_VERSION, load_game  # noqa: E402
+from game.persistence import SAVE_FORMAT_VERSION, load_game, save_game  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
+from tools.review_evaluation import replay_record  # noqa: E402
+from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
 def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
@@ -96,7 +99,7 @@ def _count_encounter(target, staging, fingerprint, incoming_payload):
     updated.replace(record_path)
 
 
-def run(args, model, model_sha256):
+def run(args, model, model_sha256, *, source_evaluation=None):
     """Consume at most max_inputs snapshots and add at most max_states total records."""
     if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
         raise ValueError("Choose a separate output directory, not the fixed evaluation suite")
@@ -176,6 +179,8 @@ def run(args, model, model_sha256):
                     "min_best_q": args.min_best_q,
                     **ranking,
                 }
+                if source_evaluation is not None:
+                    record["source_evaluation"] = source_evaluation
                 (staging / "capture.json").write_text(
                     json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                 )
@@ -189,9 +194,43 @@ def run(args, model, model_sha256):
     return summary
 
 
+def capture_evaluation_step(args, model, model_sha256):
+    """Verify the complete archive before extracting its one selected position."""
+    source = args.evaluation_record
+    archive_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    record, game = load_evaluation_record(
+        source, restore_ai_model=False, expected_archive_sha256=archive_sha
+    )
+    if game.use_mission_cards:
+        raise ValueError("Cannot capture evaluations with hidden Mission Cards")
+    if record["completion_reason"] != "normal":
+        raise ValueError("Close-call capture requires a completed evaluation")
+    step = args.after_interactions
+    if not 0 <= step < len(record["action_trace"]):
+        raise ValueError("Choose a pre-action step before the final interaction has been applied")
+    replay_record(record, deepcopy(game), emit=None)
+    replay_record(record, game, step=step, emit=None)
+    source_evaluation = {
+        "record": source.name,
+        "archive_sha256": archive_sha,
+        "start_sha256": record["start_sha256"],
+        "after_interactions": step,
+    }
+    with TemporaryDirectory(prefix="hansa-capture-") as directory:
+        position = save_game(game, Path(directory) / f"{source.name}-step-{step}.hansa")
+        options = argparse.Namespace(**(vars(args) | {"saves": [position]}))
+        return run(options, model, model_sha256, source_evaluation=source_evaluation)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("saves", nargs="+", type=Path)
+    parser.add_argument("saves", nargs="*", type=Path)
+    parser.add_argument(
+        "--evaluation-record", type=Path, help="One trusted local evaluation archive"
+    )
+    parser.add_argument(
+        "--after-interactions", type=int, help="Replay N interactions; capture before N+1"
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--trusted-mature-model", required=True, type=Path)
     parser.add_argument("--engine-revision", required=True, help="Exact checked-out Git commit SHA")
@@ -204,6 +243,11 @@ def main(argv=None):
     parser.add_argument("--max-inputs", type=int, default=50)
     parser.add_argument("--max-states", type=int, default=20)
     args = parser.parse_args(argv)
+    if args.evaluation_record is None:
+        if not args.saves or args.after_interactions is not None:
+            parser.error("Supply trusted saves or --evaluation-record with --after-interactions")
+    elif args.saves or args.after_interactions is None:
+        parser.error("--evaluation-record requires --after-interactions and no saved-game inputs")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision):
         parser.error("--engine-revision must be a full Git commit SHA")
     if not math.isfinite(args.max_q_gap) or args.max_q_gap < 0:
@@ -225,7 +269,8 @@ def main(argv=None):
             model = HansaNN()
             model.load_model(source)
             model.eval()
-        summary = run(args, model, model_sha256)
+        collector = capture_evaluation_step if args.evaluation_record else run
+        summary = collector(args, model, model_sha256)
     except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as error:
         parser.exit(1, f"Capture stopped: {error}\n")
     print(json.dumps(summary, sort_keys=True))
