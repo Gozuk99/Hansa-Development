@@ -28,10 +28,8 @@ def main():
         help="Save a completed supported standard game as a new HTN file.",
     )
     args = parser.parse_args()
-    if args.export_htn and (args.mission_cards or args.emperors_favour or args.bonus_marker_supply):
-        parser.error(
-            "HTN export requires standard play. Mission Cards and other options are not exported."
-        )
+    if args.export_htn and (args.mission_cards or args.bonus_marker_supply):
+        parser.error("HTN export does not support Mission Cards or custom bonus-marker supplies.")
 
     try:
         result = run_game(

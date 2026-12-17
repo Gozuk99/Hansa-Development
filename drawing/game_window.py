@@ -48,6 +48,9 @@ class GameWindow:
     def __init__(self, game, *, record_htn=False, fresh_game=False):
         self.game = game
         self._htn_actions = [] if record_htn else None
+        self._htn_favours = (
+            tuple(game.tile_pool) if record_htn and game.use_emperors_favour else None
+        )
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
         self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
@@ -337,9 +340,18 @@ class GameWindow:
             return
         try:
             record = ReplayRecord(
-                self.game.map_num, len(self.game.players), self.game.seed, tuple(self._htn_actions)
+                self.game.map_num,
+                len(self.game.players),
+                self.game.seed,
+                tuple(self._htn_actions),
+                use_mission_cards=self.game.use_mission_cards,
+                use_emperors_favour=self.game.use_emperors_favour,
             )
-            text = export_base_game(record)
+            text = (
+                export_base_game(record, initial_favours=self._htn_favours)
+                if self._htn_favours is not None
+                else export_base_game(record)
+            )
             imported = replay(parse(text)).game
 
             def finished_result(game):
