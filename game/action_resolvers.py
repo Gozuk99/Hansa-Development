@@ -493,6 +493,8 @@ def resolve_city_interaction(game, action):
             raise InvalidActionError("Green-city choice is no longer legal")
         game.mark_observation_structure_changed()
         game.waiting_for_bm_green_city = False
+        if not game.game_end_pending_immediate_resolution:
+            game.check_for_game_end()
         return
 
     raise InvalidActionError("City interaction has no active workflow")
