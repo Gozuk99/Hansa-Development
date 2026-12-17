@@ -773,6 +773,43 @@ class CurriculumRunner:
                 return f". Verified recovery pair: {directory}"
         return ""
 
+    def _preserve_legacy_backup(self):
+        destination = self.backup_directory / f"legacy_batch_{self.batch_number:04d}"
+        sources = {
+            "training_checkpoint.pth": self.checkpoint_path,
+            "hansa_nn_model.pth": self.playable_model_path,
+            "results.csv": self.csv_path,
+        }
+        sources = {name: path for name, path in sources.items() if path.exists()}
+        if not sources:
+            return
+        if not all(path.is_file() for path in sources.values()):
+            raise ValueError("Legacy recovery inputs must be files before starting the upgrade.")
+        expected = {name: _file_sha256(path) for name, path in sources.items()}
+        if destination.exists():
+            if not destination.is_dir() or any(
+                not (destination / name).is_file() or _file_sha256(destination / name) != digest
+                for name, digest in expected.items()
+            ):
+                raise ValueError(
+                    f"Existing legacy backup differs: {destination}. "
+                    "Keep it and use new output paths."
+                )
+        else:
+            self.backup_directory.mkdir(parents=True, exist_ok=True)
+            temporary = Path(tempfile.mkdtemp(prefix=".legacy.", dir=self.backup_directory))
+            try:
+                for name, source in sources.items():
+                    target = temporary / name
+                    shutil.copy2(source, target)
+                    if _file_sha256(target) != expected[name]:
+                        raise OSError(f"Legacy recovery copy failed integrity verification: {name}")
+                temporary.rename(destination)
+            finally:
+                if temporary.exists():
+                    shutil.rmtree(temporary, ignore_errors=True)
+        self._report(f"Preserved legacy files (relationship unverified): {destination}")
+
     def _create_rolling_backup(self, *, completed_batch=False):
         if not completed_batch and not self._rolling_backup_due():
             return None
@@ -1882,6 +1919,8 @@ class CurriculumRunner:
             # A prior run may have stopped after writing its complete checkpoint
             # but before publishing the recovery copy.
             self._create_rolling_backup(completed_batch=True)
+        elif self.batch_number and "results_sha256" not in saved:
+            self._preserve_legacy_backup()
         for run_batch_index in range(self.config.iterations):
             self.run_batch_number = run_batch_index + 1
             stage = self.config.stages[self.stage_index]

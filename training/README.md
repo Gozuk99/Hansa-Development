@@ -171,6 +171,14 @@ The `game_XXXX/` snapshots taken every 100 completed training games remain as
 milestone exports, not resumable checkpoint-and-CSV pairs. The newest ten
 milestones are retained separately. Legacy checkpoints lack an exact CSV binding
 and aren't promoted to verified recovery snapshots until a new batch completes.
+Before the first upgraded write, the runner preserves any existing checkpoint,
+playable model, and results CSV in a separate `legacy_batch_XXXX/` directory. An
+intentional new CSV can still start at batch one. If the copy fails or the backup
+directory holds different files, the runner stops before writing training progress.
+This copy preserves bytes,
+but does not establish that the legacy files belong together. Confirm their
+provenance before restoring them to new paths; the verifier does not accept
+legacy copies as verified recovery snapshots.
 Manual model releases belong under `releases/` and are never created or rotated.
 
 ## Training policy tiers

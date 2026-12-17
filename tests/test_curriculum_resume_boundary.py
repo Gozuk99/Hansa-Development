@@ -60,6 +60,76 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no evaluation in the latest results batch"):
                 self.runner(root, trainer)
 
+    def legacy_run(self, root):
+        trainer = fixtures.FakeTrainer()
+        runner = self.runner(root, trainer)
+        state = runner.run()
+        legacy = {
+            key: value
+            for key, value in state.items()
+            if key not in ("batch_complete", "results_sha256")
+        }
+        trainer.save_checkpoint(runner.checkpoint_path, (), curriculum_state=legacy)
+        shutil.rmtree(runner.backup_directory)
+        runner = self.runner(root, trainer)
+        originals = {
+            "training_checkpoint.pth": runner.checkpoint_path,
+            "hansa_nn_model.pth": runner.playable_model_path,
+            "results.csv": runner.csv_path,
+        }
+        return runner, originals
+
+    def test_interrupted_first_upgraded_batch_preserves_legacy_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner, originals = self.legacy_run(Path(directory))
+            before = {name: path.read_bytes() for name, path in originals.items()}
+            with mock.patch.object(runner, "_collect_evaluation", side_effect=OSError("stopped")):
+                with self.assertRaisesRegex(OSError, "stopped"):
+                    runner.run()
+            self.assertFalse(runner.trainer.curriculum_state["batch_complete"])
+            backup = runner.backup_directory / "legacy_batch_0001"
+            self.assertEqual({name: (backup / name).read_bytes() for name in before}, before)
+            self.assertFalse((backup / "metadata.json").exists())
+
+    def test_failed_legacy_copy_stops_before_any_active_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner, originals = self.legacy_run(Path(directory))
+            before = {name: path.read_bytes() for name, path in originals.items()}
+            with mock.patch("training.curriculum.shutil.copy2", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    runner.run()
+            self.assertEqual({name: path.read_bytes() for name, path in originals.items()}, before)
+            self.assertEqual(list(runner.backup_directory.iterdir()), [])
+
+    def test_legacy_checkpoint_is_preserved_when_starting_a_new_results_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner, originals = self.legacy_run(root)
+            checkpoint = originals["training_checkpoint.pth"].read_bytes()
+            originals["hansa_nn_model.pth"].unlink()
+            originals["results.csv"].unlink()
+
+            runner = self.runner(root, runner.trainer)
+            runner.run()
+
+            backup = runner.backup_directory / "legacy_batch_0001"
+            self.assertEqual((backup / "training_checkpoint.pth").read_bytes(), checkpoint)
+            self.assertFalse((backup / "results.csv").exists())
+            self.assertTrue(runner.csv_path.is_file())
+
+    def test_existing_different_legacy_backup_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner, originals = self.legacy_run(Path(directory))
+            before = {name: path.read_bytes() for name, path in originals.items()}
+            backup = runner.backup_directory / "legacy_batch_0001"
+            backup.mkdir(parents=True)
+            existing = backup / "training_checkpoint.pth"
+            existing.write_bytes(b"existing backup")
+            with self.assertRaisesRegex(ValueError, "Existing legacy backup differs"):
+                runner.run()
+            self.assertEqual(existing.read_bytes(), b"existing backup")
+            self.assertEqual({name: path.read_bytes() for name, path in originals.items()}, before)
+
     def test_balanced_runner_saves_partial_and_final_boundaries(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
