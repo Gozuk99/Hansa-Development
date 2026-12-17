@@ -19,7 +19,9 @@ class CompleteGameTests(unittest.TestCase):
 
     def test_replay_preserves_optional_setup(self):
         supply = [
-            marker for marker, count in Map.STANDARD_BONUS_MARKER_SUPPLY.items() for _ in range(count)
+            marker
+            for marker, count in Map.STANDARD_BONUS_MARKER_SUPPLY.items()
+            for _ in range(count)
         ]
         supply[-1] = "BlockTradeRoute"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -31,7 +33,9 @@ class CompleteGameTests(unittest.TestCase):
                 use_emperors_favour=True,
                 bonus_marker_supply=iter(supply),
             )
-            record = ReplayRecord.from_dict(json.loads(json.dumps(result.replay_record().to_dict())))
+            record = ReplayRecord.from_dict(
+                json.loads(json.dumps(result.replay_record().to_dict()))
+            )
             self.assertTrue(record.use_mission_cards)
             self.assertTrue(record.use_emperors_favour)
             self.assertEqual(record.bonus_marker_supply, tuple(supply))
