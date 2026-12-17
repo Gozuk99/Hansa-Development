@@ -66,7 +66,23 @@ def _displacement_response(game, action, posts, source):
     return f"{'R' if mandatory else 'A'}{shape} {posts[action.post_slot]}"
 
 
-def _move_item(pickups, placements):
+def _cycle_steps(cycle, can_relocate):
+    for index, pivot in enumerate(cycle):
+        destinations = cycle[index + 1 :] + cycle[:index]
+        piece = pivot
+        for destination in destinations:
+            if can_relocate and not (
+                can_relocate(piece, pivot, destination)
+                and can_relocate(destination, destination, pivot)
+            ):
+                break
+            piece = destination
+        else:
+            return [f"{pivot}<>{destination}" for destination in destinations]
+    raise HTNError("Unsupported Move: no legal HTN swaps reproduce this rotation")
+
+
+def _move_item(pickups, placements, *, can_relocate=None):
     """Write pickup-first relocations as steps on a progressively updated board."""
     pending = dict(zip(pickups, placements, strict=True))
     steps = []
@@ -79,15 +95,17 @@ def _move_item(pickups, placements):
                 steps.append(f"{source}<>{destination}")
                 break
         else:
-            # The remaining destinations are occupied by the moving pieces.
-            # Rotate one closed cycle around its first source using HTN swaps.
+            # One cycle may have several equivalent swap orders. The first
+            # origin is not always a legal intermediate stop for every piece.
             source = next(iter(pending))
+            cycle = [source]
             destination = pending.pop(source)
             if source == destination:
                 raise HTNError("Unsupported Move: returning a piece to its original post")
             while destination != source:
-                steps.append(f"{source}<>{destination}")
+                cycle.append(destination)
                 destination = pending.pop(destination)
+            steps.extend(_cycle_steps(cycle, can_relocate))
             continue
         del pending[source]
         # Only a swap can still have a pending source at its destination.
@@ -296,6 +314,7 @@ def export_base_game(record, *, initial_favours=None):
     displacement_source = None
     outcomes = []
     pickups = []
+    pickup_shapes = {}
     placements = []
     for number, index in enumerate(record.action_trace, 1):
         if game.game_end:
@@ -358,7 +377,9 @@ def export_base_game(record, *, initial_favours=None):
             if post.owner is actor:
                 if placements:
                     raise HTNError(f"Unsupported Move pickup after placement at decision {number}")
-                pickups.append(posts[action.post_slot])
+                source = posts[action.post_slot]
+                pickups.append(source)
+                pickup_shapes[source] = post.owner_piece_shape
             else:
                 placements.append(posts[action.post_slot])
         elif game.waiting_for_bm_upgrade_ability and isinstance(action, AbilityInteraction):
@@ -368,9 +389,12 @@ def export_base_game(record, *, initial_favours=None):
         elif phase not in (TurnPhase.ACTIONS, TurnPhase.PLACE_ADJACENT_ROUTE):
             raise HTNError(f"Unsupported {phase.value} at decision {number}")
         elif isinstance(action, PostInteraction):
-            owner = game.post_context(action.post_slot)[1].owner
+            post = game.post_context(action.post_slot)[1]
+            owner = post.owner
             if owner is actor:
-                pickups.append(posts[action.post_slot])
+                source = posts[action.post_slot]
+                pickups.append(source)
+                pickup_shapes[source] = post.owner_piece_shape
             else:
                 displacing = owner is not None
                 verb = "D" if displacing else "P"
@@ -423,11 +447,21 @@ def export_base_game(record, *, initial_favours=None):
         elif moving_three and not game.waiting_for_bm_move3:
             item = ordinary_markers.finish_move_three()
         elif marker_item is None and phase == TurnPhase.MOVE_PIECES and not actor.holding_pieces:
+
+            def can_relocate(origin, source, destination):
+                source_post = game.post_context(post_slots[source])[1]
+                destination_post = game.post_context(post_slots[destination])[1]
+                return destination_post.required_shape in (
+                    None,
+                    pickup_shapes[origin],
+                ) and actor.is_valid_region_transition(source_post.region, destination_post.region)
+
             try:
-                item = _move_item(pickups, placements)
+                item = _move_item(pickups, placements, can_relocate=can_relocate)
             except HTNError as error:
                 raise HTNError(f"Decision {number}: {error}") from error
             pickups.clear()
+            pickup_shapes.clear()
             placements.clear()
         elif displacing:
             paid = "t" * (actor.general_stock_squares - squares)
