@@ -10,9 +10,10 @@ from unittest.mock import Mock, patch
 
 import torch
 
+from ai.ai_model import HansaNN
 from game.game_config import GameConfiguration, PlayerControl
 from game.game_info import GAME_END_SCORE, Game
-from game.persistence import save_game
+from game.persistence import load_game, save_game
 from notation.review import suggestions
 from tools.capture_close_calls import candidate_record, late_game_reasons, main, run
 
@@ -269,6 +270,68 @@ class CaptureCloseCallTests(unittest.TestCase):
                 json.loads(record.read_text(encoding="utf-8"))["model_sha256"],
                 hashlib.sha256(b"weights").hexdigest(),
             )
+
+    def test_cli_preserves_each_raw_q_and_exact_late_position(self):
+        position = (
+            Path(__file__).resolve().parents[1]
+            / "training_data/generated/evaluation/map1_4p_near_score/near_score"
+            / "map_1/4_players/state-e7924a8d348ee093.hansa"
+        )
+        game = load_game(position, restore_ai_model=False)
+        model = HansaNN()
+        groups = [group for group, _ in suggestions(game, model, len(game.ai_action_mask()))]
+        alias_group = next(group for group in groups if len(group) > 1)
+        others = [group for group in groups if group != alias_group]
+        with torch.no_grad():
+            model.layer3.weight.zero_()
+            bias = model.layer3.bias
+            bias.fill_(3)
+            bias[list(alias_group)] = 22
+            bias[alias_group[0]] = 23
+            bias[alias_group[1]] = 21
+            bias[list(others[0])] = 21
+            bias[list(others[1])] = 20
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            model_path = model.save_model(root / "synthetic.pth")
+            output = root / "captures"
+            self.assertEqual(
+                main(
+                    [
+                        str(position),
+                        "--output",
+                        str(output),
+                        "--engine-revision",
+                        "a" * 40,
+                        "--max-q-gap",
+                        "2",
+                        "--top",
+                        "3",
+                        "--trusted-mature-model",
+                        str(model_path),
+                    ]
+                ),
+                0,
+            )
+            (record_path,) = output.glob("state-*/capture.json")
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                record_path.with_name("position.hansa").read_bytes(), position.read_bytes()
+            )
+
+        self.assertIn("near_score_limit", record["late_game_reasons"])
+        self.assertEqual(record["top_q_gap"], 2)
+        candidates = record["candidates"]
+        self.assertEqual([c["mean_member_q"] for c in candidates[:3]], [22, 21, 20])
+        self.assertEqual(
+            {a["index"]: a["raw_q"] for c in candidates for a in c["actions"]},
+            {
+                i: float(bias[i].detach())
+                for i, enabled in enumerate(game.ai_action_mask())
+                if enabled
+            },
+        )
+        self.assertEqual([a["raw_q"] for a in candidates[0]["actions"][:2]], [23, 21])
 
     def test_invalid_state_writes_no_record_and_missing_mature_model_gate_stops(self):
         game = Game(1, 4, seed=5)

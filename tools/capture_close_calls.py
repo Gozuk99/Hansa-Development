@@ -22,7 +22,7 @@ from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_info import GAME_END_SCORE  # noqa: E402
 from game.persistence import SAVE_FORMAT_VERSION, load_game  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
-from notation.review import suggestions  # noqa: E402
+from notation.review import ranked_action_values  # noqa: E402
 
 
 def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
@@ -43,11 +43,11 @@ def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
 def candidate_record(game, model, *, top, max_q_gap, min_best_q):
     # Same legal alias grouping and raw mean-Q ranking as the replay reviewer.
     legal = {i for i, enabled in enumerate(game.ai_action_mask()) if enabled}
-    ranked = suggestions(game, model, len(legal))
+    ranked, raw_q = ranked_action_values(game, model)
     indices = [index for group, _ in ranked for index in group]
     if len(indices) != len(legal) or set(indices) != legal:
         raise ValueError("Candidate groups do not cover legal actions exactly once")
-    if not all(math.isfinite(score) for _, score in ranked):
+    if not all(math.isfinite(raw_q[index]) for index in indices):
         raise ValueError("Model returned non-finite legal Q values")
     if len(ranked) < top:
         return None
@@ -59,7 +59,14 @@ def candidate_record(game, model, *, top, max_q_gap, min_best_q):
         actions = []
         for index in group:
             action = DEFAULT_ACTION_CODEC.decode(index)
-            actions.append({"index": index, "type": type(action).__name__, **asdict(action)})
+            actions.append(
+                {
+                    "index": index,
+                    "type": type(action).__name__,
+                    **asdict(action),
+                    "raw_q": raw_q[index],
+                }
+            )
         candidates.append({"rank": rank, "mean_member_q": score, "actions": actions})
     return {"top_count": top, "top_q_gap": gap, "candidates": candidates}
 
