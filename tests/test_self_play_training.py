@@ -3380,7 +3380,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     model=TinyDualHead().to(device),
                     config=TrainingConfig(seed=811),
                 )
-                trajectory = mock.Mock(decisions=tiny_training_decisions(decision_count))
+                trajectory = mock.Mock(
+                    completed=True, decisions=tiny_training_decisions(decision_count)
+                )
                 with mock.patch.object(
                     trainer.optimizer,
                     "step",
@@ -3615,7 +3617,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             )
             for decision in tiny_training_decisions(3)
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -3693,7 +3695,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 ),
             )
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -3867,7 +3869,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 pointless_final_placement_piece_count=2,
             ),
         )
-        trajectory = mock.Mock(decisions=decisions)
+        trajectory = mock.Mock(completed=True, decisions=decisions)
 
         trainer.update_model((trajectory,), curriculum_maturities=("mid",))
 
@@ -5740,7 +5742,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         model = IndependentOutputs().to(device)
         trainer = SelfPlayTrainer(model=model, config=TrainingConfig())
         decision = replace(training_decision(7, 0, (100,), 100), reward_to_go=100.0)
-        trajectory = mock.Mock(decisions=(decision,))
+        trajectory = mock.Mock(completed=True, decisions=(decision,))
 
         trainer.update_model((trajectory,))
 
@@ -5873,7 +5875,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             ),
             reward_to_go=100.0,
         )
-        trajectory = mock.Mock(decisions=(decision,))
+        trajectory = mock.Mock(completed=True, decisions=(decision,))
 
         trainer.update_model((trajectory,))
 
