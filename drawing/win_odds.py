@@ -1,68 +1,63 @@
-"""Render the public score outlook or a verified finish."""
+"""Render the map's thin stacked score outlook."""
 
 import pygame
 
-from map_data.constants import COLOR_NAMES
+WIN_ODDS_WIDTH = 36
+_NEUTRAL = (199, 194, 183)
+_INK = (30, 25, 20)
 
-WIN_ODDS_WIDTH = 136
+
+def _text_color(color):
+    # Compare contrast against black and white using the swatch's sRGB lightness.
+    channels = (channel / 255 for channel in color)
+    linear = (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in channels)
+    luminance = sum(weight * x for weight, x in zip((0.2126, 0.7152, 0.0722), linear, strict=True))
+    return (0, 0, 0) if luminance >= 0.179 else (255, 255, 255)
 
 
 def draw_win_odds(canvas, font, game, *, opening, status="unavailable", result=None):
-    panel = pygame.Rect(0, 0, WIN_ODDS_WIDTH, canvas.get_height())
-    pygame.draw.rect(canvas, (245, 238, 218), panel)
-    pygame.draw.line(
-        canvas, (45, 38, 30), (panel.right - 1, 0), (panel.right - 1, panel.bottom - 1), 1
-    )
-
-    def label(text, x, y):
-        canvas.blit(font.render(text, True, (30, 25, 20)), (x, y))
-
-    first_row = 62
+    height = canvas.get_height()
+    canvas.fill(_NEUTRAL, (0, 0, WIN_ODDS_WIDTH, height))
     finish = None if opening or game.game_end or result is None else result.finish
+    points = game.game_end or finish is not None
+    winners = set()
     if game.game_end:
-        label("Final scores", 9, 12)
-        values = [(player, player.final_score) for player in game.players]
+        scores = [player.final_score for player in game.players]
+        winners = {player.order for player in game.end_the_game()}
     elif opening:
-        label("Win outlook", 9, 12)
-        label("Even = 1.0", 9, 33)
-        values = [(player, 1.0) for player in game.players]
+        scores = [1.0] * len(game.players)
     elif finish is not None:
-        label("Win this turn", 9, 12)
-        label("If line is played", 9, 33)
-        label("Final points", 9, 54)
-        first_row = 81
-        values = list(zip(game.players, finish.final_scores, strict=True))
-    elif result is not None:
-        label("Score outlook", 9, 12)
-        label("Public points", 9, 33)
-        values = [
-            (player, len(game.players) * share)
-            for player, share in zip(game.players, result.shares, strict=True)
-        ]
+        scores = finish.final_scores
+        winners = {finish.winner_seat}
+    elif result is not None and result.shares is not None:
+        scores = [len(game.players) * share for share in result.shares]
     else:
-        label("Win outlook", 9, 12)
-        label("Checking finish" if status == "running" else "Unavailable", 9, 33)
-        values = [(player, None) for player in game.players]
-
-    values.sort(
-        key=lambda row: (
-            finish is not None and row[0].order != finish.winner_seat,
-            -(row[1] or 0),
-            row[0].order,
-        )
+        image = font.render("…" if status == "running" else "—", True, _INK)
+        canvas.blit(image, image.get_rect(center=(WIN_ODDS_WIDTH // 2, height // 2)))
+        return
+    values = sorted(
+        zip(game.players, scores, strict=True),
+        key=lambda row: (row[0].order not in winners, -row[1], row[0].order),
     )
-    for index, (player, value) in enumerate(values):
-        y = first_row + index * 25
-        if finish is not None and player.order == finish.winner_seat:
-            pygame.draw.rect(canvas, (223, 215, 185), (5, y - 3, WIN_ODDS_WIDTH - 11, 21))
-        pygame.draw.rect(canvas, player.color, (9, y, 10, 13))
-        color = COLOR_NAMES.get(player.color, f"P{player.order}")
-        label(color.title(), 24, y)
-        if value is not None:
-            if game.game_end or finish is not None:
-                value_text = str(value)
-            elif opening:
-                value_text = f"{value:.1f}"
-            else:
-                value_text = f"{value:.2f}"
-            label(value_text, 90, y)
+    total = sum(max(0, value) for _, value in values)
+    if not total:
+        return
+    top = 0
+    cumulative = 0
+    for player, value in values:
+        cumulative += max(0, value)
+        bottom = round(height * cumulative / total)
+        if bottom <= top:
+            continue
+        segment = pygame.Rect(0, top, WIN_ODDS_WIDTH, bottom - top)
+        canvas.fill(player.color, segment)
+        if points:
+            number = str(value)
+        elif opening:
+            number = f"{value:.1f}"
+        else:
+            number = f"{value:.2f}".rstrip("0").rstrip(".")
+        image = font.render(number, True, _text_color(player.color))
+        if image.get_width() + 4 <= segment.width and image.get_height() + 4 <= segment.height:
+            canvas.blit(image, image.get_rect(center=segment.center))
+        top = bottom
