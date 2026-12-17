@@ -34,14 +34,14 @@ def draw_win_odds(canvas, font, game, *, opening, status="unavailable", result=N
         values = list(zip(game.players, finish.final_scores, strict=True))
     elif result is not None:
         label("Score outlook", 9, 12)
-        label("Public points only", 9, 33)
+        label("Public points", 9, 33)
         values = [
             (player, len(game.players) * share)
             for player, share in zip(game.players, result.shares, strict=True)
         ]
     else:
         label("Win outlook", 9, 12)
-        label("Checking finish…" if status == "running" else "Unavailable", 9, 33)
+        label("Checking finish" if status == "running" else "Unavailable", 9, 33)
         values = [(player, None) for player in game.players]
 
     values.sort(
