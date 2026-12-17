@@ -49,9 +49,12 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
-**Ask about games** answers “How many completed games?” and “How often did
-player 2 win?” for a local folder you select. Player 2 means HTN seat 2, not
-a named player or an AI model. Outright and shared wins are reported separately.
+**Ask about games** counts completed games and shows how often Player 2 won
+in a local folder you select. It can also answer “How often did Player 2 win
+without upgrading Actions?” That rate only counts games where Player 2 never
+upgraded Actions; temporary bonus actions do not count as upgrades.
+Player 2 means HTN seat 2, not a named player or an AI model. Outright and
+shared wins are reported separately.
 Only supported `.htn` records that replay to game over are counted. Records
 with matching moves and headers count once: explicitly writing the default
 ruleset or starting seat, or listing the same starting markers in another order,
