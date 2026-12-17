@@ -1,16 +1,17 @@
-from contextlib import contextmanager
-from dataclasses import replace
-from pathlib import Path
 import random
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_runner import (
+    GameRunResult,
     ReplayRecord,
     create_headless_game,
     legal_action_indices,
@@ -32,17 +33,21 @@ from notation.replay import replay
 from run_headless_game import main
 
 
-def play_supported_match():
-    game = create_headless_game(1, 3, 124)
-    rng = random.Random(124)
+def play_supported_match(map_num=1, players=3, seed=124):
+    game = create_headless_game(map_num, players, seed)
+    rng = random.Random(seed)
     trace = []
     for _ in range(500):
         if game.game_end:
-            return ReplayRecord(1, 3, 124, tuple(trace)), game
+            return ReplayRecord(map_num, players, seed, tuple(trace)), game
         supported = []
         for index in legal_action_indices(game):
             action = DEFAULT_ACTION_CODEC.decode(index)
-            if isinstance(action, (IncomeInteraction, ControlInteraction, RouteInteraction)) or (
+            if isinstance(action, RouteInteraction):
+                marker = game.selected_map.routes[action.route_slot].permanent_bonus_marker
+                if marker is None or marker.type == "+1Priv":
+                    supported.append(index)
+            elif isinstance(action, (IncomeInteraction, ControlInteraction)) or (
                 isinstance(action, PostInteraction)
                 and not game.post_context(action.post_slot)[1].owner
             ):
@@ -149,6 +154,37 @@ class BaseHTNExportTests(unittest.TestCase):
             ):
                 export_base_game(trace)
 
+    def test_east_rejects_an_unsupported_permanent_marker_instead_of_guessing(self):
+        trace, _ = play_supported_match(2)
+        game = create_headless_game(2, 3, trace.seed)
+        marker = next(
+            route.permanent_bonus_marker
+            for route in game.selected_map.routes
+            if route.permanent_bonus_marker and route.permanent_bonus_marker.type == "+1Priv"
+        )
+        marker.type = "ClaimGreenCity"
+        with (
+            patch("notation.export_base.create_headless_game", return_value=game),
+            self.assertRaisesRegex(HTNError, "Unsupported permanent marker ClaimGreenCity"),
+        ):
+            export_base_game(trace)
+
+    def test_britannia_refuses_non_equivalent_region_permissions(self):
+        trace, _ = play_supported_match(3, 5, 138)
+
+        def diverging_replay(record, *, after_item):
+            def change_permission(game, item):
+                game.current_player.brown_priv_count += 1
+                after_item(game, item)
+
+            return replay(record, after_item=change_permission)
+
+        with (
+            patch("notation.export_base.replay", side_effect=diverging_replay),
+            self.assertRaisesRegex(HTNError, "Exported replay differs in region permissions"),
+        ):
+            export_base_game(trace)
+
     def test_rejects_unsupported_setup_choice_and_incomplete_match(self):
         trace, _ = play_supported_match()
         with self.assertRaisesRegex(HTNError, "standard marker pool"):
@@ -171,6 +207,37 @@ class BaseHTNExportTests(unittest.TestCase):
         self.assertEqual(_move_item(("A", "B"), ("B", "A")), "M A<>B")
         with self.assertRaisesRegex(HTNError, "returning a piece"):
             _move_item(("A",), ("A",))
+
+    def test_completed_east_cli_writes_verified_htn(self):
+        record, game = play_supported_match(2)
+        scores = tuple(player.final_score for player in game.players)
+        result = GameRunResult(
+            map_num=record.map_num,
+            num_players=record.num_players,
+            seed=record.seed,
+            action_count=len(record.action_trace),
+            terminal_reason="game_end",
+            final_scores=scores,
+            action_trace=record.action_trace,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "east.htn"
+            argv = ["run_headless_game.py", "--map", "2", "--export-htn", str(path)]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("run_headless_game.run_game", return_value=result) as runner,
+            ):
+                main()
+            self.assertEqual(runner.call_args.kwargs["map_num"], 2)
+            text = path.read_text(encoding="utf-8")
+        parsed = parse(text)
+        self.assertEqual(parsed.headers["Board"], "HT-EAST")
+        self.assertIn(" +DP", text)
+        imported = replay(parsed).game
+        self.assertTrue(imported.game_end)
+        self.assertEqual(board_ownership(imported), board_ownership(game))
+        self.assertEqual(tuple(player.final_score for player in imported.players), scores)
+        self.assertEqual([player.order for player in imported.end_the_game()], [2])
 
     def test_completed_base_cli_exports_actual_ordinary_move(self):
         picked_and_placed = []

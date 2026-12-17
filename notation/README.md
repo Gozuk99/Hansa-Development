@@ -1,10 +1,10 @@
-# Export a completed Base game
+# Export a completed game
 
-Start a fresh standard Base game in the desktop app and choose **Export HTN…**
+Start a fresh standard Base, East, or Britannia game in the desktop app and choose **Export HTN…**
 after the game ends. This exports a review record, not a continuation save.
 Loaded games, optional modules, and unsupported choices cannot be exported.
 
-The headless runner can also write a supported completed standard Base game:
+The headless runner can also write a supported completed standard game:
 
 ```console
 python run_headless_game.py --map 1 --players 3 --seed 124 --export-htn game.htn
@@ -16,7 +16,9 @@ against the local replayer before saving,
 and won't overwrite an existing file. This covers ordinary placement, Income,
 stock-funded displacement, route claims and replacements, and ordinary
 pickup-first Moves that can be replayed as relocations or swaps. +3 and +4
-action bonus markers and Develop Ability are supported. Other Move sequences and bonus marker
+action bonus markers and Develop Ability are supported. On East, the automatic
+Privilege upgrade from a permanent marker is supported. Other permanent marker
+claims, other Move sequences, and other bonus marker
 spends, board-fallback or optional-source displacement,
 and optional setups are refused rather than guessed. No Mission Card IDs are written.
 Export never writes an in-progress game, the controller's RNG, or the

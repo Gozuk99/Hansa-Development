@@ -1,30 +1,90 @@
-from pathlib import Path
 import random
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pygame
 
 import hansa_game
 from drawing.game_window import GameWindow
-from drawing.win_odds import WIN_ODDS_WIDTH
 from drawing.new_game_menu import NewGameMenu
+from drawing.win_odds import WIN_ODDS_WIDTH
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_actions import InvalidActionError
 from game.game_config import GameConfiguration, PlayerControl
 from game.game_runner import legal_action_indices, run_game, select_progress_action
 from game.structured_actions import BonusMarkerInteraction, IncomeInteraction
+from map_data.constants import PRIVILEGE_COLORS
 from notation.export_base import _public_outcome
 from notation.htn import parse
 from notation.replay import replay
+from tests.test_htn_export_base import play_supported_match
 
 
 class DesktopHTNCaptureTests(unittest.TestCase):
+    def test_completed_other_maps_export_through_the_desktop(self):
+        pygame.display.init()
+        pygame.font.init()
+        self.addCleanup(pygame.display.quit)
+        for map_num, players, seed, board, scores, winner in (
+            (2, 3, 124, "HT-EAST", (1, 35, 28), 2),
+            (3, 5, 138, "HT-BRIT-45", (51, 7, 20, 22, 8), 1),
+            (3, 3, 138, "HT-BRIT-3", (7, 35, 37), 3),
+        ):
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as directory:
+                record, expected = play_supported_match(map_num, players, seed)
+                game = GameConfiguration(
+                    map_num=map_num,
+                    player_count=players,
+                    player_controls=(PlayerControl.HUMAN,) * players,
+                    seed=seed,
+                ).create_game()
+                window = GameWindow(game, record_htn=True)
+                self.addCleanup(window.live_rollouts.close)
+                for index in record.action_trace:
+                    window._apply_action(index)
+                path = Path(directory) / "game.htn"
+                with patch("drawing.game_window.choose_htn_file", return_value=path) as picker:
+                    window.export_completed_htn()
+                self.assertTrue(path.is_file(), window.htn_status)
+                picker.assert_called_once()
+                text = path.read_text(encoding="utf-8")
+                result = parse(text)
+                self.assertEqual(result.headers["Board"], board)
+                if map_num == 2:
+                    self.assertIn(" +DP", text)
+                else:
+                    self.assertTrue(
+                        any(
+                            post.region == "Wales" and post.owner
+                            for route in game.selected_map.routes
+                            for post in route.posts
+                        )
+                    )
+                levels = {seat: 0 for seat in range(1, players + 1)}
+                upgrades = []
+
+                def check_privilege(position, item):
+                    for player in position.players:
+                        level = PRIVILEGE_COLORS.index(player.privilege)
+                        if " +DP" in item.text and player.order == item.seat:
+                            upgrades.append(level - levels[player.order])
+                        levels[player.order] = level
+
+                imported = replay(result, after_item=check_privilege).game
+                if map_num == 2:
+                    self.assertEqual(upgrades, [1])
+                self.assertEqual(_public_outcome(imported), _public_outcome(expected))
+                self.assertEqual(tuple(p.final_score for p in imported.players), scores)
+                self.assertEqual([p.order for p in imported.end_the_game()], [winner])
+
     def test_launcher_assigns_a_seed_only_to_supported_fresh_games(self):
         for configuration, eligible in (
             (GameConfiguration(), True),
+            (GameConfiguration(map_num=2), True),
+            (GameConfiguration(map_num=3), True),
             (GameConfiguration(use_mission_cards=True), False),
             (GameConfiguration(randomize_starting_bonus_marker_locations=True), False),
         ):
@@ -201,7 +261,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             window.game = run.replay_record().replay()
             window._htn_actions = None
             window.export_completed_htn()
-            self.assertIn("fresh standard Base", window.htn_status)
+            self.assertIn("fresh standard game", window.htn_status)
 
             marker = DEFAULT_ACTION_CODEC.encode(
                 BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])

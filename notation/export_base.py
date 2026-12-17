@@ -1,4 +1,4 @@
-"""Prototype exporter for complete, supported standard Base turns."""
+"""Prototype exporter for complete, supported standard turns."""
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, ROUTE_OUTCOME_SLOT_START
@@ -16,8 +16,7 @@ from notation.htn import HTNError, parse
 from notation.replay import _ABILITY, replay
 from notation.setup import BOARDS, MARKERS, board_addresses, city_code
 
-
-# Standard Base starter (gold) markers never grant extra actions.
+# Standard starter (gold) markers never grant extra actions.
 _ACTION_GRANT_MARKERS = {
     BONUS_MARKER_SLOT_BY_TYPE["3Actions"]: "A3s",
     BONUS_MARKER_SLOT_BY_TYPE["4Actions"]: "A4s",
@@ -128,6 +127,11 @@ def _public_outcome(game):
             tuple(game.pending_bonus_markers),
             len(board.bonus_marker_pool),
         ),
+        "region permissions": tuple(
+            (player.brown_priv_count, player.blue_priv_count, player.london_priv_count)
+            for player in game.players
+        ),
+        "east-west connections": tuple(sorted(map(_seat, game.players_who_completed_east_west))),
         "prestige": tuple(
             _seat(space["owner"])
             for space in (
@@ -140,12 +144,12 @@ def _public_outcome(game):
 def export_base_game(record):
     """Translate a complete existing ReplayRecord; no write, mutation, or partial result."""
     if (
-        record.map_num != 1
+        record.map_num not in {1, 2, 3}
         or record.use_mission_cards
         or record.use_emperors_favour
         or record.bonus_marker_supply is not None
     ):
-        raise HTNError("Prototype export requires a fresh Base game with a standard marker pool")
+        raise HTNError("Export requires a fresh standard game with a standard marker pool")
     game = create_headless_game(record.map_num, record.num_players, record.seed)
     route_slots, post_slots = board_addresses(game)
     routes = {slot: address for address, slot in route_slots.items()}
@@ -154,7 +158,7 @@ def export_base_game(record):
     board = next(
         board
         for board, (map_num, counts) in BOARDS.items()
-        if map_num == 1 and record.num_players in counts
+        if map_num == record.map_num and record.num_players in counts
     )
     starters = " ".join(
         f"{routes[slot]}={markers[route.bonus_marker.type]}g"
@@ -228,6 +232,11 @@ def export_base_game(record):
             item = f"C {routes[action.route_slot]}{_claim_reward(route, action.interaction_slot)}"
             if route.bonus_marker and game.selected_map.bonus_marker_pool:
                 item += " =" + markers[game.selected_map.bonus_marker_pool[-1]]
+            if route.permanent_bonus_marker:
+                marker = route.permanent_bonus_marker.type
+                if marker != "+1Priv":
+                    raise HTNError(f"Decision {number}: Unsupported permanent marker {marker}")
+                item += " +DP"
         elif isinstance(action, BonusMarkerInteraction):
             # Develop Ability is written together with the subsequent ability choice.
             if action.marker_slot != BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]:
@@ -285,7 +294,8 @@ def export_base_game(record):
         raise HTNError("Exported HTN did not replay every recorded outcome")
     if (
         not imported.game_end
-        or imported.projected_scores() != game.projected_scores()
+        or tuple(p.final_score for p in imported.players)
+        != tuple(p.final_score for p in game.players)
         or [p.order for p in imported.end_the_game()] != [p.order for p in game.end_the_game()]
     ):
         raise HTNError("Exported HTN did not reproduce the finished game")
