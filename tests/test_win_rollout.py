@@ -10,7 +10,7 @@ from game.win_rollout import (
     LiveRollouts,
     RolloutResult,
     analyze_position,
-    run_rollouts,
+    score_outlook,
     snapshot_for_rollout,
 )
 from training.near_term_win import generate_near_term_win
@@ -32,9 +32,7 @@ class WinRolloutTests(TestCase):
         game.ai_model = object()
         snapshot = snapshot_for_rollout(game)
         self.assertIsNone(snapshot.ai_model)
-        first = run_rollouts(snapshot, 3, seed=19, trials=3)
-        self.assertIsNotNone(first.shares)
-        self.assertAlmostEqual(sum(first.shares), 1)
+        self.assertEqual(snapshot.selected_map.bonus_marker_pool, sorted(initial[1]))
         self.assertEqual(
             initial,
             (
@@ -43,31 +41,22 @@ class WinRolloutTests(TestCase):
                 legal_action_indices(game),
             ),
         )
-        game.selected_map.bonus_marker_pool.reverse()
-        second = run_rollouts(snapshot_for_rollout(game), 3, seed=19, trials=3)
-        self.assertEqual(first, second)
 
-    def test_supported_standard_maps_return_a_win_share(self):
-        for map_number in (1, 2, 3):
-            with self.subTest(map_number=map_number):
-                game = create_headless_game(map_number, 3, 124)
-                result = run_rollouts(snapshot_for_rollout(game), 0, trials=2)
-                self.assertEqual(result.completed, 2)
-                self.assertAlmostEqual(sum(result.shares), 1.0)
+    def test_public_points_fall_back_without_reading_private_missions(self):
+        game = GameConfiguration(seed=42, use_mission_cards=True).create_game()
+        for player, score in zip(game.players, (10, 5, 5), strict=True):
+            player.score = score
+        worker = LiveRollouts()
+        self.addCleanup(worker.close)
+        with patch.object(game, "get_mission_card_points", side_effect=AssertionError):
+            status, result = worker.poll(game)
+        self.assertEqual(status, "ready")
+        self.assertEqual(result.shares, (0.5, 0.25, 0.25))
+        self.assertIsNone(result.finish)
 
-    def test_tie_credit_and_reject_stale_and_incomplete_result(self):
-        with patch("game.win_rollout.winner_orders", side_effect=[(1, 2), (1,), (3,)]):
-            result = run_rollouts(
-                snapshot_for_rollout(create_headless_game(1, 3, 124)), 9, trials=3
-            )
-        self.assertIsNone(result.shares_for(10))
-        self.assertEqual(result.shares_for(9), (0.5, 1 / 6, 1 / 3))
-        with patch("game.win_rollout.winner_orders", side_effect=[(1,), ()]):
-            partial = run_rollouts(
-                snapshot_for_rollout(create_headless_game(1, 3, 124)), 9, trials=2
-            )
-        self.assertEqual(partial.completed, 1)
-        self.assertIsNone(partial.shares_for(9))
+    def test_all_zero_scores_give_each_player_an_even_share(self):
+        game = create_headless_game(1, 3, 124)
+        self.assertEqual(score_outlook(game, 0).shares, (1 / 3,) * 3)
 
     def test_only_current_revision_is_displayed(self):
         game = create_headless_game(1, 3, 124)
@@ -90,7 +79,7 @@ class WinRolloutTests(TestCase):
         current.set_result(expected)
         self.assertEqual(worker.poll(game), ("ready", expected))
 
-    def test_near_end_uses_full_scores_and_future_legal_moves(self):
+    def test_score_outlook_uses_full_scores_not_just_prestige(self):
         game = create_headless_game(1, 3, 227)
         rng = Random(227)
         for _ in range(208):
@@ -98,20 +87,12 @@ class WinRolloutTests(TestCase):
         self.assertEqual(tuple(p.score for p in game.players), (0, 0, 0))
         scores = game.projected_scores()
         self.assertEqual(scores, (6, 9, 3))
-        first = run_rollouts(snapshot_for_rollout(game), 0).shares
-        self.assertEqual(first, (0.4375, 0.5625, 0.0))
+        self.assertEqual(score_outlook(game, 0).shares, (1 / 3, 1 / 2, 1 / 6))
 
-        for _ in range(4):
-            game.apply_action(select_progress_action(game, legal_action_indices(game), rng))
-        self.assertEqual(game.projected_scores(), (6, 9, 3))
-        self.assertEqual(
-            run_rollouts(snapshot_for_rollout(game), 1).shares, (0.6875, 0.1875, 0.125)
-        )
-
-    def test_a_verified_finish_overrides_the_rule_simulations(self):
+    def test_a_verified_finish_overrides_score_outlook(self):
         game = generate_near_term_win(14_000_042, max_attempts=2).game
         snapshot = snapshot_for_rollout(game)
-        with patch("game.win_rollout.run_rollouts") as estimate:
+        with patch("game.win_rollout.score_outlook") as estimate:
             result = analyze_position(snapshot, 5, stop=Event())
         estimate.assert_not_called()
         self.assertEqual(result.revision, 5)

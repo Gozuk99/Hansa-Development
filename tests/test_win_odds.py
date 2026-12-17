@@ -47,18 +47,15 @@ class WinOddsTests(TestCase):
             self.assertIn("Unavailable", text)
             self.assertFalse(any("%" in label for label in text))
 
-    def test_rough_estimate_ranks_players_on_the_one_share_scale(self):
+    def test_score_outlook_ranks_players_on_the_one_share_scale(self):
         game = GameConfiguration(seed=101).create_game()
         window = GameWindow(game)
         font = Mock(wraps=window.font)
-        sample = RolloutResult(1, 8, 8, (0.25, 0.75, 0.0))
+        sample = RolloutResult(1, 0, 0, (0.25, 0.5, 0.25))
         draw_win_odds(window.display.canvas, font, game, opening=False, result=sample)
         labels = [call.args[0] for call in font.render.call_args_list]
-        self.assertIn("8 rule games", labels)
-        self.assertIn("Rough estimate", labels)
-        self.assertLess(labels.index("~2.2"), labels.index("~0.8"))
-        self.assertIn("– = no wins seen", labels)
-        self.assertIn("–", labels)
+        self.assertEqual(labels[:2], ["Score outlook", "Public points only"])
+        self.assertEqual(labels[3::2], ["1.50", "0.75", "0.75"])
         self.assertFalse(any("%" in label for label in labels))
 
     def test_verified_finish_shows_actual_scores_from_the_line(self):

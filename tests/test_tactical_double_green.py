@@ -97,15 +97,11 @@ class DoubleGreenFinishTests(unittest.TestCase):
         game = two_claim_fixture()
         actor = game.current_player
         game.apply_structured_action(
-            next(
-                a for a in game.get_legal_actions() if isinstance(a, IncomeInteraction)
-            )
+            next(a for a in game.get_legal_actions() if isinstance(a, IncomeInteraction))
         )
         self.assertEqual(actor.actions_remaining, 3)
         self.assertIsNone(find_tactical_finish(game, max_seconds=2))
-        actor.bonus_markers.extend(
-            BonusMarker(kind, actor) for kind in ("3Actions", "4Actions")
-        )
+        actor.bonus_markers.extend(BonusMarker(kind, actor) for kind in ("3Actions", "4Actions"))
         result = find_tactical_finish(game, max_seconds=2)
         markers = [
             CODEC.decode(index)
