@@ -9,6 +9,7 @@ still include incomplete attempts. Old run outputs are not rewritten on resume.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import json
@@ -25,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai.ai_model import SHARED_MODEL_FILE, HansaNN  # noqa: E402
+from game.persistence import save_game  # noqa: E402
 from tools.evaluation_suite import suite_fingerprint  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
@@ -38,6 +40,7 @@ from training.self_play import (  # noqa: E402
     PolicyTier,
     SelfPlayTrainer,
     TrainingConfig,
+    evaluation_failure_kind,
 )
 
 DEFAULT_ARCHIVE_DIRECTORY = ROOT / "training_output/archive"
@@ -49,6 +52,7 @@ T0_SELECTION_MODE = "T0"
 T5_SELECTION_MODE = "T5"
 HEAD_TO_HEAD_SELECTION_MODES = (T0_SELECTION_MODE, T5_SELECTION_MODE)
 EVALUATION_ACTION_LIMIT = 10_000
+FAILURE_DIRECTORY = "head_to_head_failures"
 RUN_CONFIG_FILENAME = "run_config.json"
 
 DISCOVERY_FIELDS = ("model", "model_path", "model_hash", "status", "detail")
@@ -405,6 +409,87 @@ def mirrored_seat_ownership(player_count, current_name="current", archived_name=
     return first, second
 
 
+def _save_head_to_head_failure(directory, context, game, trace, error):
+    directory.mkdir(parents=True, exist_ok=True)
+    attempt = Path(tempfile.mkdtemp(prefix="attempt-", dir=directory))
+    record = {
+        **context,
+        "failure_kind": evaluation_failure_kind(error),
+        "exception_type": type(error).__name__,
+        "detail": str(error),
+        "turn_number": game.turn_number if game is not None else None,
+        "action_trace": list(trace) if trace is not None else None,
+        "state_file": None,
+        "state_save_error": None,
+    }
+    if game is not None:
+        try:
+            save_game(game, attempt / "last_board.hansa")
+            record["state_file"] = "last_board.hansa"
+        except Exception as save_error:
+            record["state_save_error"] = str(save_error)
+    temporary = attempt / "attempt.tmp"
+    temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(attempt / "attempt.json")
+
+
+def _attempt_failure_recorder(directory, progress, context):
+    recorded = False
+
+    def record(game, trace, _seat_tiers, error):
+        nonlocal recorded
+        if directory is None or recorded:
+            return
+        recorded = True
+        try:
+            _save_head_to_head_failure(directory, context, game, trace, error)
+        except Exception as write_error:
+            # A diagnostic failure must not replace the gameplay exception.
+            try:
+                message = f"Could not save evaluation failure details: {write_error}"
+                if progress is None:
+                    print(message, file=sys.stderr)
+                else:
+                    progress(message)
+            except Exception:
+                pass
+
+    return record
+
+
+def captured_failed_attempts(directory):
+    """Count recorded attempts only; no claims about uninstrumented history."""
+    counts = Counter()
+    skipped = 0
+    kinds = {
+        "action_rejected",
+        "board_invariant",
+        "engine_dead_end",
+        "interaction_limit",
+        "no_replacement_route",
+        "other_error",
+    }
+    for path in directory.glob("attempt-*/attempt.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            skipped += 1
+            continue
+        if not isinstance(record, dict):
+            skipped += 1
+            continue
+        mode, kind = record.get("selection_mode"), record.get("failure_kind")
+        if (
+            mode not in HEAD_TO_HEAD_SELECTION_MODES
+            or not isinstance(kind, str)
+            or kind not in kinds
+        ):
+            skipped += 1
+            continue
+        counts[(mode, kind)] += 1
+    return dict(sorted(counts.items())), skipped
+
+
 def evaluate_head_to_head_pair(
     current_artifact,
     archived_artifact,
@@ -415,6 +500,7 @@ def evaluate_head_to_head_pair(
     skip_evaluation_states=(),
     progress_callback=None,
     completed_pair_callback=None,
+    failure_directory=None,
 ):
     skipped_states = frozenset(skip_evaluation_states)
     entries = tuple(
@@ -459,18 +545,41 @@ def evaluate_head_to_head_pair(
                         f"{entry['name']}, "
                         f"mirror {mirror_index}/2{retry}"
                     )
+                record_failure = _attempt_failure_recorder(
+                    failure_directory,
+                    progress_callback,
+                    {
+                        "current_model": current_artifact.name,
+                        "archived_model": archived_artifact.name,
+                        "selection_mode": selection_mode,
+                        "evaluation_state": entry["name"],
+                        "state_seed": entry["seed"],
+                        "map": entry["map_num"],
+                        "player_count": entry["player_count"],
+                        "action_seed": action_seed,
+                        "retry_count": retry_count,
+                        "mirror": mirror_index,
+                        "seat_ownership": list(ownership),
+                    },
+                )
+
                 try:
                     trajectory = trainer.collect_game(
                         state_path,
                         evaluation=True,
                         capture_action_limit=True,
                         evaluation_models_by_seat=tuple(models[owner] for owner in ownership),
+                        failure_callback=record_failure if failure_directory is not None else None,
                     )
                 except IncompleteGameError as error:
+                    record_failure(None, None, (), error)
                     failure_reason = "engine_dead_end"
                     failure_detail = str(error)
                     pair = []
                     break
+                except Exception as error:
+                    record_failure(None, None, (), error)
+                    raise
                 if trajectory.completion_reason == "no_replacement_route":
                     failure_reason = "no_replacement_route"
                     failure_detail = "No legal replacement route remained"
@@ -932,6 +1041,7 @@ def run_lineage_evaluation(
                     skip_evaluation_states=completed_states,
                     progress_callback=progress_callback,
                     completed_pair_callback=save_completed_pair,
+                    failure_directory=run_directory / FAILURE_DIRECTORY,
                 )
                 details = tuple(existing_details) + new_details
             if len(details) != len(head_to_head_entries) * 2:
@@ -994,6 +1104,13 @@ def main(argv=None):
     print(f"Models evaluated: {ready}")
     for row in unavailable:
         print(f"Model {row['model']}: {row['status']} ({row['detail']})")
+    failures, skipped = captured_failed_attempts(run_directory / FAILURE_DIRECTORY)
+    if failures:
+        print("Captured failed head-to-head attempts (includes retries and resumed runs):")
+        for (mode, kind), count in failures.items():
+            print(f"  {mode}: {kind.replace('_', ' ')}: {count}")
+    if skipped:
+        print(f"Skipped {skipped} unreadable or unrecognized failed-attempt records.")
     print(f"Results: {run_directory}")
     return 0
 
