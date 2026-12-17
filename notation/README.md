@@ -1,28 +1,32 @@
 # Export a completed game
 
-Start a fresh standard Base, East, or Britannia game in the desktop app and choose **Export HTN…**
-after the game ends. This exports a review record, not a continuation save.
-Loaded games, optional modules, and unsupported choices cannot be exported.
-
-The headless runner can also write a supported completed standard game:
+Start a fresh Base, East, or Britannia game and choose **Export HTN…** after it
+ends. This makes a review record, not a `.hansa` continuation save. The terminal
+runner can also export supported games:
 
 ```console
 python run_headless_game.py --map 1 --players 3 --seed 124 --export-htn game.htn
 python tools/import_htn.py game.htn
 ```
 
-Export checks the public position after each HTN item and the final scores
-against the local replayer before saving,
-and won't overwrite an existing file. This covers ordinary placement, Income,
-stock-funded displacement, route claims and replacements, and ordinary
-pickup-first Moves that can be replayed as relocations or swaps. +3 and +4
-action bonus markers and Develop Ability are supported. On East, the automatic
-Privilege upgrade from a permanent marker is supported. Other permanent marker
-claims, other Move sequences, and other bonus marker
-spends, board-fallback or optional-source displacement,
-and optional setups are refused rather than guessed. No Mission Card IDs are written.
-Export never writes an in-progress game, the controller's RNG, or the
-future hidden marker draw order.
+Before saving, the exporter replays the HTN and checks the public board after
+every item, then verifies the official scores and winners. It never overwrites a
+file.
+
+- Standard bonus markers record the actual moves, office choices, and upgrades.
+  East and Britannia permanent markers record the exact city or posts chosen.
+- Ordinary moves can include rotations when the HTN swaps are legal. Supported
+  displacement replies preserve optional pieces and one-at-a-time board pickups.
+- Emperor’s Favour records the initial public tile display, the two markers
+  paid for each purchase, and the chosen Income replies. Use `--emperors-favour`
+  to enable the module in the terminal.
+
+The exporter stops rather than guess when the draft cannot express the recorded
+choice. Examples include a paid Move that puts a piece back without moving it,
+zero-piece Move Three, consecutive board pickups before either placement, and a
+Favour response that the local game never offered. It does not export loaded or
+unfinished games, Mission Cards, promo markers, randomized starting marker
+locations, or future hidden draws.
 
 # Import a game for analysis
 

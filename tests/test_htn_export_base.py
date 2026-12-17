@@ -24,6 +24,7 @@ from game.structured_actions import (
     IncomeInteraction,
     PostInteraction,
     RouteInteraction,
+    SupplyInteraction,
 )
 from game.turn_state import TurnPhase
 from notation.export_base import _move_item, export_base_game
@@ -154,6 +155,66 @@ class BaseHTNExportTests(unittest.TestCase):
             ):
                 export_base_game(trace)
 
+    def test_completed_htn_preserves_optional_and_board_source_displacement(self):
+        game = create_headless_game(1, 3, 126)
+        rng = random.Random(126)
+        trace = []
+        used_board_source = False
+        holding_board_piece = False
+        for _ in range(400):
+            if game.game_end:
+                break
+            legal = game.get_legal_actions()
+            posts = [action for action in legal if isinstance(action, PostInteraction)]
+            empty = [action for action in posts if not game.post_context(action.post_slot)[1].owner]
+            choice = None
+            if game.waiting_for_displaced_player:
+                displaced = game.displaced_player
+                if SupplyInteraction(0) in legal:
+                    choice = SupplyInteraction(0)
+                elif displaced.use_optional_displaced_shape:
+                    piece = "m" if displaced.displaced_shape == "circle" else "t"
+                    choice = next(a for a in empty if a.shape.value[0] == piece)
+                elif holding_board_piece:
+                    choice = empty[0]
+                    holding_board_piece = False
+                elif displaced.played_displaced_shape and not used_board_source:
+                    for action in posts:
+                        post = game.post_context(action.post_slot)[1]
+                        piece = "m" if post.owner_piece_shape == "circle" else "t"
+                        if post.owner is displaced.player and action.shape.value[0] == piece:
+                            choice = action
+                            used_board_source = holding_board_piece = True
+                            break
+                if choice is None:
+                    if ControlInteraction(0) in legal:
+                        choice = ControlInteraction(0)
+                    elif empty:
+                        choice = empty[0]
+            if choice is None:
+                supported = [
+                    DEFAULT_ACTION_CODEC.encode(action)
+                    for action in legal
+                    if isinstance(action, (ControlInteraction, IncomeInteraction, RouteInteraction))
+                    or (
+                        isinstance(action, PostInteraction)
+                        and game.post_context(action.post_slot)[1].owner is not game.current_player
+                    )
+                ]
+                choice = DEFAULT_ACTION_CODEC.decode(select_progress_action(game, supported, rng))
+            game.apply_structured_action(choice)
+            trace.append(DEFAULT_ACTION_CODEC.encode(choice))
+
+        self.assertTrue(game.game_end)
+        record = ReplayRecord(1, 3, 126, tuple(trace))
+        text = export_base_game(record)
+        self.assertIn("(2: At HIL-PAD.3 Rt HIL-PAD.2)", text)
+        self.assertIn("(3: Rt GOS-MAG.1 At GOS-MAG.2<BRE-MIN.2)", text)
+        imported = replay(parse(text)).game
+        self.assertEqual(board_ownership(imported), board_ownership(game))
+        self.assertEqual(tuple(p.final_score for p in imported.players), (15, 30, 12))
+        self.assertEqual([p.order for p in imported.end_the_game()], [2])
+
     def test_east_rejects_an_unsupported_permanent_marker_instead_of_guessing(self):
         trace, _ = play_supported_match(2)
         game = create_headless_game(2, 3, trace.seed)
@@ -162,10 +223,10 @@ class BaseHTNExportTests(unittest.TestCase):
             for route in game.selected_map.routes
             if route.permanent_bonus_marker and route.permanent_bonus_marker.type == "+1Priv"
         )
-        marker.type = "ClaimGreenCity"
+        marker.type = "unknown"
         with (
             patch("notation.export_base.create_headless_game", return_value=game),
-            self.assertRaisesRegex(HTNError, "Unsupported permanent marker ClaimGreenCity"),
+            self.assertRaisesRegex(HTNError, "Unsupported permanent marker unknown"),
         ):
             export_base_game(trace)
 
@@ -188,7 +249,7 @@ class BaseHTNExportTests(unittest.TestCase):
     def test_rejects_unsupported_setup_choice_and_incomplete_match(self):
         trace, _ = play_supported_match()
         with self.assertRaisesRegex(HTNError, "standard marker pool"):
-            export_base_game(replace(trace, use_emperors_favour=True))
+            export_base_game(replace(trace, use_mission_cards=True))
         with self.assertRaisesRegex(HTNError, "complete game"):
             export_base_game(replace(trace, action_trace=trace.action_trace[:1]))
         game = create_headless_game(1, 3, 124)
@@ -201,6 +262,50 @@ class BaseHTNExportTests(unittest.TestCase):
         self.assertIn(place, legal_action_indices(game))
         with self.assertRaisesRegex(HTNError, "complete game"):
             export_base_game(replace(trace, action_trace=(place, place)))
+
+    def test_paid_three_piece_cycle_round_trips_and_checks_intermediate_shape(self):
+        from game.invariants import validate_game
+        from game.structured_actions import PieceShape
+        from notation.export_base import _public_outcome
+        from notation.replay import _Translator
+        from tests.test_htn import HEADER
+
+        a, b, c = "GOT-QUE.1", "GOT-QUE.2", "GOT-QUE.3"
+        shapes = ("square", "circle", "square")
+
+        def prepared():
+            translator = _Translator(parse(HEADER).headers, None)
+            player = translator.game.current_player
+            player.perform_upgrade("Book")
+            for address, shape in zip((a, b, c), shapes, strict=True):
+                translator.post(address).claim(player, shape)
+                if shape == "square":
+                    player.general_stock_squares -= 1
+                else:
+                    player.personal_supply_circles -= 1
+            validate_game(translator.game)
+            return translator
+
+        actual, imported = prepared(), prepared()
+        for address, shape in zip((a, b, c, b, c, a), shapes * 2, strict=True):
+            piece = PieceShape.MERCHANT if shape == "circle" else PieceShape.TRADER
+            action = PostInteraction(actual.posts[address], piece)
+            self.assertIn(action, actual.game.get_legal_actions())
+            actual.apply(action)
+            validate_game(actual.game)
+        item = _move_item((a, b, c), (b, c, a))
+        self.assertEqual(item, f"M {a}<>{b} {a}<>{c}")
+        imported.item(item)
+        validate_game(imported.game)
+        self.assertEqual(_public_outcome(actual.game), _public_outcome(imported.game))
+        self.assertEqual(
+            [actual.post(address).owner_piece_shape for address in (a, b, c)],
+            ["square", "square", "circle"],
+        )
+        invalid = prepared()
+        invalid.post(a).required_shape = "square"
+        with self.assertRaisesRegex(HTNError, "Incompatible destination"):
+            invalid.item(item)
 
     def test_move_steps_order_vacated_posts_and_use_existing_swap_syntax(self):
         self.assertEqual(_move_item(("A", "B"), ("B", "C")), "M B>C A>B")

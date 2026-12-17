@@ -1,0 +1,199 @@
+from random import Random
+from unittest import TestCase
+
+from game.action_codec import DEFAULT_ACTION_CODEC as codec
+from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
+from game.game_runner import ReplayRecord, create_headless_game, select_progress_action
+from game.invariants import validate_game
+from game.structured_actions import (
+    CityInteraction,
+    ControlInteraction,
+    IncomeInteraction,
+    PostInteraction,
+    RouteInteraction,
+)
+from game.turn_state import TurnPhase
+from notation.export_base import _public_outcome, export_base_game
+from notation.htn import parse
+from notation.replay import replay
+from notation.setup import board_addresses, city_code
+
+
+def play_fixture(kind, seed=124, count=3, move_count=1):
+    m = 3 if kind in ("Place2ScotlandOrWales", "MoveAny2") else 2
+    g = create_headless_game(m, count, seed)
+    rng = Random(seed)
+    trace = []
+    events = []
+    route = next(
+        r
+        for r in g.selected_map.routes
+        if r.has_permanent_bm_type == kind
+        and (kind != "MoveAny2" or "Canterbury" in [c.name for c in r.cities])
+    )
+    rs, ps = board_addresses(g)
+    routes = {i: v for v, i in rs.items()}
+    posts = {i: v for v, i in ps.items()}
+    moves = 0
+    marker_seen = False
+    target_index = g.selected_map.routes.index(route)
+    for _ in range(700):
+        if g.game_end:
+            if not marker_seen:
+                raise ValueError("Target marker never occurred")
+            return ReplayRecord(m, count, seed, tuple(trace)), g, events
+        actor = g.current_player
+        legal = g.get_legal_actions()
+
+        def ispost(a):
+            return isinstance(a, PostInteraction)
+
+        def pcontext(a):
+            return g.post_context(a.post_slot)
+
+        if g.waiting_for_bm_green_city:
+            a = next(
+                a
+                for a in legal
+                if isinstance(a, CityInteraction)
+                and a.city_interaction_slot >= GREEN_CITY_SLOT_START
+            )
+            city, piece = green_city_catalogue(g.selected_map.cities)[
+                a.city_interaction_slot - GREEN_CITY_SLOT_START
+            ]
+            events.append((len(trace) + 1, actor.order, "GC", city_code(city), piece))
+        elif g.waiting_for_bm_move_any_2:
+            if actor.pieces_to_pickup and moves < move_count:
+                candidates = [
+                    a
+                    for a in legal
+                    if ispost(a)
+                    and pcontext(a)[1].owner
+                    and pcontext(a)[1].owner is not actor
+                    and a.shape.value[0]
+                    == pcontext(a)[1]
+                    .owner_piece_shape.replace("square", "trader")
+                    .replace("circle", "merchant")[0]
+                ]
+                if not candidates:
+                    candidates = [a for a in legal if ispost(a) and pcontext(a)[1].owner]
+                a = candidates[0] if candidates else ControlInteraction(0)
+                if candidates:
+                    moves += 1
+                    events.append(
+                        (
+                            len(trace) + 1,
+                            actor.order,
+                            "M2-pick",
+                            posts[a.post_slot],
+                            pcontext(a)[1].owner.order,
+                        )
+                    )
+            elif actor.pieces_to_pickup:
+                a = ControlInteraction(0)
+                events.append((len(trace) + 1, actor.order, "M2-decline-or-stop"))
+            else:
+                a = next(a for a in legal if ispost(a) and not pcontext(a)[1].owner)
+                events.append(
+                    (
+                        len(trace) + 1,
+                        actor.order,
+                        "M2-put",
+                        posts[a.post_slot],
+                        actor.holding_pieces[0][1].order,
+                    )
+                )
+        elif g.pending_route_piece_choices or g.pending_britannia_place2:
+            a = max(
+                (a for a in legal if isinstance(a, IncomeInteraction)),
+                key=lambda a: a.merchant_count,
+            )
+            events.append((len(trace) + 1, actor.order, "Place2-pick", a.merchant_count))
+        elif g.waiting_for_place2_from_route or g.waiting_for_place2_in_scotland_or_wales:
+            a = next(a for a in legal if ispost(a) and pcontext(a)[0] is not route)
+            events.append(
+                (len(trace) + 1, actor.order, "Place2-put", posts[a.post_slot], a.shape.value)
+            )
+        else:
+            a = None
+            if not marker_seen and actor.order == 1 and g.turn_phase is TurnPhase.ACTIONS:
+                claims = [
+                    a
+                    for a in legal
+                    if isinstance(a, RouteInteraction) and a.route_slot == target_index
+                ]
+                fill = [
+                    a
+                    for a in legal
+                    if ispost(a)
+                    and pcontext(a)[0] is route
+                    and not pcontext(a)[1].owner
+                    and (pcontext(a)[1].required_shape or a.shape.value == "trader")
+                ]
+                if claims:
+                    a = min(claims, key=lambda a: a.interaction_slot)
+                    marker_seen = True
+                    events.append(
+                        (
+                            len(trace) + 1,
+                            actor.order,
+                            kind,
+                            routes[a.route_slot],
+                            a.interaction_slot,
+                        )
+                    )
+                elif fill:
+                    a = fill[0]
+                elif inc := [a for a in legal if isinstance(a, IncomeInteraction)]:
+                    a = max(inc, key=lambda a: a.merchant_count)
+            if a is None:
+                filtered = [
+                    a
+                    for a in legal
+                    if isinstance(a, (ControlInteraction, IncomeInteraction))
+                    or (
+                        ispost(a)
+                        and not pcontext(a)[1].owner
+                        and not pcontext(a)[0].has_permanent_bm_type
+                    )
+                    or (
+                        isinstance(a, RouteInteraction)
+                        and not g.selected_map.routes[a.route_slot].has_permanent_bm_type
+                    )
+                ]
+                if not filtered:
+                    raise ValueError(f"{kind} fixture stalled at {len(trace) + 1}")
+                a = codec.decode(
+                    select_progress_action(g, [codec.encode(a) for a in filtered], rng)
+                )
+        if a not in legal:
+            raise ValueError(f"bad choice {a} {list(legal)}")
+        i = codec.encode(a)
+        g.apply_ai_action(i)
+        validate_game(g)
+        trace.append(i)
+    raise ValueError("Fixture did not finish")
+
+
+class PermanentMarkerExportTests(TestCase):
+    def test_completed_games_preserve_permanent_marker_choices(self):
+        cases = (
+            ("ClaimGreenCity", 124, 1, (37, 15, 8), 1, "+GC[BEL:t]"),
+            ("Place2TradesmenFromRoute", 124, 1, (32, 41, 17), 2, "+P2[m@LUB-WIS.1,t@LUB-WIS.2]"),
+            ("MoveAny2", 125, 2, (48, 33, 37), 1, "+M2[COV-NOT.2>CAR-IOM.1,COV-NOT.3>CAR-NEW.1]"),
+            ("MoveAny2", 129, 0, (21, 22, 43), 3, None),
+            ("MoveAny2", 142, 1, (39, 33, 24), 1, "+M2[COV-NOT.2>CAR-IOM.1]"),
+            ("Place2ScotlandOrWales", 135, 1, (30, 44, 45), 3, "+PW[m@CON-IOM.1,m@CON-IOM.2]"),
+        )
+        for kind, seed, count, scores, winner, suffix in cases:
+            with self.subTest(marker=kind, seed=seed):
+                trace, finished, _ = play_fixture(kind, seed, move_count=count)
+                text = export_base_game(trace)
+                if suffix is None:
+                    self.assertNotIn("+M2", text)
+                else:
+                    self.assertIn(suffix, text)
+                imported = replay(parse(text)).game
+                self.assertEqual(_public_outcome(imported), _public_outcome(finished))
+                self.assertEqual(tuple(p.final_score for p in imported.players), scores)
+                self.assertEqual([p.order for p in imported.end_the_game()], [winner])
