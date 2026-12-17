@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -11,11 +12,20 @@ from unittest.mock import Mock, patch
 import torch
 
 from ai.ai_model import HansaNN
+from game.action_validation import state_fingerprint
 from game.game_config import GameConfiguration, PlayerControl
 from game.game_info import GAME_END_SCORE, Game
 from game.persistence import load_game, save_game
 from notation.review import suggestions
-from tools.capture_close_calls import candidate_record, late_game_reasons, main, run
+from tools.capture_close_calls import (
+    candidate_record,
+    capture_evaluation_step,
+    late_game_reasons,
+    main,
+    run,
+)
+from training.evaluation_records import save_evaluation_record
+from training.near_term_win import generate_near_term_win
 
 
 class FrozenQ:
@@ -332,6 +342,133 @@ class CaptureCloseCallTests(unittest.TestCase):
             },
         )
         self.assertEqual([a["raw_q"] for a in candidates[0]["actions"][:2]], [23, 21])
+
+    def test_completed_evaluation_cli_reconstructs_one_exact_pre_action_position(self):
+        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        full_trace = witness.action_indices
+        step = len(full_trace) - 1
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            record = self._archive(root, witness.game, full_trace)
+            start = next((root / "archive" / "starts").glob("*.hansa"))
+            expected = load_game(start, restore_ai_model=False)
+            expected.set_interactive_errors(False)
+            for index in full_trace[:step]:
+                expected.apply_ai_action(index)
+            model = FrozenQ(expected)
+            model.load_model, model.eval = Mock(), Mock()
+            weights = root / "synthetic.pth"
+            weights.write_bytes(b"stub model")
+            output = root / "captures"
+            with patch("ai.ai_model.HansaNN", return_value=model):
+                result = main(
+                    [
+                        "--evaluation-record",
+                        str(record),
+                        "--after-interactions",
+                        str(step),
+                        "--output",
+                        str(output),
+                        "--engine-revision",
+                        "a" * 40,
+                        "--trusted-mature-model",
+                        str(weights),
+                        "--max-q-gap",
+                        "2",
+                        "--top",
+                        "3",
+                    ]
+                )
+            self.assertEqual(result, 0)
+            (capture,) = output.glob("state-*/capture.json")
+            actual = load_game(capture.with_name("position.hansa"), restore_ai_model=False)
+            # Round-trip the independently replayed position through the same save normalizer.
+            expected = load_game(
+                save_game(expected, root / "expected.hansa"), restore_ai_model=False
+            )
+            self.assertEqual(state_fingerprint(actual), state_fingerprint(expected))
+            self.assertIn(
+                full_trace[step],
+                [index for index, legal in enumerate(actual.ai_action_mask()) if legal],
+            )
+            metadata = json.loads(capture.read_text())
+            self.assertEqual(
+                metadata["source_evaluation"],
+                {
+                    "record": record.name,
+                    "archive_sha256": hashlib.sha256(record.read_bytes()).hexdigest(),
+                    "start_sha256": start.stem,
+                    "after_interactions": step,
+                },
+            )
+            expected_q = {
+                index: model.output[0][index].item()
+                for index, legal in enumerate(expected.ai_action_mask())
+                if legal
+            }
+            self.assertEqual(
+                {
+                    a["index"]: a["raw_q"]
+                    for group in metadata["candidates"]
+                    for a in group["actions"]
+                },
+                expected_q,
+            )
+
+    def test_evaluation_bridge_rejects_partial_corrupt_and_mission_inputs_before_scoring(self):
+        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            cut_off = self._archive(root, witness.game, witness.action_indices[:-1], "action_limit")
+            false_completion = self._archive(root, witness.game, witness.action_indices[:-1])
+            corrupt = self._archive(root, witness.game, witness.action_indices)
+            corrupt.write_bytes(corrupt.read_bytes()[:-8])
+            mission = self._archive(root, Game(1, 3, seed=5, use_mission_cards=True), ())
+            model = Mock()
+            for path, error, text in (
+                (cut_off, ValueError, "requires a completed evaluation"),
+                (false_completion, ValueError, "did not reach"),
+                (corrupt, EOFError, "end-of-stream"),
+                (mission, ValueError, "hidden Mission Cards"),
+            ):
+                with self.subTest(path=path.name):
+                    output = root / "captures"
+                    with self.assertRaisesRegex(error, text):
+                        capture_evaluation_step(
+                            self.args(output, [], evaluation_record=path, after_interactions=0),
+                            model,
+                            "b" * 64,
+                        )
+                    self.assertFalse(output.exists())
+            model.forward_q.assert_not_called()
+
+    @staticmethod
+    def _archive(root, game, trace, reason="normal"):
+        start = save_game(game, root / "start.hansa")
+        end = deepcopy(game)
+        end.set_interactive_errors(False)
+        for index in trace:
+            end.apply_ai_action(index)
+        trajectory = SimpleNamespace(
+            seat_tiers=[1] * len(game.players),
+            action_trace=trace,
+            final_scores=[player.final_score for player in end.players],
+            winner_indices=[p.order - 1 for p in end.end_the_game()] if end.game_end else [],
+        )
+        row = {
+            "batch#": 1,
+            "game#": 1,
+            "run": "evaluation_mid_late_end",
+            "scenario": "near_score",
+            "map": game.map_num,
+            "player_count": len(game.players),
+            "evaluation_suite_version": "test",
+            "state_seed": game.seed,
+            "action_seed": 1,
+            "retry_count": 0,
+            "completion_reason": reason,
+        }
+        return save_evaluation_record(root / "archive", start, trajectory, row)
 
     def test_invalid_state_writes_no_record_and_missing_mature_model_gate_stops(self):
         game = Game(1, 4, seed=5)

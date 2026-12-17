@@ -1,8 +1,8 @@
 # Close-call capture pilot (#13)
 
 Run the collector on already-saved, trusted `.hansa` positions from a clean
-checkout. It never starts a game, applies a move, or modifies training or the
-fixed evaluation suite. Supply **only your own trusted model and trusted saves**:
+checkout. Saved-position scoring never plays a choice or modifies training or
+the fixed evaluation suite. Supply **only your own trusted model and trusted saves**:
 their loaders are not sandboxed. Keep the model file unchanged while the
 collector runs. Passing `--trusted-mature-model` is your
 explicit approval of the checkpoint's maturity; the pilot does not infer
@@ -44,6 +44,17 @@ still counts eligible repeats within that input budget, but neither scores nor
 saves new positions. Invalid inputs or existing records are skipped and
 reported; a nonzero exit reports at least one failure.
 
+To inspect a known replay decision instead, substitute
+`--evaluation-record game-N-ID.json.gz --after-interactions N` for the save
+argument. `N=0` selects the starting position; other values select the position
+before interaction N+1. Keep the evaluation archive's original `starts/`
+directory alongside its batch directories. This mode first replays the whole
+game to verify terminal scores and winners, then reconstructs just the selected
+position. Unfinished, corrupt, and Mission Card games are rejected; full saves
+would reveal hidden cards. The capture adds the archive SHA-256, start SHA-256,
+and interaction offset. The existing caps, late-position filter, and dedup
+still apply. Keep captures outside training and the fixed evaluation suite.
+
 No in-training capture, automatic maturity estimation, optional-module
-counterfactuals, replay branching, corpus integration, or rollout evaluation
+counterfactuals, replay branching, HTN corpus ingestion, or rollout evaluation
 is included in this pilot.
