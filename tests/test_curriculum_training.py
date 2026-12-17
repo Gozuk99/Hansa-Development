@@ -1,6 +1,7 @@
 import csv
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime
 import json
 from pathlib import Path
 import random
@@ -40,7 +41,12 @@ from training.self_play import (
 )
 from training.targeted_state_generator import StateGenerationError
 from tests.action_helpers import evaluation_state
-from tools.run_curriculum_training import parse_args as parse_curriculum_args
+from tools.run_curriculum_training import (
+    evaluation_sleep_callback,
+    evaluation_sleep_window_open,
+    parse_args as parse_curriculum_args,
+    sleep_computer,
+)
 
 
 VALIDATION_STATE = evaluation_state("map1_3p_near_score")
@@ -505,6 +511,34 @@ class CurriculumTrainingTests(unittest.TestCase):
     def test_shadow_filter_audit_cli_is_disabled_by_default_and_opt_in(self):
         self.assertFalse(parse_curriculum_args([]).shadow_filter_audit)
         self.assertTrue(parse_curriculum_args(["--shadow-filter-audit"]).shadow_filter_audit)
+
+    def test_evaluation_sleep_schedule_is_enabled_by_default_and_can_be_disabled(self):
+        self.assertFalse(parse_curriculum_args([]).disable_evaluation_sleep)
+        self.assertTrue(
+            parse_curriculum_args(["--disable-evaluation-sleep"]).disable_evaluation_sleep
+        )
+        self.assertFalse(evaluation_sleep_window_open(datetime(2026, 1, 1, 10, 59, 59)))
+        self.assertTrue(evaluation_sleep_window_open(datetime(2026, 1, 1, 11, 0)))
+        self.assertTrue(evaluation_sleep_window_open(datetime(2026, 1, 1, 11, 59, 59)))
+        self.assertFalse(evaluation_sleep_window_open(datetime(2026, 1, 1, 12, 0)))
+
+    def test_sleep_callback_only_arms_on_windows_unless_disabled(self):
+        with mock.patch("tools.run_curriculum_training.sys.platform", "linux"):
+            self.assertIsNone(evaluation_sleep_callback(False))
+        with mock.patch("tools.run_curriculum_training.sys.platform", "win32"):
+            self.assertIsNone(evaluation_sleep_callback(True))
+            self.assertIs(evaluation_sleep_callback(False), evaluation_sleep_window_open)
+
+    @mock.patch("tools.run_curriculum_training.sys.platform", "win32")
+    @mock.patch("tools.run_curriculum_training.ctypes.WinDLL", create=True)
+    def test_scheduled_sleep_requests_suspend_not_hibernate_or_shutdown(self, win_dll):
+        set_suspend_state = win_dll.return_value.SetSuspendState
+        set_suspend_state.return_value = True
+
+        sleep_computer()
+
+        win_dll.assert_called_once_with("PowrProf.dll", use_last_error=True)
+        set_suspend_state.assert_called_once_with(False, False, False)
 
     def test_saved_game_numbers_are_compact_but_preserve_gaps(self):
         self.assertEqual(_format_game_numbers([16, 17, 18, 19, 20]), "16-20")
@@ -1576,6 +1610,34 @@ class CurriculumTrainingTests(unittest.TestCase):
                 rows = list(csv.DictReader(source))
             self.assertEqual(len(rows), 4)
             self.assertEqual([row["batch#"] for row in rows], ["1", "1", "2", "2"])
+
+    def test_scheduled_stop_waits_for_evaluation_and_final_batch_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            runner = self.runner(root, trainer, iterations=3)
+            runner.stop_after_evaluation_callback = lambda: True
+            messages = []
+            runner.progress_callback = messages.append
+
+            state = runner.run()
+
+            self.assertTrue(runner.stopped_after_evaluation)
+            self.assertEqual(trainer.evaluation_calls, [False, True])
+            self.assertEqual(trainer.update_calls, 1)
+            self.assertEqual(trainer.checkpoint_calls, 2)
+            self.assertEqual(state, trainer.saved_curriculum_state)
+            self.assertEqual(state["batch_number"], 1)
+            with (root / "results.csv").open(newline="", encoding="utf-8") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual(
+                [row["run"] for row in rows],
+                ["training_end_zero_epsilon", "evaluation_mid_late_end"],
+            )
+            self.assertEqual(list((root / "states").iterdir()), [])
+            self.assertTrue(
+                any("no additional training batch will start" in message for message in messages)
+            )
 
     def test_long_batch_saves_after_each_model_update_group(self):
         with tempfile.TemporaryDirectory() as directory:

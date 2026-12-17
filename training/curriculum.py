@@ -624,6 +624,7 @@ class CurriculumRunner:
         evaluation_suite_directory="training_data/generated/evaluation",
         backup_directory="training_output/backups",
         progress_callback=None,
+        stop_after_evaluation_callback=None,
     ):
         self.trainer = trainer
         self.config = config
@@ -636,6 +637,8 @@ class CurriculumRunner:
         self.evaluation_suite_directory = Path(evaluation_suite_directory)
         self.backup_directory = Path(backup_directory)
         self.progress_callback = progress_callback
+        self.stop_after_evaluation_callback = stop_after_evaluation_callback
+        self.stopped_after_evaluation = False
         self._captured_errors = set()
         self._latest_descriptor = None
         saved = trainer.curriculum_state or {}
@@ -1754,6 +1757,7 @@ class CurriculumRunner:
         return True
 
     def run(self):
+        self.stopped_after_evaluation = False
         for run_batch_index in range(self.config.iterations):
             self.run_batch_number = run_batch_index + 1
             stage = self.config.stages[self.stage_index]
@@ -1782,6 +1786,10 @@ class CurriculumRunner:
                     evaluation_trajectories,
                     evaluation_unfinished,
                 ) = self._collect_evaluation(stage, batch_directory)
+                stop_after_evaluation = (
+                    self.stop_after_evaluation_callback is not None
+                    and self.stop_after_evaluation_callback()
+                )
                 if self._should_promote(
                     training_rows,
                     evaluation_rows,
@@ -1804,6 +1812,12 @@ class CurriculumRunner:
                 )
                 self._append_csv(evaluation_rows)
                 self._report("Saved final batch progress and evaluation result")
+                if stop_after_evaluation:
+                    self.stopped_after_evaluation = True
+                    self._report(
+                        "Scheduled stop requested after evaluation; "
+                        "no additional training batch will start"
+                    )
             except Exception as error:
                 if id(error) not in self._captured_errors and not isinstance(
                     error, ActionLimitExceeded | CurriculumRunError
@@ -1812,4 +1826,6 @@ class CurriculumRunner:
                 raise
             else:
                 shutil.rmtree(batch_directory)
+            if self.stopped_after_evaluation:
+                break
         return self._curriculum_state()
