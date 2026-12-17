@@ -1,4 +1,4 @@
-"""Render an even opening and clearly labeled rule-based win outlook."""
+"""Render the public score outlook or a verified finish."""
 
 import pygame
 
@@ -33,20 +33,15 @@ def draw_win_odds(canvas, font, game, *, opening, status="unavailable", result=N
         first_row = 81
         values = list(zip(game.players, finish.final_scores, strict=True))
     elif result is not None:
-        label("Win outlook", 9, 12)
-        label(f"{result.completed} rule games", 9, 33)
-        leaders = sorted(result.shares, reverse=True)
-        close = leaders[0] - leaders[1] <= 2 / result.completed
-        label("Close lead" if close else "Rough estimate", 9, 54)
-        label("– = no wins seen", 9, 75)
-        first_row = 100
+        label("Score outlook", 9, 12)
+        label("Public points only", 9, 33)
         values = [
             (player, len(game.players) * share)
             for player, share in zip(game.players, result.shares, strict=True)
         ]
     else:
         label("Win outlook", 9, 12)
-        label("Estimating…" if status == "running" else "Unavailable", 9, 33)
+        label("Checking finish…" if status == "running" else "Unavailable", 9, 33)
         values = [(player, None) for player in game.players]
 
     values.sort(
@@ -69,5 +64,5 @@ def draw_win_odds(canvas, font, game, *, opening, status="unavailable", result=N
             elif opening:
                 value_text = f"{value:.1f}"
             else:
-                value_text = f"~{value:.1f}" if value else "–"
+                value_text = f"{value:.2f}"
             label(value_text, 90, y)
