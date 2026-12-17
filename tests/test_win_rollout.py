@@ -10,6 +10,7 @@ from game.win_rollout import (
     LiveRollouts,
     RolloutResult,
     analyze_position,
+    partial_upgrade_adjustment,
     score_outlook,
     snapshot_for_rollout,
 )
@@ -87,7 +88,11 @@ class WinRolloutTests(TestCase):
         self.assertEqual(tuple(p.score for p in game.players), (0, 0, 0))
         scores = game.projected_scores()
         self.assertEqual(scores, (6, 9, 3))
-        self.assertEqual(score_outlook(game, 0).shares, (1 / 3, 1 / 2, 1 / 6))
+        shares = score_outlook(game, 0).shares
+        self.assertGreater(shares[1], shares[0])
+        self.assertGreater(shares[0], shares[2])
+        for share, points in zip(shares, scores, strict=True):
+            self.assertLessEqual(abs(3 * (share - points / sum(scores))), 0.1)
 
     def test_a_verified_finish_overrides_score_outlook(self):
         game = generate_near_term_win(14_000_042, max_attempts=2).game
@@ -100,3 +105,30 @@ class WinRolloutTests(TestCase):
         self.assertEqual(result.finish.final_scores, (26, 30, 26))
         self.assertEqual(game.projected_scores(), (26, 29, 26))
         self.assertFalse(game.game_end)
+
+    def test_partial_actions_improves_outlook_without_changing_points(self):
+        game = create_headless_game(1, 3, 124)
+        self.assertEqual(game.projected_scores(), (0, 0, 0))
+        self.assertEqual(score_outlook(game, 0).shares, (1 / 3,) * 3)
+        player = game.players[0]
+        self.assertEqual(player.actions, 2)
+        player.perform_upgrade("Actions")
+        self.assertEqual(player.actions, 3)
+        self.assertEqual(game.projected_scores(), (0, 0, 0))
+        shares = score_outlook(game, 1).shares
+        self.assertGreater(shares[0], shares[1])
+        self.assertNotEqual(f"{shares[0] * 3:.2f}", f"{shares[1] * 3:.2f}")
+        self.assertAlmostEqual(sum(shares), 1)
+        self.assertTrue(all(share >= 0 for share in shares))
+        player.perform_upgrade("Keys")
+        self.assertEqual(partial_upgrade_adjustment(player), 0.05)
+        while player.actions != 5:
+            player.perform_upgrade("Actions")
+        self.assertEqual(partial_upgrade_adjustment(player), 0)
+
+    def test_partial_upgrade_credit_is_capped(self):
+        game = create_headless_game(1, 3, 124)
+        player = game.players[0]
+        for upgrade in ("Actions", "Book", "Bank"):
+            player.perform_upgrade(upgrade)
+        self.assertEqual(partial_upgrade_adjustment(player), 0.1)

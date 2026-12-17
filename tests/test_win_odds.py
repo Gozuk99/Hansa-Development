@@ -54,7 +54,7 @@ class WinOddsTests(TestCase):
         sample = RolloutResult(1, 0, 0, (0.25, 0.5, 0.25))
         draw_win_odds(window.display.canvas, font, game, opening=False, result=sample)
         labels = [call.args[0] for call in font.render.call_args_list]
-        self.assertEqual(labels[:2], ["Score outlook", "Public points only"])
+        self.assertEqual(labels[:2], ["Score outlook", "Public points"])
         self.assertEqual(labels[3::2], ["1.50", "0.75", "0.75"])
         self.assertFalse(any("%" in label for label in labels))
 
