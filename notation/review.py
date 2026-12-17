@@ -69,11 +69,10 @@ def suggestions(game, model, count):
     return ranked[:count]
 
 
-def ranked_action_values(game, model):
+def ranked_action_values(game, model, *, observation=None):
     """Return ranked semantic choices and their raw per-index Q values from one pass."""
     import torch
 
-    from ai.observation_encoder import ObservationEncoder
     from training.self_play import (
         action_phase_selection_groups,
         move_workflow_exploration_categories,
@@ -81,7 +80,10 @@ def ranked_action_values(game, model):
 
     if game.game_end:
         return [], []
-    observation = ObservationEncoder().build(game)
+    if observation is None:
+        from ai.observation_encoder import ObservationEncoder
+
+        observation = ObservationEncoder().build(game)
     legal = tuple(observation.legal_action_mask.nonzero().flatten().tolist())
     groups = None
     if game.turn_phase == TurnPhase.ACTIONS:
