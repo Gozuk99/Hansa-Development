@@ -47,8 +47,11 @@ these values are diagnostics and do not add or change any reward.
 By default it runs five learning games followed by the complete fixed evaluation
 suite. Set the learning games per batch with `--iterations`; use `--batch` to
 repeat that entire learning-and-evaluation cycle.
-The model learns after every collected learning trajectory, including penalized
-no-replacement-route failures. Training uses one 256-decision update per sampled
+The model learns only after a game reaches a rules-defined ending. A game that
+ends on the last allowed interaction counts; an unfinished timeout, deadlock,
+or aborted game supplies no training decisions or updates. Failed attempts are
+diagnostic only. If no attempt finishes within the retry budget, the run stops
+without counting that slot as completed. Training uses one 256-decision update per sampled
 block: mid, late, and end games use at most four blocks (1,024 decisions),
 while generated early games use at most 4,096 decisions. CSV coverage columns record the
 trajectory and sampled decision counts. Early

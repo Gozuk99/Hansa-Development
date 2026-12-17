@@ -173,6 +173,10 @@ class BalancedCurriculumRunner(CurriculumRunner):
         state["training_generation_number"] = self.training_generation_number
         return state
 
+    def _record_completed_training_game(self):
+        super()._record_completed_training_game()
+        self.training_generation_number += 1
+
     def _configuration_for_game(self):
         block, index = divmod(self.training_generation_number, len(CONFIGURATIONS))
         configurations = list(CONFIGURATIONS)
@@ -280,8 +284,6 @@ class BalancedCurriculumRunner(CurriculumRunner):
                 starting_bonus_marker_routes=_starting_bonus_marker_routes(game),
             )
             self._latest_descriptor = descriptor
-            if is_training_generation:
-                self.training_generation_number += 1
             return descriptor
 
         use_missions, use_favour, marker_setup = _select_optional_modules(rng, map_num)
@@ -365,6 +367,4 @@ class BalancedCurriculumRunner(CurriculumRunner):
             getattr(generated, "starting_development_by_seat", ()),
         )
         self._latest_descriptor = descriptor
-        if is_training_generation:
-            self.training_generation_number += 1
         return descriptor
