@@ -10,19 +10,25 @@ preserves learned weights and optimizer progress while hiding opponents'
 face-down used-marker identities. The next save records version 2; unrelated
 schema mismatches remain rejected.
 
-Run one complete local curriculum iteration with:
+## Start or resume training
+
+Run from the repo root. This trains on the computer running the command.
 
 ```powershell
 python tools/run_curriculum_training.py
 ```
 
-The command generates temporary states, collects tiered training games, updates
-the shared model between collected learning trajectories, evaluates without updates on a fixed
-suite of positions, saves resumable training state to
-`training_output/curriculum/training_checkpoint.pth`, exports the successfully
-trained playable model to `hansa_nn_model.pth`, and appends graphable results to
-`training_output/curriculum/results.csv`. It does not call Codex, OpenAI, or any
-other external AI service.
+- **Start:** If there is no training checkpoint or results file, the runner starts from `hansa_nn_model.pth` if present, or initializes a new model.
+- **Resume:** Run the same command with the same settings and output paths. Resume requires a completed checkpoint and its matching results CSV. You cannot resume halfway through a batch. See [Recover an interrupted run](#recover-an-interrupted-run) if either file is incomplete or they do not match.
+- **Start separately:** Choose a new checkpoint path to keep your existing run unchanged. The runner puts the new outputs beside that checkpoint and uses the default playable model as a starting point if available.
+
+  ```powershell
+  python tools/run_curriculum_training.py --checkpoint training_output/experiment/checkpoint.pth
+  ```
+
+The default is one batch of five completed learning games, followed by fixed evaluation games that do not update the model. Use `--iterations` for completed learning games per batch and `--batch` for the number of batches. Use `--help` for other settings.
+
+The default run writes its checkpoint and `results.csv` under `training_output/curriculum/` and its playable model to `hansa_nn_model.pth`. It does not call Codex, OpenAI, or any external AI service.
 
 Progress is printed as each training and evaluation game finishes, followed by
 the latest loss and the locations of the playable model and results file.
@@ -44,9 +50,6 @@ fixed evaluation games by batch and applies its existing map and player filters.
 Early-game evaluation is reported separately from the established fixed suite;
 these values are diagnostics and do not add or change any reward.
 
-By default it runs five learning games followed by the complete fixed evaluation
-suite. Set the learning games per batch with `--iterations`; use `--batch` to
-repeat that entire learning-and-evaluation cycle.
 The model learns only after a game reaches a rules-defined ending. A game that
 ends on the last allowed interaction counts; an unfinished timeout, deadlock,
 or aborted game supplies no training decisions or updates. Failed attempts are
@@ -79,10 +82,6 @@ learning games by default), the runner saves its
 recovery data, exports the playable model, and adds those games to the CSV. It
 saves the final recovery information and evaluation rows after the suite, but
 does not rewrite the unchanged playable model.
-The command automatically resumes interrupted training when recovery information
-exists; otherwise it starts from the current playable model.
-The command has no option that deletes or resets the checkpoint, playable model,
-or CSV history.
 
 On Windows, if an evaluation suite finishes between 11:00 AM (inclusive)
 and noon (exclusive) local time, the CLI saves the batch, stops training
@@ -142,13 +141,14 @@ early benchmark, remains capped at 10,000 so timeout rates stay comparable.
 Action counts and completion reasons show whether an early game finished during
 the extra 5,000 interactions or still timed out at 15,000. Promotion considers
 invalid actions, unfinished games, fixed-state evaluation completion, Tier 1
-performance, and rolling loss. Action-limit failures retain their accumulated
-training signal; diagnostic bundles are preserved under
+performance, and rolling loss. Unfinished games do not train the model. The default run keeps diagnostic files under
 `training_data/failures/`.
 
 Normal runs retain only high-level generation, play, and learning timers. Pass
 `--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
 metrics for a diagnostic run; detailed profiling is disabled by default.
+
+## Recover an interrupted run
 
 The runner stages a verified recovery snapshot after each completed training and
 evaluation batch. The newest two `training_output/backups/batch_XXXX/` directories
