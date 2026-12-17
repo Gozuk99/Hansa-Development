@@ -73,10 +73,13 @@ def _play_witness(game, route_slot, origins):
     return None
 
 
-def generate_near_term_win(seed, *, capacity=4, max_attempts=60):
-    """Build one Base-map, 3-player 19–19 witness with Income as a distractor."""
+def generate_near_term_win(seed, *, capacity=4, player_count=3, max_attempts=60):
+    """Build a tied 19-point Base-map witness with Income as a distractor."""
     if capacity not in (2, 3, 4, 5) or max_attempts < 1:
         raise ValueError("capacity must be 2–5 and max_attempts must be positive")
+
+    if player_count not in (3, 4, 5):
+        raise ValueError("player_count must be 3–5")
 
     for attempt in range(max_attempts):
         attempt_seed = seed + attempt * 1_000_003
@@ -85,7 +88,7 @@ def generate_near_term_win(seed, *, capacity=4, max_attempts=60):
                 BalancedGenerationRequest(
                     seed=attempt_seed,
                     map_num=1,
-                    player_count=3,
+                    player_count=player_count,
                     ending_condition=EndingCondition.NEAR_SCORE,
                     score_range=(19, 19),
                     bonus_markers_remaining=3,

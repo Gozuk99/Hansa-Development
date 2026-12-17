@@ -132,22 +132,38 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(window.rng.getstate(), rng_state)
         self.assertIsNone(game.ai_model)
 
-    def test_human_suggestion_checks_repo_checkpoint_and_reuses_the_game_model(self):
+    def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
         game.ai_model = object()
         window = GameWindow.__new__(GameWindow)
         window.game = game
         window.suggestion_model = None
+        with (
+            patch("drawing.game_window.ai_model_path", side_effect=ValueError) as lookup,
+            patch("drawing.game_window.HansaNN") as construct,
+            patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
+        ):
+            window.suggest_move([1])
+        lookup.assert_not_called()
+        construct.assert_not_called()
+        rank.assert_called_once_with(game.ai_model, [1])
+        self.assertIs(window.suggestion_model, game.ai_model)
+
+    def test_human_suggestion_loads_the_repo_checkpoint_when_needed(self):
+        window = GameWindow.__new__(GameWindow)
+        window.game = GameConfiguration(map_num=1, seed=124).create_game()
+        window.suggestion_model = None
         expected = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
         with (
-            patch("drawing.game_window.Path.is_file", autospec=True, return_value=True) as exists,
+            patch("game.game_config.Path.is_file", autospec=True, return_value=True) as exists,
             patch("drawing.game_window.HansaNN") as construct,
             patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
         ):
             window.suggest_move([1])
         exists.assert_called_once_with(expected)
-        construct.assert_not_called()
-        rank.assert_called_once_with(game.ai_model, [1])
+        model = construct.return_value
+        model.load_model.assert_called_once_with(expected)
+        rank.assert_called_once_with(model, [1])
 
     def test_human_suggestion_requires_checkpoint_and_stays_hidden_for_ai_or_finished(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
@@ -155,7 +171,7 @@ class DrawingTests(unittest.TestCase):
         window.game = game
         window.suggestion_model = None
         with (
-            patch("drawing.game_window.Path.is_file", return_value=False) as available,
+            patch("drawing.game_window.ai_model_path", side_effect=ValueError) as available,
             patch("drawing.game_window.HansaNN") as model,
         ):
             window.suggest_move([1])

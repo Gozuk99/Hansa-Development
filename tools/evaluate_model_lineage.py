@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai.ai_model import SHARED_MODEL_FILE, HansaNN  # noqa: E402
+from tools.evaluation_suite import suite_fingerprint  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
     ACTION_SEED_OFFSET,
@@ -691,14 +692,10 @@ def _read_csv(path, fields):
 def _lineage_run_config(
     evaluation_suite, entries, *, evaluation_rotation, standard_limit, head_to_head_limit
 ):
-    suite = Path(evaluation_suite)
-    digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8"))
-    for entry in entries:
-        for field in ("save_file", "metadata_file"):
-            digest.update(bytes.fromhex(_sha256(suite / entry[field])))
+    fingerprint, _ = suite_fingerprint(evaluation_suite, entries)
     return {
         "summary_metrics_version": 2,
-        "evaluation_suite_sha256": digest.hexdigest(),
+        "evaluation_suite_sha256": fingerprint,
         "evaluation_rotation": evaluation_rotation,
         "standard_limit": standard_limit,
         "head_to_head_limit": head_to_head_limit,

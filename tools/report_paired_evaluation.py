@@ -3,7 +3,10 @@
 This analyzes one opponent and selection mode; it never runs a game. A tied
 final score receives the midrank, regardless of game-rule victory tiebreakers.
 Only complete mirrored pairs count; results are conditional on completion,
-not a promotion decision or evidence of coverage of the planned suite.
+not a promotion decision. Use --holdout-manifest to verify planned coverage,
+bind results to the lineage suite fingerprint, and suppress metrics for an
+incomplete holdout. This checks disjointness from v11 monitoring, not exposure
+to training or prior tuning; lock the suite before selecting the candidate.
 
 Example:
     python tools/report_paired_evaluation.py game_details.csv --archive v9 --mode T0
@@ -14,11 +17,50 @@ import csv
 import json
 from pathlib import Path
 from statistics import mean
+import sys
 
 
-def report(rows, archive, mode):
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.evaluation_suite import suite_fingerprint  # noqa: E402
+
+
+def _suite_identity(manifest):
+    entries = [
+        entry
+        for entry in json.loads(manifest.read_text(encoding="utf-8"))
+        if entry.get("evaluation_set", "mid_late_end") in {"fresh", "mid_late_end"}
+    ]
+    fingerprint, saves = suite_fingerprint(manifest.resolve().parent, entries)
+    return entries, fingerprint, {entry["seed"] for entry in entries}, saves
+
+
+def holdout_plan(manifest, monitoring_manifest, run_config):
+    """Verify the planned suite's coverage, disjointness, and recorded fingerprint."""
+    entries, fingerprint, seeds, game_hashes = _suite_identity(manifest)
+    monitoring, _, monitor_seeds, monitor_games = _suite_identity(monitoring_manifest)
+    if not monitoring or seeds & monitor_seeds or game_hashes & monitor_games:
+        raise ValueError("Holdout must be disjoint from the monitoring suite in seeds and saves")
+    expected = {entry["name"]: entry for entry in entries}
+    if not len(entries) == len(expected) == len(seeds) == len(game_hashes):
+        raise ValueError("Holdout must not reuse fixture names, seeds or saves")
+    strata = {(entry["map_num"], entry["player_count"]) for entry in entries}
+    if strata != {(map_num, players) for map_num in (1, 2, 3) for players in (3, 4, 5)}:
+        raise ValueError("Holdout must cover all nine map/player-count combinations")
+    config = json.loads(run_config.read_text(encoding="utf-8"))
+    if config.get("evaluation_suite_sha256") != fingerprint or "head_to_head_limit" not in config:
+        raise ValueError("Lineage run does not identify the exact holdout suite")
+    if config["head_to_head_limit"] is not None:
+        raise ValueError("A limited head-to-head run cannot verify holdout coverage")
+    return expected
+
+
+def report(rows, archive, mode, *, expected=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
+    current_models = set()
     for row in rows:
         if (row["comparison"], row["selection_mode"], row["archived_model"]) != (
             "head_to_head",
@@ -27,12 +69,31 @@ def report(rows, archive, mode):
         ):
             continue
         state = row["evaluation_state"]
+        if expected is not None:
+            current_models.add(row["current_model"])
         by_state.setdefault(state, []).append(row)
-    if not by_state:
+    if not by_state and expected is None:
         raise ValueError(f"No {mode} head-to-head results for archive {archive!r}")
 
+    if expected is not None and (
+        len(current_models) > 1 or any(not name for name in current_models)
+    ):
+        raise ValueError("Holdout rows must identify one current model")
+    missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
     for state, pair in by_state.items():
+        if expected is not None:
+            if state not in expected:
+                raise ValueError(f"{state}: not in the holdout manifest")
+            entry = expected[state]
+            fields = (
+                ("state_seed", entry["seed"]),
+                ("map", entry["map_num"]),
+                ("player_count", entry["player_count"]),
+                ("evaluation_set", entry.get("evaluation_set", "mid_late_end")),
+            )
+            if any(str(row[field]) != str(value) for row in pair for field, value in fields):
+                raise ValueError(f"{state}: result does not match its holdout fixture")
         if len(pair) == 1:
             incomplete.append(state)
             continue
@@ -83,15 +144,23 @@ def report(rows, archive, mode):
         margins.append(mean(pair_margins))
         ranks.append(mean(pair_ranks))
 
-    return {
+    eligible = bool(margins) and (expected is None or not (missing or incomplete))
+    result = {
         "archive": archive,
         "mode": mode,
         "recorded_pairs": len(by_state),
         "complete_pairs": len(margins),
         "incomplete_states": sorted(incomplete),
-        "mean_score_margin_per_seat": mean(margins) if margins else None,
-        "mean_current_normalized_score_rank": mean(ranks) if ranks else None,
+        "mean_score_margin_per_seat": mean(margins) if eligible else None,
+        "mean_current_normalized_score_rank": mean(ranks) if eligible else None,
     }
+    if expected is not None:
+        result.update(
+            expected_pairs=len(expected),
+            missing_states=missing,
+            coverage_complete=eligible,
+        )
+    return result
 
 
 def main(argv=None):
@@ -99,10 +168,25 @@ def main(argv=None):
     parser.add_argument("details", type=Path, help="Lineage game_details.csv")
     parser.add_argument("--archive", required=True)
     parser.add_argument("--mode", required=True)
+    parser.add_argument("--holdout-manifest", type=Path)
+    parser.add_argument(
+        "--monitoring-manifest",
+        type=Path,
+        default=ROOT / "training_data/generated/evaluation/manifest.json",
+    )
     args = parser.parse_args(argv)
     try:
+        expected = (
+            holdout_plan(
+                args.holdout_manifest,
+                args.monitoring_manifest,
+                args.details.with_name("run_config.json"),
+            )
+            if args.holdout_manifest is not None
+            else None
+        )
         with args.details.open(newline="", encoding="utf-8") as source:
-            result = report(csv.DictReader(source), args.archive, args.mode)
+            result = report(csv.DictReader(source), args.archive, args.mode, expected=expected)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(2, f"Cannot report paired evaluation: {error}\n")
     print(json.dumps(result, indent=2))
