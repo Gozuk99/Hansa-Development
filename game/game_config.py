@@ -10,6 +10,7 @@ from pathlib import Path
 from pickle import UnpicklingError
 
 from ai.rank_weights import normalized_rank_weights
+from game.action_groups import group_mean_scores, rank_group_positions
 from game.action_schema import TILE_TYPES
 from game.game_info import Game
 from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
@@ -40,9 +41,9 @@ class PlayerControl(str, Enum):
 
 
 AI_DIFFICULTY_TOP_K = {
-    PlayerControl.EASY: 15,
-    PlayerControl.MEDIUM: 10,
-    PlayerControl.HARD: 5,
+    PlayerControl.EASY: 6,
+    PlayerControl.MEDIUM: 4,
+    PlayerControl.HARD: 2,
     PlayerControl.MAGNUS: 1,
 }
 
@@ -247,8 +248,10 @@ def choose_ranked_ai_action(
     control: PlayerControl,
     rng: random.Random,
     thresholds: dict[PlayerControl, int] | None = None,
+    *,
+    groups: Sequence[tuple[int, ...]] | None = None,
 ) -> int:
-    """Choose from the configured top-k actions, weighted by rank, not by score gaps."""
+    """Rank equivalent legal choices by mean Q, then sample only within top K."""
     control = PlayerControl(control)
     if control.is_human:
         raise ValueError("Cannot choose an AI action for a Human player")
@@ -256,9 +259,14 @@ def choose_ranked_ai_action(
         raise ValueError("At least one ranked legal action is required")
 
     top_k = (thresholds or AI_DIFFICULTY_TOP_K)[control]
-    candidates = sorted(ranked_actions, key=lambda item: item[1], reverse=True)[:top_k]
     if control is PlayerControl.MAGNUS:
-        return candidates[0][0]
+        return max(ranked_actions, key=lambda item: item[1])[0]
 
-    actions = [action for action, _score in candidates]
-    return rng.choices(actions, weights=normalized_rank_weights(len(actions)), k=1)[0]
+    choices = groups or tuple((index,) for index, _ in ranked_actions)
+    if len(choices) == 1:
+        group = choices[0]
+    else:
+        ranked = rank_group_positions(group_mean_scores(dict(ranked_actions), choices), top_k)
+        position = rng.choices(ranked, weights=normalized_rank_weights(len(ranked)), k=1)[0]
+        group = choices[position]
+    return group[0] if len(group) == 1 else group[rng.randrange(len(group))]
