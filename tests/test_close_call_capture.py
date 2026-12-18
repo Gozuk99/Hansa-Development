@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from random import Random
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -215,6 +216,71 @@ class CaptureCloseCallTests(unittest.TestCase):
                 "b" * 64,
             )
             self.assertEqual((result["examined"], result["saved"]), (1, 1))
+
+    def test_capture_cli_ignores_message_flags_only_within_current_run(self):
+        game = Game(1, 3, seed=8, interactive_errors=True)
+        game.players[0].score = GAME_END_SCORE - 1
+        quiet = deepcopy(game)
+        quiet.set_interactive_errors(False)
+        score = deepcopy(quiet)
+        score.players[0].score -= 1
+        rng = deepcopy(quiet)
+        rng.rng.random()
+        controller = Random(1234).getstate()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "captures"
+            variants = (
+                ("ui", game, controller),
+                ("quiet", quiet, controller),
+                ("score", score, controller),
+                ("rng", rng, controller),
+                ("controller", quiet, Random(1235).getstate()),
+            )
+            inputs = [
+                save_game(board, root / f"{name}.hansa", controller_rng_state=state)
+                for name, board, state in variants
+            ]
+            weights = root / "dummy.pth"
+            weights.write_bytes(b"synthetic weights")
+            model = FrozenQ(game)
+            model.load_model, model.eval = Mock(), Mock()
+            options = [
+                "--output",
+                str(output),
+                "--engine-revision",
+                "a" * 40,
+                "--max-q-gap",
+                "1",
+                "--trusted-mature-model",
+                str(weights),
+            ]
+            with patch("ai.ai_model.HansaNN", return_value=model):
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(main([*(str(path) for path in inputs), *options]), 0)
+                summary = json.loads(stdout.getvalue())
+                self.assertEqual((summary["saved"], summary["duplicate"]), (4, 1))
+                records = {
+                    row["source_save"]: (row, path.parent / "position.hansa")
+                    for path in output.glob("state-*/capture.json")
+                    for row in [json.loads(path.read_bytes())]
+                }
+                self.assertEqual(
+                    set(records), {"ui.hansa", "score.hansa", "rng.hansa", "controller.hansa"}
+                )
+                recorded_ui, saved_ui = records["ui.hansa"]
+                self.assertEqual(recorded_ui["encounter_count"], 2)
+                self.assertEqual(saved_ui.read_bytes(), inputs[0].read_bytes())
+
+                # A second command must not read or compare unrelated prior saves.
+                with (
+                    patch("tools.capture_close_calls.load_game", wraps=load_game) as loader,
+                    redirect_stdout(io.StringIO()) as stdout,
+                ):
+                    self.assertEqual(main([str(inputs[1]), *options]), 0)
+                loader.assert_called_once()  # the explicitly supplied quiet file only
+                summary = json.loads(stdout.getvalue())
+                self.assertEqual((summary["saved"], summary["duplicate"]), (1, 0))
 
     def test_failed_encounter_publish_does_not_damage_discovery(self):
         game = Game(1, 4, seed=5)
