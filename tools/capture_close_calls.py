@@ -95,29 +95,46 @@ def _message_neutral_position_key(game):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _count_encounter(target, staging, fingerprint, incoming_payload):
+def _read_capture_record(target, fingerprint):
     record_path = target / "capture.json"
     if target.is_symlink() or record_path.is_symlink() or not record_path.is_file():
         raise ValueError("Invalid existing capture record")
-    position = target / "position.hansa"
-    if position.is_symlink() or not position.is_file():
-        raise ValueError("Invalid existing capture position")
-    stored = json.loads(position.read_text(encoding="utf-8"))
-    # The incoming payload was already verified by load_game; compare the actual
-    # encoded bytes rather than trusting the stored header's claimed digest.
-    if not isinstance(stored, dict) or stored.get("payload") != incoming_payload:
-        raise ValueError("Existing capture position does not match its verified payload")
-    load_game(position, restore_ai_model=False)  # Also validate the stored save's envelope.
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if not isinstance(record, dict) or record.get("state_payload_sha256") != fingerprint:
         raise ValueError("Existing capture does not match the position fingerprint")
     count = record.get("encounter_count", 1)
     if type(count) is not int or count < 1:
         raise ValueError("Invalid existing capture encounter count")
+    return record_path, record, count
+
+
+def _count_encounter(target, staging, fingerprint, incoming_payload):
+    record_path, record, count = _read_capture_record(target, fingerprint)
+    position = target / "position.hansa"
+    if position.is_symlink() or not position.is_file():
+        raise ValueError("Invalid existing capture position")
+    if incoming_payload is not None:
+        stored = json.loads(position.read_text(encoding="utf-8"))
+        # Exact matches reuse the already verified incoming bytes.
+        if not isinstance(stored, dict) or stored.get("payload") != incoming_payload:
+            raise ValueError("Existing capture position does not match its verified payload")
+    load_game(position, restore_ai_model=False, expected_payload_sha256=fingerprint)
     record["encounter_count"] = count + 1
     updated = staging / "capture.json"
     updated.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     updated.replace(record_path)
+
+
+def _selected_capture(output, name):
+    match = re.fullmatch(r"state-([0-9a-f]{64})", name)
+    target = output / name
+    position = target / "position.hansa"
+    if not match or target.is_symlink() or position.is_symlink() or not position.is_file():
+        raise ValueError("Choose a trusted state folder by name inside --output")
+    fingerprint = match[1]
+    _read_capture_record(target, fingerprint)
+    game = load_game(position, restore_ai_model=False, expected_payload_sha256=fingerprint)
+    return _message_neutral_position_key(game), (target, fingerprint, None)
 
 
 def run(args, model, model_sha256, *, source_evaluation=None):
@@ -136,7 +153,12 @@ def run(args, model, model_sha256, *, source_evaluation=None):
         "by_top_two_action_types": Counter(),
     }
     saved_q_gaps = []
-    saved_this_run = {}
+    known_positions = {}
+    selected_key = None
+    match_capture = getattr(args, "match_capture", None)
+    if match_capture is not None:
+        selected_key, capture = _selected_capture(args.output, match_capture)
+        known_positions[selected_key] = capture
     for source in args.saves[: args.max_inputs]:
         summary["examined"] += 1
         # Evaluate and publish the exact same bytes; never reopen a mutable source.
@@ -158,13 +180,16 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                 if not reasons:
                     summary["ineligible"] += 1
                     continue
-                if target.exists() or target.is_symlink():
-                    _count_encounter(target, staging, fingerprint, snapshot["payload"])
-                    summary["duplicate"] += 1
-                    continue
-                key = _message_neutral_position_key(game)
-                if key in saved_this_run:
-                    first_target, first_fingerprint, first_payload = saved_this_run[key]
+                key = _message_neutral_position_key(game) if selected_key is not None else None
+                if key != selected_key or selected_key is None:
+                    if target.exists() or target.is_symlink():
+                        _count_encounter(target, staging, fingerprint, snapshot["payload"])
+                        summary["duplicate"] += 1
+                        continue
+                if key is None:
+                    key = _message_neutral_position_key(game)
+                if key in known_positions:
+                    first_target, first_fingerprint, first_payload = known_positions[key]
                     _count_encounter(first_target, staging, first_fingerprint, first_payload)
                     summary["duplicate"] += 1
                     continue
@@ -220,7 +245,7 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                     json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                 )
                 staging.rename(target)
-                saved_this_run[key] = (target, fingerprint, snapshot["payload"])
+                known_positions[key] = (target, fingerprint, snapshot["payload"])
             except (OSError, ValueError, RuntimeError) as error:
                 print(f"{source.name}: {error}", file=sys.stderr)
                 summary["invalid"] += 1
@@ -474,6 +499,9 @@ def main(argv=None):
     listing.add_argument("--show-capture", type=Path, help="Read one trusted saved capture folder")
     parser.add_argument("--max-archives", type=int, default=10)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--match-capture", help="Count matching copies against one trusted state folder in --output"
+    )
     parser.add_argument("--trusted-mature-model", type=Path)
     parser.add_argument("--engine-revision", help="Exact checked-out Git commit SHA")
     parser.add_argument("--max-q-gap", type=float)
@@ -485,6 +513,10 @@ def main(argv=None):
     parser.add_argument("--max-inputs", type=int, default=50)
     parser.add_argument("--max-states", type=int, default=20)
     args = parser.parse_args(argv)
+    if args.match_capture is not None and (
+        args.show_capture is not None or args.list_late_steps or args.list_close_steps
+    ):
+        parser.error("--match-capture is only for saving or counting captures")
     if args.show_capture is not None:
         if args.saves or any(
             value is not None
