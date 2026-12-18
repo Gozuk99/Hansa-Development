@@ -495,14 +495,14 @@ class ObservationEncoderTests(unittest.TestCase):
                 expected[map_num][1],
             )
 
-    def test_structural_signature_is_not_recomputed_without_invalidation(self):
+    def test_build_structural_template_is_not_recomputed_without_invalidation(self):
         game = self.game()
         encoder = ObservationEncoder()
 
         with mock.patch.object(
             encoder,
-            "_structural_signature",
-            wraps=encoder._structural_signature,
+            "_build_structural_template",
+            wraps=encoder._build_structural_template,
         ) as signature:
             first = encoder.get_game_state(game)
             second = encoder.get_game_state(game)

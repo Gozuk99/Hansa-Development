@@ -1003,6 +1003,145 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 [T0_SELECTION_MODE, T5_SELECTION_MODE],
             )
 
+    def test_resume_recovers_an_interrupted_standard_report_without_duplicate_rows(self):
+        from tools import evaluate_model_lineage as lineage
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "suite"
+            _write_test_evaluation_suite(suite)
+            current = ModelArtifact("current", root / "unused.pth", "model-hash")
+            discovery = (
+                {
+                    "model": "current",
+                    "model_path": str(current.path),
+                    "model_hash": current.sha256,
+                    "status": "ready",
+                    "detail": "",
+                },
+            )
+            row = {
+                "run": "evaluation_mid_late_end",
+                "completed": True,
+                "completion_reason": "20_points",
+                "action_count": 5,
+                "winner_tier": "[1]",
+                "map": 1,
+                "player_count": 3,
+                "state_seed": 42,
+                "action_seed": 42 + ACTION_SEED_OFFSET,
+                "tier_to_seat_assignments": "[1,3,5]",
+                "winner_player": "[1]",
+                "final_player_scores": "[20,11,8]",
+                "retry_count": 0,
+            }
+            with (
+                mock.patch.object(lineage, "discover_models", return_value=((current,), discovery)),
+                mock.patch.object(
+                    lineage, "evaluate_standard_model", return_value=([row], 0, 0.1)
+                ) as evaluate,
+            ):
+                clean, _, _ = run_lineage_evaluation(
+                    evaluation_suite=suite,
+                    output_directory=root / "clean",
+                    progress_callback=None,
+                )
+                summary = "model_summary.csv"
+                details = "game_details.csv"
+
+                def interrupt_summary(path, fields, rows):
+                    if path.name == summary and rows:
+                        raise OSError("interrupted before committing the summary")
+                    return _write_csv(path, fields, rows)
+
+                with (
+                    mock.patch.object(lineage, "_write_csv", side_effect=interrupt_summary),
+                    self.assertRaisesRegex(OSError, "interrupted before committing the summary"),
+                ):
+                    run_lineage_evaluation(
+                        evaluation_suite=suite,
+                        output_directory=root / "interrupted",
+                        progress_callback=None,
+                    )
+                (run,) = (root / "interrupted").iterdir()
+                self.assertEqual((run / details).read_bytes(), (clean / details).read_bytes())
+                self.assertNotEqual((run / summary).read_bytes(), (clean / summary).read_bytes())
+
+                for orphan in (details, summary):
+                    with self.subTest(orphan=orphan):
+                        _write_csv(
+                            run / summary,
+                            SUMMARY_FIELDS,
+                            lineage._read_csv(clean / summary, SUMMARY_FIELDS)
+                            if orphan == summary
+                            else (),
+                        )
+                        _write_csv(
+                            run / details,
+                            GAME_DETAIL_FIELDS,
+                            lineage._read_csv(clean / details, GAME_DETAIL_FIELDS)
+                            if orphan == details
+                            else (),
+                        )
+                        evaluate.reset_mock()
+                        run_lineage_evaluation(
+                            evaluation_suite=suite,
+                            resume_directory=run,
+                            progress_callback=None,
+                        )
+                        evaluate.assert_called_once()
+                        self.assertEqual(
+                            (run / summary).read_bytes(), (clean / summary).read_bytes()
+                        )
+                        self.assertEqual(
+                            (run / details).read_bytes(), (clean / details).read_bytes()
+                        )
+                # A second interruption while repairing a legacy summary must not
+                # commit an old summary alongside newly evaluated details.
+                _write_csv(run / details, GAME_DETAIL_FIELDS, ())
+                replacement = {**row, "action_count": 9}
+                evaluate.return_value = ([replacement], 0, 0.2)
+                with (
+                    mock.patch.object(lineage, "_write_csv", side_effect=interrupt_summary),
+                    self.assertRaisesRegex(OSError, "interrupted before committing the summary"),
+                ):
+                    run_lineage_evaluation(
+                        evaluation_suite=suite,
+                        resume_directory=run,
+                        progress_callback=None,
+                    )
+                self.assertEqual(lineage._read_csv(run / summary, SUMMARY_FIELDS), [])
+                self.assertEqual(
+                    lineage._read_csv(run / details, GAME_DETAIL_FIELDS)[0]["action_count"], "9"
+                )
+                evaluate.reset_mock()
+                run_lineage_evaluation(
+                    evaluation_suite=suite,
+                    resume_directory=run,
+                    progress_callback=None,
+                )
+                evaluate.assert_called_once()
+                self.assertEqual(
+                    lineage._read_csv(run / summary, SUMMARY_FIELDS)[0]["average_actions"], "9.0"
+                )
+                self.assertEqual(len(lineage._read_csv(run / details, GAME_DETAIL_FIELDS)), 1)
+
+                bad_row = {
+                    **lineage._read_csv(clean / details, GAME_DETAIL_FIELDS)[0],
+                    "state_seed": 43,
+                }
+                _write_csv(run / details, GAME_DETAIL_FIELDS, (bad_row,))
+                damaged = (run / details).read_bytes()
+                evaluate.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "incomplete or incompatible"):
+                    run_lineage_evaluation(
+                        evaluation_suite=suite,
+                        resume_directory=run,
+                        progress_callback=None,
+                    )
+                evaluate.assert_not_called()
+                self.assertEqual((run / details).read_bytes(), damaged)
+
     def test_resume_rejects_unverifiable_or_changed_suite_and_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

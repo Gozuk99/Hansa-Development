@@ -1868,6 +1868,7 @@ class CurriculumTrainingTests(unittest.TestCase):
                 temporary_directory=root / "states",
                 failure_directory=root / "failures",
                 evaluation_suite_directory=root / "evaluation",
+                backup_directory=root / "backups",
             )
             messages = []
             runner.progress_callback = messages.append
