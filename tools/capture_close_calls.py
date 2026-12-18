@@ -22,7 +22,12 @@ from ai.observation_schema import observation_schema_metadata  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_info import GAME_END_SCORE  # noqa: E402
-from game.persistence import SAVE_FORMAT_VERSION, load_game, save_game  # noqa: E402
+from game.persistence import (  # noqa: E402
+    SAVE_FORMAT_VERSION,
+    _serialize_snapshot,
+    load_game,
+    save_game,
+)
 from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
 from tools.review_evaluation import replay_record  # noqa: E402
@@ -83,6 +88,13 @@ def candidate_record(game, model, *, top, max_q_gap, min_best_q, encoder=None):
     return {"top_count": top, "top_q_gap": gap, "candidates": candidates}
 
 
+def _message_neutral_position_key(game):
+    quiet = deepcopy(game)
+    quiet.set_interactive_errors(False)
+    payload = _serialize_snapshot(quiet, quiet._saved_controller_rng_state)
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _count_encounter(target, staging, fingerprint, incoming_payload):
     record_path = target / "capture.json"
     if target.is_symlink() or record_path.is_symlink() or not record_path.is_file():
@@ -124,6 +136,7 @@ def run(args, model, model_sha256, *, source_evaluation=None):
         "by_top_two_action_types": Counter(),
     }
     saved_q_gaps = []
+    saved_this_run = {}
     for source in args.saves[: args.max_inputs]:
         summary["examined"] += 1
         # Evaluate and publish the exact same bytes; never reopen a mutable source.
@@ -147,6 +160,12 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                     continue
                 if target.exists() or target.is_symlink():
                     _count_encounter(target, staging, fingerprint, snapshot["payload"])
+                    summary["duplicate"] += 1
+                    continue
+                key = _message_neutral_position_key(game)
+                if key in saved_this_run:
+                    first_target, first_fingerprint, first_payload = saved_this_run[key]
+                    _count_encounter(first_target, staging, first_fingerprint, first_payload)
                     summary["duplicate"] += 1
                     continue
                 if stored >= args.max_states:
@@ -201,6 +220,7 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                     json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                 )
                 staging.rename(target)
+                saved_this_run[key] = (target, fingerprint, snapshot["payload"])
             except (OSError, ValueError, RuntimeError) as error:
                 print(f"{source.name}: {error}", file=sys.stderr)
                 summary["invalid"] += 1
