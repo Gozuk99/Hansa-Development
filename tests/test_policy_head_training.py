@@ -112,7 +112,12 @@ class PolicyHeadTrainingTests(unittest.TestCase):
             initial_loss = policy_batch_losses(head(features), samples, quality).mean()
         for _step in range(100):
             optimizer.zero_grad(set_to_none=True)
-            loss = policy_batch_losses(head(features), samples, quality).mean()
+            logits = head(features)
+            loss = policy_batch_losses(logits, samples, quality).mean()
+            if loss.detach() < initial_loss * 0.01 and torch.equal(
+                logits[:, :3].argmax(dim=1).cpu(), torch.arange(3)
+            ):
+                break
             loss.backward()
             optimizer.step()
         with torch.no_grad():

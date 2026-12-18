@@ -117,6 +117,7 @@ class DrawingTests(unittest.TestCase):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
         window = GameWindow(GameConfiguration(seed=124).create_game())
+        window.clock = Mock()  # Scripted events do not need real-time frame pacing.
 
         def key(code):
             return pygame.event.Event(pygame.KEYDOWN, key=code)
@@ -151,6 +152,7 @@ class DrawingTests(unittest.TestCase):
         self.addCleanup(pygame.display.quit)
         game = GameConfiguration(seed=124).create_game()
         window = GameWindow(game)
+        window.clock = Mock()  # Scripted events do not need real-time frame pacing.
         from game.action_codec import DEFAULT_ACTION_CODEC
         from game.structured_actions import CityInteraction, PieceShape, PostInteraction
 
@@ -258,6 +260,7 @@ class DrawingTests(unittest.TestCase):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
         window = GameWindow(GameConfiguration(seed=124).create_game())
+        window.clock = Mock()  # Scripted events do not need real-time frame pacing.
         window.suggestion_model = object()
         legal = window.legal_actions()
         window.draw_turn_panel(legal)

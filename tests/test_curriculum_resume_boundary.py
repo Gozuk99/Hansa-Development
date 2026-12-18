@@ -1,4 +1,5 @@
 import copy
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -229,9 +230,24 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             runner = self.runner(root, trainer)
             runner.run()
             runner.run()
+            older = runner.backup_directory / "batch_0001"
             newest = runner.backup_directory / "batch_0002"
-            (newest / "results.csv").write_text("changed backup", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "integrity verification: results.csv"):
+            metadata = verify_completed_backup(newest)
+            for filename in ("training_checkpoint.pth", "hansa_nn_model.pth", "results.csv"):
+                with self.subTest(filename=filename):
+                    artifact = newest / filename
+                    original = artifact.read_bytes()
+                    artifact.write_bytes(b"interrupted test copy")
+                    with self.assertRaisesRegex(ValueError, f"integrity verification: {filename}"):
+                        verify_completed_backup(newest)
+                    artifact.write_bytes(original)
+
+            # A valid older CSV with its own checksum still doesn't belong to batch 2.
+            older_metadata = verify_completed_backup(older)
+            shutil.copyfile(older / "results.csv", newest / "results.csv")
+            metadata["results_sha256"] = older_metadata["results_sha256"]
+            (newest / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "mismatched checkpoint and results CSV"):
                 verify_completed_backup(newest)
 
             runner.csv_path.write_text("changed", encoding="utf-8")

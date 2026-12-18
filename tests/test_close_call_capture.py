@@ -862,16 +862,26 @@ class CaptureCloseCallTests(unittest.TestCase):
             )
             self.assertEqual(before, {path.name: path.read_bytes() for path in folder.iterdir()})
 
-            # A valid save from another position must not be mislabeled.
+            # Fail without printing earlier, valid candidates if a later one is illegal.
+            bad_capture = json.loads(before["capture.json"])
+            illegal = next(
+                index for index, enabled in enumerate(game.ai_action_mask()) if not enabled
+            )
+            bad_capture["candidates"][2]["actions"][0]["index"] = illegal
             game.players[0].score -= 1
-            position = save_game(game, folder / "position.hansa")
-            foreign = position.read_bytes()
-            for contents, message in (
-                (foreign, "does not match the expected position"),
-                (b"{not valid JSON", "Could not read saved game"),
+            foreign = save_game(game, root / "foreign.hansa").read_bytes()
+            for changes, message in (
+                ({"position.hansa": foreign}, "does not match the expected position"),
+                ({"position.hansa": b"{not valid JSON"}, "Could not read saved game"),
+                (
+                    {"capture.json": json.dumps(bad_capture).encode()},
+                    "move that is not legal",
+                ),
             ):
                 with self.subTest(message=message):
-                    position.write_bytes(contents)
+                    inputs = before | changes
+                    for name, contents in inputs.items():
+                        (folder / name).write_bytes(contents)
                     with (
                         patch("ai.ai_model.HansaNN") as loader,
                         redirect_stdout(io.StringIO()) as stdout,
@@ -883,7 +893,9 @@ class CaptureCloseCallTests(unittest.TestCase):
                     self.assertEqual(rejected.exception.code, 1)
                     self.assertEqual(stdout.getvalue(), "")
                     self.assertIn(message, errors.getvalue())
-                    self.assertEqual(position.read_bytes(), contents)
+                    self.assertEqual(
+                        {name: (folder / name).read_bytes() for name in inputs}, inputs
+                    )
 
     def test_invalid_state_writes_no_record_and_missing_mature_model_gate_stops(self):
         game = Game(1, 4, seed=5)

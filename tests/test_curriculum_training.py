@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import random
+import shutil
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -1348,20 +1349,19 @@ class CurriculumTrainingTests(unittest.TestCase):
                 (runner.backup_directory / name).mkdir()
             runner.trainer.progress.completed_games = 1_100
 
-            with mock.patch(
-                "training.curriculum.shutil.copy2",
-                side_effect=(None, OSError("simulated interrupted backup")),
-            ):
+            copy_file = shutil.copy2
+
+            def copy_until_checkpoint(source, destination):
+                if Path(destination).name == "training_checkpoint.pth":
+                    self.assertTrue(Path(destination).with_name("hansa_nn_model.pth").is_file())
+                    raise OSError("simulated interrupted backup")
+                return copy_file(source, destination)
+
+            with mock.patch("training.curriculum.shutil.copy2", side_effect=copy_until_checkpoint):
                 with self.assertRaisesRegex(OSError, "simulated interrupted backup"):
                     runner._create_rolling_backup()
 
-            remaining = {
-                path.name
-                for path in runner.backup_directory.iterdir()
-                if path.name.startswith("game_")
-            }
-            self.assertEqual(remaining, expected)
-            self.assertFalse((runner.backup_directory / "game_1100").exists())
+            self.assertEqual({path.name for path in runner.backup_directory.iterdir()}, expected)
 
     def test_training_milestone_publishes_backup_after_normal_active_save(self):
         with tempfile.TemporaryDirectory() as directory:
