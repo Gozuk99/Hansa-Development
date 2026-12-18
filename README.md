@@ -101,10 +101,12 @@ Hidden Mission
 Card points are excluded until the official final totals are available. AI win
 odds are not available; the panel does not interpret move scores as probabilities.
 
-**Suggest Move** lists up to three legal actions. Model preference is a relative
-share across all legal actions with finite Q scores, not a chance of winning.
-It uses a fixed softmax scale of 10 raw Q units, so equal scores have equal
-shares and the three shown need not add up to 100%.
+**Suggest Move** lists up to three distinct legal choices. Equivalent posts on
+a route count as one choice, scored by averaging their finite model scores. The
+suggestion names the best-scored post in that group. Model preference is a share
+across all scored choices, not a chance of winning. It uses a fixed scale of
+10 raw Q units, so equal scores have equal shares and the three shown need not
+add up to 100%.
 
 
 ## Run a Deterministic Headless Game
