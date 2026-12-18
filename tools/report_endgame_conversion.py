@@ -55,6 +55,38 @@ def conversion_result(record, game):
     }
 
 
+def _read_result(path):
+    record, game = load_evaluation_record(path, restore_ai_model=False)
+    return record, conversion_result(record, game)
+
+
+def batch_result(directory):
+    paths = sorted(directory.glob("game-*.json.gz"))
+    if not paths:
+        raise ValueError(f"No evaluation replays found in {directory}")
+    games = []
+    seen = set()
+    counts = dict(converted=0, miss=0, unfinished=0)
+    for path in paths:
+        record, result = _read_result(path)
+        game_number = record["game"]
+        if directory.name != f"batch-{record['batch']}" or game_number in seen:
+            raise ValueError(f"{path.name}: wrong batch or duplicate game number")
+        seen.add(game_number)
+        counts[result["status"]] += 1
+        games.append({"record": path.name, **result})
+    completed = counts["converted"] + counts["miss"]
+    return {
+        "archived_games": len(games),
+        "completed_games": completed,
+        "converted": counts["converted"],
+        "misses": counts["miss"],
+        "unfinished_games": counts["unfinished"],
+        "conversion_rate_among_completed": counts["converted"] / completed if completed else None,
+        "games": games,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -63,11 +95,14 @@ def main(argv=None):
             "This reports one observed finish, not whether the start offered a forced win."
         ),
     )
-    parser.add_argument("record", type=Path, help="Trusted local game-*.json.gz")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("record", nargs="?", type=Path, help="Trusted local game-*.json.gz")
+    inputs.add_argument("--batch", type=Path, help="Trusted local batch-N replay folder")
     args = parser.parse_args(argv)
     with redirect_stdout(io.StringIO()):
-        record, game = load_evaluation_record(args.record, restore_ai_model=False)
-        result = conversion_result(record, game)
+        result = (
+            batch_result(args.batch) if args.batch is not None else _read_result(args.record)[1]
+        )
     print(json.dumps(result, indent=2))
 
 
