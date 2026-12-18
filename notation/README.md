@@ -93,6 +93,11 @@ latest position, or enter a turn number (0 for setup). For mission games use
 - Mission games need `--missions cards.json`: a JSON object mapping each dealt
   ID to its three city names using the spellings in `map_data/map1.py`. The
   draft doesn't establish which card is M1, M2, etc. Don't use shuffled deck order.
+- To inspect a single Base-game record with unknown or missing Mission Card
+  assignments, run `python tools/import_htn.py game.htn --board-only`. This
+  replays the public moves and lists occupied office cities, but cannot verify
+  mission points, final scores, or winners. It does not suggest moves or write
+  a save. A confirmed mapping is still required for ordinary replay.
 - Stop at a complete item, including immediately after a displacement awaiting
   its response. A following turn header confirms an early voluntary end.
   `--through-turn 0` means setup. The whole file must parse, but replay only

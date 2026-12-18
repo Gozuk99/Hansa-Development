@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, StringIO, TextIOWrapper
 import sys
 from pathlib import Path
 from random import Random
@@ -30,6 +32,7 @@ from notation.export_base import _public_outcome, export_base_game
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from run_headless_game import main
+from tools.import_htn import main as import_htn
 
 
 def _keeps_income_piece(action, holder):
@@ -133,6 +136,39 @@ class FavourExportTests(TestCase):
             result = answer_question(folder, "How many completed games?")
         self.assertIn("2 completed HTN records", result)
         self.assertIn("1 duplicate", result)
+
+    def test_board_only_replays_completed_game_without_mission_scores(self):
+        text = export_base_game(self.record).replace('Modules "EF"', 'Modules "MC+EF"')
+        plain = replay(parse(export_base_game(self.record)))
+        for header in ("", '[Missions "1=M8"]\n'):
+            source = text.replace('[Modules "MC+EF"]\n', '[Modules "MC+EF"]\n' + header)
+            output = StringIO()
+            with (
+                self.subTest(header=header),
+                patch("sys.stdin", TextIOWrapper(BytesIO(source.encode()))),
+                patch("tools.import_htn.report") as normal_report,
+                redirect_stdout(output),
+            ):
+                self.assertEqual(import_htn(["-", "--board-only"]), 0)
+                normal_report.assert_not_called()
+                self.assertIn("Board only: game over", output.getvalue())
+                self.assertIn("final scores, and winners cannot be verified", output.getvalue())
+                for player in plain.game.players:
+                    cities = [
+                        city.name
+                        for city in plain.game.selected_map.cities
+                        if city.has_office_owned_by(player)
+                    ]
+                    self.assertIn(
+                        f"Seat {player.order} offices: {', '.join(cities) or 'none'}\n",
+                        output.getvalue(),
+                    )
+            with (
+                patch("sys.stdin", TextIOWrapper(BytesIO(source.encode()))),
+                redirect_stderr(StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                import_htn(["-"])
 
     def test_completed_desktop_game_exports_favours(self):
         pygame.display.init()

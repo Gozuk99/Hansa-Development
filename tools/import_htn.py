@@ -1,6 +1,7 @@
 """Replay an HTN game or check a directory of standard records."""
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -12,6 +13,7 @@ if str(ROOT) not in sys.path:
 from notation.htn import HTNError, PROMO_PROFILE, parse
 from notation.replay import replay
 from notation.review import choice_label, suggestions
+from notation.setup import BOARDS
 
 
 def report(result, top, model_path):
@@ -34,6 +36,32 @@ def report(result, top, model_path):
 
         for group, score in suggestions(game, HansaNN(model_file=model_path), top):
             print(f"  Q {score:.3f}: {choice_label(result, group[0])}")
+
+
+def report_board_only(record, *, through_turn=None):
+    headers = record.headers
+    board = BOARDS.get(headers["Board"])
+    if record.profile is not None or board is None or board[0] != 1:
+        raise HTNError("Board-only Mission Card review requires a standard Base-board game")
+    modules = headers["Modules"]
+    if modules not in ("MC", "MC+EF"):
+        raise HTNError("Board-only review is for records with Mission Cards enabled")
+
+    # These hidden cards do not affect moves or when the game ends. Leave the
+    # normal replay, final scoring and model suggestions on their strict path.
+    public_headers = headers | {"Modules": "EF" if modules == "MC+EF" else "-"}
+    public_headers.pop("Missions", None)
+    result = replay(replace(record, headers=public_headers), through_turn=through_turn)
+    game = result.game
+    print(
+        f"Board only: {'game over' if game.game_end else 'game in progress'}, turn {game.turn_number}."
+    )
+    print("Mission points, final scores, and winners cannot be verified.")
+    for player in sorted(game.players, key=lambda p: result.seat(p.order - 1)):
+        cities = [
+            city.name for city in game.selected_map.cities if city.has_office_owned_by(player)
+        ]
+        print(f"Seat {result.seat(player.order - 1)} offices: {', '.join(cities) or 'none'}")
 
 
 def check_corpus(directory, missions):
@@ -65,8 +93,11 @@ def main(argv=None):
     parser.add_argument(
         "--top", type=int, default=0, help="Rank N next legal choices without playing"
     )
-    parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
+    parser.add_argument("--model", type=Path)
     parser.add_argument("--missions", type=Path, help="Confirmed mission ID to city names JSON")
+    parser.add_argument(
+        "--board-only", action="store_true", help="Inspect one Mission Card game without scoring"
+    )
     parser.add_argument(
         "--experimental-profile",
         choices=[PROMO_PROFILE],
@@ -76,6 +107,8 @@ def main(argv=None):
     if args.experimental_profile and (args.top or args.missions):
         parser.error("Experimental promo replay does not support suggestions or Mission Cards")
 
+    if args.board_only and (args.top or args.model or args.missions or args.experimental_profile):
+        parser.error("--board-only cannot be combined with model, mapping or promo options")
     if args.top < 0:
         parser.error("--top must be nonnegative")
     try:
@@ -89,16 +122,21 @@ def main(argv=None):
         else:
             path = Path(args.source)
             if path.is_dir():
-                if args.top or args.through_turn is not None or args.experimental_profile:
+                if (
+                    args.top
+                    or args.through_turn is not None
+                    or args.experimental_profile
+                    or args.board_only
+                ):
                     parser.error("Choose a single game for analysis")
                 return check_corpus(path, missions)
             text = path.read_text(encoding="utf-8")
-        result = replay(
-            parse(text, profile=args.experimental_profile),
-            through_turn=args.through_turn,
-            missions=missions,
-        )
-        report(result, args.top, args.model)
+        record = parse(text, profile=args.experimental_profile)
+        if args.board_only:
+            report_board_only(record, through_turn=args.through_turn)
+        else:
+            result = replay(record, through_turn=args.through_turn, missions=missions)
+            report(result, args.top, args.model or ROOT / "hansa_nn_model.pth")
     except (HTNError, OSError, UnicodeError, json.JSONDecodeError) as error:
         parser.exit(1, f"HTN import stopped: {error}\n")
     return 0
