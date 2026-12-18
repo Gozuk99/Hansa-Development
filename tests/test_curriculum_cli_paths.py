@@ -118,6 +118,31 @@ class CurriculumCLIPathTests(unittest.TestCase):
                     cli.main(["--checkpoint", str(checkpoint), *flags])
                 trainer.assert_not_called()
 
+    def test_hard_link_to_protected_history_is_rejected_before_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "existing.pth"
+            checkpoint.touch()
+            history = root / "history.csv"
+            existing = b"game#,batch#,run\n1,1,training_fresh\n"
+            history.write_bytes(existing)
+            alias = root / "candidate.csv"
+            try:
+                alias.hardlink_to(history)
+            except OSError as error:
+                self.skipTest(f"Hard links are unavailable: {error}")
+
+            with (
+                patch.object(cli, "DEFAULT_CSV", history),
+                patch.object(cli, "SelfPlayTrainer") as trainer,
+                patch.object(cli, "BalancedCurriculumRunner") as runner,
+                self.assertRaisesRegex(SystemExit, "protected default training output"),
+            ):
+                cli.main(["--checkpoint", str(checkpoint), "--csv", str(alias)])
+            trainer.from_checkpoint.assert_not_called()
+            runner.assert_not_called()
+            self.assertEqual(history.read_bytes(), existing)
+
     def test_existing_checkpoint_resumes_with_existing_history(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

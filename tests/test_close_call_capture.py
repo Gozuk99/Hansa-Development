@@ -114,7 +114,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             )
 
         with patch.object(
-            encoder, "_structural_signature", wraps=encoder._structural_signature
+            encoder, "_build_structural_template", wraps=encoder._build_structural_template
         ) as build:
             assert_same(first)
             assert_same(second)
