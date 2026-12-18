@@ -44,6 +44,8 @@ def _suite_identity(manifest):
 def holdout_plan(manifest, monitoring_manifest, run_config):
     """Verify the planned suite's coverage, disjointness, and recorded fingerprint."""
     entries, fingerprint, seeds, game_hashes = _suite_identity(manifest)
+    if any(entry.get("scenario") == "endgame" for entry in entries):
+        raise ValueError("Use the locked endgame report for synthetic endgame positions")
     monitoring, _, monitor_seeds, monitor_games = _suite_identity(monitoring_manifest)
     if not monitoring or seeds & monitor_seeds or game_hashes & monitor_games:
         raise ValueError("Holdout must be disjoint from the monitoring suite in seeds and saves")

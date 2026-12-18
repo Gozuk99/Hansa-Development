@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.evaluation_suite import lineage_action_seed
+from tools.evaluation_suite import lineage_action_seed, suite_fingerprint
 from tools.report_paired_evaluation import holdout_plan, main, report
 
 
@@ -286,6 +286,26 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["complete_pairs"], 1)
         self.assertEqual(actual["expected_pairs"], 9)
         self.assertIsNone(actual["mean_score_margin_per_seat"])
+
+    def test_holdout_rejects_a_pinned_synthetic_endgame_in_every_stratum(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, monitoring, config = self.holdout_files(root)
+            self.assertEqual(len(holdout_plan(manifest, monitoring, config)), 9)
+            entries = json.loads(manifest.read_text(encoding="utf-8"))
+            for entry in entries:
+                entry.update(
+                    evaluation_set="mid_late_end",
+                    scenario="endgame",
+                    setup_seed=entry["seed"],
+                    starting_seat=1,
+                )
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            settings = json.loads(config.read_text(encoding="utf-8"))
+            settings["evaluation_suite_sha256"] = suite_fingerprint(root, entries)[0]
+            config.write_text(json.dumps(settings), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "locked endgame report"):
+                holdout_plan(manifest, monitoring, config)
 
     def test_holdout_rejects_monitoring_overlap_and_changed_suite_bytes(self):
         with TemporaryDirectory() as directory:
