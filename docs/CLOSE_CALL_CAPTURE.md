@@ -43,6 +43,10 @@ The collector works in input order, examining at most `--max-inputs` (default
 still counts eligible repeats within that input budget, but neither scores nor
 saves new positions. Invalid inputs or existing records are skipped and
 reported; a nonzero exit reports at least one failure.
+The JSON summary also reports the average Q gap and counts by map, player
+count, reason, and top-two action types for newly saved positions only. Repeats
+and skipped positions don't count. A saved position can count under more than
+one late-game reason; if nothing was saved, the average is `null`.
 
 To inspect a known replay decision instead, substitute
 `--evaluation-record game-N-ID.json.gz --after-interactions N` for the save
@@ -74,6 +78,11 @@ The summary counts archives checked and rejected, positions scored, and close
 calls. At most the first ten eligible positions per verified archive are scored
 in this example, including non-matches. Rejected archives are reported without
 hiding successful results and give a nonzero exit status. Sources are unchanged.
+Each close call shows the move that was actually played, its rank among legal
+choices, and its own raw Q score, even when it falls outside the requested top
+choices. The group's mean Q can differ from the exact move's Q. The verified
+final scores and winning seats come from the recorded game only; they do not
+predict what would have happened after an alternative move.
 
 To save just one result, copy its archive path, `archive_sha256`, and
 `after_interactions` offset into the capture command. The hash check stops if
