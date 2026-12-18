@@ -124,8 +124,13 @@ player-count folders are included, never their subfolders or JSON sidecars.
 Cancel waits for the current replay and
 does not show partial results.
 
-The heat map shows each route's share of displacement events on the displayed
-map and player count, not the chance of displacement in a particular game.
+The heat map starts with **Displacements**. Choose **Route claims** to show
+which routes were completed instead. Each ring shows that route's share of
+all selected events on the displayed map and player count, not the chance of
+the event in a particular game. **Winner city control** shows how often an
+official winner controlled each city at the end, out of all matching games.
+If the game has co-winners, either winner can count, once per city per game.
+Switching layers does not rescan the folder.
 Filters use supported, unique completed games only. The tiles filter means
 the Emperor's Favour module was enabled, not that a player bought a tile.
 Mission Card and experimental promo replays are not counted in this view.

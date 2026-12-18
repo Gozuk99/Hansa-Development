@@ -7,6 +7,7 @@ from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
 from notation.htn import HTNError, parse
 from notation.replay import replay
+from notation.setup import city_code
 
 MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
@@ -20,6 +21,8 @@ class CompletedGame:
     player_count: int
     tiles: bool
     displaced_routes: tuple[tuple[str, int], ...]
+    claimed_routes: tuple[tuple[str, int], ...] = ()
+    winner_cities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,14 +52,14 @@ class GameFilter:
 
 
 @dataclass(frozen=True)
-class RouteDisplacements:
+class RouteActivity:
     matching_games: int
     total_events: int
-    counts: tuple[tuple[int, str, int], ...]  # Map, route, initiation count.
+    counts: tuple[tuple[int, str, int], ...]  # Map, route, event count.
 
     @property
     def rates(self):
-        """Each route's share of displacement initiations on its own map."""
+        """Each route's share of the selected events on its own map."""
         totals = Counter()
         for map_num, _, count in self.counts:
             totals[map_num] += count
@@ -72,34 +75,64 @@ class GameArchive:
     excluded: int
     duplicates: int
 
-    def route_displacements(self, query: GameFilter) -> RouteDisplacements:
+    def route_displacements(self, query: GameFilter) -> RouteActivity:
+        return self.route_activity(query)
+
+    def route_activity(self, query: GameFilter, *, claims=False) -> RouteActivity:
         matching = 0
         counts = Counter()
         for game in self.games:
             if not query.matches(game):
                 continue
             matching += 1
-            for route, count in game.displaced_routes:
+            routes = game.claimed_routes if claims else game.displaced_routes
+            for route, count in routes:
                 counts[game.map_num, route] += count
-        return RouteDisplacements(
+        return RouteActivity(
             matching,
             sum(counts.values()),
             tuple((map_num, route, count) for (map_num, route), count in sorted(counts.items())),
         )
 
+    def winner_city_rates(self, query: GameFilter):
+        """Return matching games and city control rates, with a denominator per map."""
+        games_by_map = Counter()
+        city_counts = Counter()
+        for game in self.games:
+            if query.matches(game):
+                games_by_map[game.map_num] += 1
+                for city in game.winner_cities:
+                    city_counts[game.map_num, city] += 1
+        return games_by_map.total(), tuple(
+            (map_num, city, count / games_by_map[map_num])
+            for (map_num, city), count in sorted(city_counts.items())
+        )
+
 
 def _completed_facts(record, game):
     displaced_routes = Counter()
+    claimed_routes = Counter()
     for turn in record.turns:
         for item in turn.items:
             parts = item.text.split()
             if parts[0] in ("Dt", "Dm"):
                 displaced_routes[parts[1].partition(".")[0]] += 1
+            elif parts[0] == "C":
+                claimed_routes[parts[1]] += 1
+    winners = game.end_the_game()
     return CompletedGame(
         game.map_num,
         len(game.players),
         "EF" in record.headers["Modules"].split("+"),
         tuple(sorted(displaced_routes.items())),
+        tuple(sorted(claimed_routes.items())),
+        tuple(
+            sorted(
+                city_code(city)
+                for city in game.selected_map.cities
+                if city.determine_controller() in winners
+            )
+        ),
     )
 
 

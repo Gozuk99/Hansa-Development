@@ -18,8 +18,9 @@ from notation.game_archive import (
     GameFilter,
     read_game_archive,
 )
-from notation.setup import board_addresses
+from notation.setup import board_addresses, city_code
 from tests.test_htn_favour_export import play_ef_fixture
+from tests.test_htn_rotation_export import completed_rotation_game
 
 
 class GameAnalysisTests(unittest.TestCase):
@@ -43,7 +44,11 @@ class GameAnalysisTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             saved = Path(directory) / "completed.htn"
             saved.write_text(text, encoding="utf-8")
-            before = saved.read_bytes()
+            tied_trace, tied_game = completed_rotation_game()
+            self.assertEqual([player.order for player in tied_game.end_the_game()], [2, 3])
+            tied = Path(directory) / "tied.htn"
+            tied.write_text(export_base_game(tied_trace), encoding="utf-8")
+            before = {path: path.read_bytes() for path in (saved, tied)}
             displays = []
             render_board = game_analysis.render_heat_board
 
@@ -57,6 +62,33 @@ class GameAnalysisTests(unittest.TestCase):
                     x, y = map(int, post.pos)
                     radius = 18 + round(12 * 12 / 21)
                     self.assertEqual(display.canvas.get_at((x + radius - 1, y))[:3], (215, 48, 66))
+                elif len(displays) == 2:
+                    self.assertEqual(kwargs["metric"], "claims")
+                    heat = args[0].route_activity(args[1], claims=True)
+                    self.assertEqual((heat.matching_games, heat.total_events), (1, 13))
+                    self.assertIn((1, "GOS-HIL", 2 / 13), heat.rates)
+                    game = game_analysis.create_headless_game(1, 3, seed=0)
+                    route, _ = board_addresses(game)
+                    post = game.selected_map.routes[route["GOS-HIL"]].posts[0]
+                    x, y = map(int, post.pos)
+                    radius = 18 + round(12 * 2 / 13)
+                    self.assertEqual(display.canvas.get_at((x + radius - 1, y))[:3], (215, 48, 66))
+                else:
+                    self.assertEqual(kwargs["metric"], "winner_cities")
+                    archive, scope = args[:2]
+                    map_num = scope.map_num
+                    codes = ("GOS", "HIL", "OSN") if map_num == 1 else ("ALL", "HAV", "KRA", "KUL")
+                    self.assertEqual(
+                        archive.winner_city_rates(scope),
+                        (1, tuple((map_num, code, 1.0) for code in codes)),
+                    )
+                    self.assertEqual(archive.winner_city_rates(GameFilter(player_count=4)), (0, ()))
+                    game = game_analysis.create_headless_game(map_num, 3, seed=0)
+                    city = next(c for c in game.selected_map.cities if city_code(c) == codes[0])
+                    bounds = pygame.Rect(city.x_pos, city.y_pos, city.width, city.height)
+                    self.assertEqual(
+                        display.canvas.get_at(bounds.inflate(8, 8).midtop)[:3], (215, 48, 66)
+                    )
                 return display
 
             events = 0
@@ -67,9 +99,9 @@ class GameAnalysisTests(unittest.TestCase):
                 display = displays[-1][0]
                 if events == 1:
                     return pygame.event.Event(pygame.VIDEORESIZE, size=(850, 660))
-                if events >= 4:
+                if events == 8:
                     return pygame.event.Event(pygame.QUIT)
-                y = 56 if events == 2 else 146
+                y = {2: 384, 3: 444, 4: 384, 5: 474, 6: 56, 7: 146}[events]
                 x = display.logical_size[0] - 290
                 rect = display.presentation_rect()
                 position = (
@@ -87,10 +119,14 @@ class GameAnalysisTests(unittest.TestCase):
                 ):
                     play(*args, **kwargs)
 
-            with patch.object(game_analysis, "play_view", side_effect=run_view):
+            with (
+                patch.object(game_analysis, "play_view", side_effect=run_view),
+                patch.object(game_analysis, "read_game_archive", wraps=read_game_archive) as scan,
+            ):
                 game_analysis.main([directory, "--view-map", "2", "--map", "1", "--players", "3"])
-            self.assertEqual([scope.map_num for _, scope in displays], [1, 2])
-            self.assertEqual(saved.read_bytes(), before)
+            scan.assert_called_once()
+            self.assertEqual([scope.map_num for _, scope in displays], [1, 1, 1, 2])
+            self.assertEqual({path: path.read_bytes() for path in (saved, tied)}, before)
 
     def test_rendered_tiles_and_map_filters_use_only_matching_finished_games(self):
         base = run_game(1, 3, 124).replay_record()
@@ -111,7 +147,7 @@ class GameAnalysisTests(unittest.TestCase):
         ):
             with self.subTest(map=map_num, tiles=enabled):
                 scope = GameFilter(map_num=map_num, player_count=3, tiles=enabled)
-                heat = archive.route_displacements(scope)
+                heat = archive.route_activity(scope)
                 self.assertEqual((heat.matching_games, heat.total_events), (games, events))
                 with patch.object(pygame.draw, "circle", wraps=pygame.draw.circle) as draw:
                     game_analysis.render_heat_board(archive, scope, view_map=3, view_seats=5)

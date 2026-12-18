@@ -56,6 +56,13 @@ available for saving, the dialog starts in your usual user save folder.
 **Load Game** still starts in that user folder; use the dialog to find games
 saved elsewhere. Existing files aren't moved, and HTN export is unchanged.
 
+**Game Analysis** opens a separate, read-only window for completed HTN games
+in a local folder you select. It opens on the displacement heat map; switch
+views to see route claims or which cities the winners controlled. Filter by
+map, player count, and Emperor's Favour tiles. See
+[Game Analysis](notation/README.md#game-analysis) for supported games and scan
+limits.
+
 **Ask about games** answers “How many completed games?” and “How often did
 player 2 win?” for a local folder you select. Player 2 means HTN seat 2, not
 a named player or an AI model. Outright and shared wins are reported separately.
