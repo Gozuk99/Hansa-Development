@@ -52,7 +52,8 @@ directory alongside its batch directories. This mode first replays the whole
 game to verify terminal scores and winners, then reconstructs just the selected
 position. Unfinished, corrupt, and Mission Card games are rejected; full saves
 would reveal hidden cards. The capture adds the archive SHA-256, start SHA-256,
-and interaction offset. The existing caps, late-position filter, and dedup
+and interaction offset, plus the action index actually played at that point.
+The existing caps, late-position filter, and dedup
 still apply. Keep captures outside training and the fixed evaluation suite.
 
 If you do not know which step to inspect, run
@@ -74,12 +75,16 @@ calls. At most the first ten eligible positions per verified archive are scored
 in this example, including non-matches. Rejected archives are reported without
 hiding successful results and give a nonzero exit status. Sources are unchanged.
 
-To save just one result, copy its archive and `after_interactions` offset into
-the existing capture command. For example, if game 1 lists offset 7:
+To save just one result, copy its archive path, `archive_sha256`, and
+`after_interactions` offset into the capture command. The hash check stops if
+the file changed since you selected it. For example, if game 1 lists offset 7:
 
 ```text
-python tools/capture_close_calls.py --evaluation-record game-1.json.gz --after-interactions 7 --trusted-mature-model mature.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --top 3 --output review-only-close-calls
+python tools/capture_close_calls.py --evaluation-record game-1.json.gz --after-interactions 7 --expected-archive-sha256 ARCHIVE_SHA256_FROM_LIST --trusted-mature-model mature.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --top 3 --output review-only-close-calls
 ```
+
+Duplicate positions keep the source and move from their first capture. Use a
+fresh output directory to save the original move from a specific replay.
 
 Keep this review directory separate from holdout inputs and training datasets.
 

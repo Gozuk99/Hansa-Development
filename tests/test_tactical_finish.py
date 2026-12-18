@@ -4,9 +4,11 @@ from copy import deepcopy
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_runner import create_headless_game
-from game.structured_actions import BonusMarkerInteraction, IncomeInteraction
+from game.loaded_state_validation import validate_loaded_game
+from game.structured_actions import BonusMarkerInteraction, IncomeInteraction, RouteInteraction
 from game.tactical_finish import _prove, _stock_line, find_tactical_finish
 from map_data.map_attributes import BonusMarker
+from training.balanced_state_generator import EndingCondition
 from training.near_term_win import generate_near_term_win
 
 
@@ -38,6 +40,60 @@ class TacticalFinishTests(unittest.TestCase):
         self.assertEqual(game.rng.getstate(), state)
         self.assertEqual(game.projected_scores(), before)
         self.assertFalse(game.game_end)
+
+    def test_empty_marker_pool_turns_a_move_and_claim_into_a_verified_finish(self):
+        fixture = generate_near_term_win(
+            10, ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1
+        )
+        game = fixture.game
+        game.current_player.messages_enabled = False
+        before = game.projected_scores()
+        legal = game.get_legal_actions()
+        rng = game.rng.getstate()
+        self.assertEqual(before, (24, 27, 26))
+
+        result = find_tactical_finish(game, max_lines=10, max_seconds=3)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.winner_seat, 3)
+        self.assertEqual(result.final_scores, (24, 27, 31))
+        last_move = CODEC.decode(result.action_indices[-1])
+        self.assertEqual(last_move, RouteInteraction(fixture.target_route_slot, 0))
+        replay = deepcopy(game)
+        actor = replay.current_player
+        for index in result.action_indices[:-1]:
+            replay.apply_ai_action(index)
+        self.assertFalse(replay.game_end)
+        immediate = find_tactical_finish(replay, max_lines=10, max_seconds=3)
+        self.assertEqual(immediate.action_indices, result.action_indices[-1:])
+        replay.apply_ai_action(result.action_indices[-1])
+        self.assertTrue(replay.bonus_pool_exhausted_during_claim)
+        self.assertEqual(replay.end_the_game(), [actor])
+        self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+        self.assertLess(max(player.score for player in replay.players), 20)
+
+        for keep_target_marker in (False, True):
+            with self.subTest(keep_target_marker=keep_target_marker):
+                control = deepcopy(game)
+                route = control.selected_map.routes[fixture.target_route_slot]
+                source = route
+                if keep_target_marker:
+                    source = next(
+                        r
+                        for r in control.selected_map.routes
+                        if r is not route and r.bonus_marker is not None
+                    )
+                control.selected_map.bonus_marker_pool.append(source.bonus_marker.type)
+                source.bonus_marker = None
+                source.has_bonus_marker = False
+                validate_loaded_game(control)
+                self.assertIsNone(find_tactical_finish(control, max_lines=10, max_seconds=3))
+                for index in result.action_indices:
+                    control.apply_ai_action(index)
+                self.assertFalse(control.game_end)
+
+        self.assertEqual(game.projected_scores(), before)
+        self.assertEqual(game.get_legal_actions(), legal)
+        self.assertEqual(game.rng.getstate(), rng)
 
     def test_rejects_illegal_actions_and_turn_handover(self):
         game = self.game
