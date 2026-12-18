@@ -99,6 +99,17 @@ python tools/capture_close_calls.py --evaluation-record game-1.json.gz --after-i
 Duplicate positions keep the source and move from their first capture. Use a
 fresh output directory to save the original move from a specific replay.
 
+To see the saved board without playing it or loading a model, open that
+capture's trusted `position.hansa` in the desktop inspector:
+
+```text
+python hansa_game.py --inspect-save review-only-close-calls/state-FULL_STATE_HASH/position.hansa
+```
+
+The window shows the saved turn, acting seat, and phase. It never plays a move
+or saves anything. Close it to leave the position unchanged. The normal
+**Load Saved Game** menu item still resumes live play.
+
 Keep this review directory separate from holdout inputs and training datasets.
 
 No in-training capture, automatic maturity estimation, optional-module
