@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.structured_actions import RouteInteraction
-from tools.report_endgame_conversion import conversion_result, main
+from tools.report_endgame_conversion import batch_result, conversion_result, main
 from training.balanced_state_generator import EndingCondition
 from training.near_term_win import generate_near_term_win
 
@@ -96,3 +96,54 @@ class ReportEndgameConversionTests(unittest.TestCase):
             main(["game-1-known.json.gz"])
         load.assert_called_once_with(Path("game-1-known.json.gz"), restore_ai_model=False)
         self.assertEqual(json.loads(output.getvalue())["status"], "converted")
+
+
+class BatchConversionTests(unittest.TestCase):
+    def report_inputs(self, statuses, *, duplicate=False, wrong_batch=False):
+        folder = Path("batch-7")
+        paths = [folder / f"game-{n}-example.json.gz" for n in range(1, len(statuses) + 1)]
+        records = [
+            ({"game": 1 if duplicate else n, "batch": 8 if wrong_batch else 7}, {"status": status})
+            for n, status in enumerate(statuses, 1)
+        ]
+        return folder, paths, records
+
+    def test_batch_cli_keeps_misses_and_unfinished_separate(self):
+        folder, paths, records = self.report_inputs(("converted", "miss", "unfinished"))
+        output = io.StringIO()
+        with (
+            patch.object(Path, "glob", return_value=reversed(paths)),
+            patch("tools.report_endgame_conversion._read_result", side_effect=records) as read,
+            redirect_stdout(output),
+        ):
+            main(["--batch", str(folder)])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["archived_games"], 3)
+        self.assertEqual(report["completed_games"], 2)
+        self.assertEqual(report["converted"], 1)
+        self.assertEqual(report["misses"], 1)
+        self.assertEqual(report["unfinished_games"], 1)
+        self.assertEqual(report["conversion_rate_among_completed"], 0.5)
+        self.assertEqual([game["record"] for game in report["games"]], [p.name for p in paths])
+        self.assertEqual([call.args[0] for call in read.call_args_list], paths)
+
+    def test_no_completed_games_has_no_rate(self):
+        folder, paths, records = self.report_inputs(("unfinished",))
+        with (
+            patch.object(Path, "glob", return_value=paths),
+            patch("tools.report_endgame_conversion._read_result", side_effect=records),
+        ):
+            result = batch_result(folder)
+        self.assertEqual(result["unfinished_games"], 1)
+        self.assertIsNone(result["conversion_rate_among_completed"])
+
+    def test_mixed_batches_and_duplicate_game_numbers_are_rejected(self):
+        for kwargs in ({"duplicate": True}, {"wrong_batch": True}):
+            with self.subTest(**kwargs):
+                folder, paths, records = self.report_inputs(("converted", "miss"), **kwargs)
+                with (
+                    patch.object(Path, "glob", return_value=paths),
+                    patch("tools.report_endgame_conversion._read_result", side_effect=records),
+                    self.assertRaisesRegex(ValueError, "wrong batch or duplicate game number"),
+                ):
+                    batch_result(folder)
