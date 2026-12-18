@@ -193,10 +193,13 @@ class ObservationEncoder:
         revision = getattr(game, "_observation_structure_revision", 0)
         cached = self._structural_templates.get(game)
         if cached is not None and cached[0] == revision:
-            return cached[2]
+            return cached[1]
 
-        signature = self._structural_signature(game)
+        template = self._build_structural_template(game)
+        self._structural_templates[game] = (revision, template)
+        return template
 
+    def _build_structural_template(self, game):
         template = [0] * self.FEATURE_SIZE
         template[0] = game.map_num
         template[1] = game.num_players
@@ -245,36 +248,7 @@ class ObservationEncoder:
             template[base] = circle["value"]
             template[base + 1] = self.PRIVILEGE_TO_ID.get(self._color_name(circle["color"]), 0)
 
-        template = tuple(template)
-        self._structural_templates[game] = (revision, signature, template)
-        return template
-
-    @staticmethod
-    def _structural_signature(game):
-        special = getattr(game.selected_map, "specialprestigepoints", None)
-        circles = special.circle_data if special is not None else []
-        return (
-            game.map_num,
-            game.num_players,
-            game.use_mission_cards,
-            game.use_emperors_favour,
-            game.selected_map.max_full_cities,
-            tuple(
-                (tuple(city.color), tuple(city.upgrade_city_type))
-                for city in game.selected_map.cities
-            ),
-            tuple(
-                (
-                    tuple(route.color),
-                    route.region,
-                    route.required_circles,
-                    route.has_permanent_bm_type,
-                    tuple(post.required_shape for post in route.posts),
-                )
-                for route in game.selected_map.routes
-            ),
-            tuple((circle["value"], tuple(circle["color"])) for circle in circles[:4]),
-        )
+        return tuple(template)
 
     def _write_dynamic_city_features(self, features, start, game, owner_ids):
         for city_index, city in enumerate(game.selected_map.cities):

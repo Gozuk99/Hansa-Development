@@ -62,7 +62,7 @@ class HansaNN(nn.Module):
             self.load_model(model_file)
         self.eval()
 
-    def forward(self, observation):
+    def _shared_features(self, observation):
         if observation.shape[-1] != OBSERVATION_SIZE:
             raise ValueError(
                 f"HansaNN expected {OBSERVATION_SIZE} observation values, "
@@ -71,7 +71,10 @@ class HansaNN(nn.Module):
         observation = observation.to(device)
         features = self.relu(self.layer1(observation))
         features = self.relu(self.layer2(features))
-        features = self.relu(self.shared_layer3(features))
+        return self.relu(self.shared_layer3(features))
+
+    def forward(self, observation):
+        features = self._shared_features(observation)
         return HansaNNOutput(
             q_values=self.layer3(features),
             policy_logits=self.policy_head(features.detach()),
@@ -79,16 +82,7 @@ class HansaNN(nn.Module):
 
     def forward_q(self, observation):
         """Run the shared representation and Q head without the shadow policy head."""
-        if observation.shape[-1] != OBSERVATION_SIZE:
-            raise ValueError(
-                f"HansaNN expected {OBSERVATION_SIZE} observation values, "
-                f"received {observation.shape[-1]}"
-            )
-        observation = observation.to(device)
-        features = self.relu(self.layer1(observation))
-        features = self.relu(self.layer2(features))
-        features = self.relu(self.shared_layer3(features))
-        return self.layer3(features)
+        return self.layer3(self._shared_features(observation))
 
     def _load_checkpoint_state(self, checkpoint, artifact):
         state_dict = checkpoint["state_dict"]
