@@ -40,7 +40,11 @@ The default top-k thresholds are stored in `AI_DIFFICULTY_TOP_K`:
 | Hard | 5 |
 | Impossible ("Magnus") | 1 |
 
-Non-Magnus AI choices use score-weighted random selection inside the configured
-top-k set. Magnus always selects the highest-ranked legal action. Thresholds are
-part of `GameConfiguration`, so tuning them does not require a menu or save
-format change.
+The model's scores order the legal actions. Easy, Medium and Hard then choose
+within their shortlist, giving higher ranks more weight (`1 / sqrt(rank)`).
+Even a large score gap does not remove a move from that shortlist. Magnus
+still picks the top legal move. No difficulty chooses outside its shortlist.
+
+The desktop shares the weight formula with training; it keeps its own
+shortlist sizes and does not use training's exploration or action grouping.
+Nothing changes in the model or save format.
