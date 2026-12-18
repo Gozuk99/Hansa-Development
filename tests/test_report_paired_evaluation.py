@@ -53,6 +53,40 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["mean_score_margin_per_seat"], 3)
         self.assertIsNone(report(cutoff, "v9", "T0")["mean_score_margin_per_seat"])
 
+    def test_completed_lengths_exclude_both_mirrors_of_timeout(self):
+        complete = self.pair("complete", [12, 12, 6], [9, 21, 15])
+        complete[0]["action_count"] = "11"
+        complete[1]["action_count"] = "23"
+        timeout = self.pair("timeout", [12, 12, 6], [9, 21, 15])
+        timeout[0]["action_count"] = "50"
+        timeout[1].update(action_count="10000", completion_reason="action_limit")
+        older = self.pair("older", [12, 12, 6], [9, 21, 15])
+        older[0]["action_count"] = "99"
+
+        result = report(complete + timeout + older, "v9", "T0")
+        self.assertEqual(result["complete_pairs"], 2)
+        self.assertEqual(
+            result["completed_pair_game_length"],
+            {
+                "games_with_recorded_length": 2,
+                "mean_interactions": 17,
+                "median_interactions": 17,
+                "max_interactions": 23,
+            },
+        )
+        self.assertEqual(
+            result["recorded_timeout_length"],
+            {
+                "games_with_recorded_length": 1,
+                "mean_interactions": 10000,
+                "median_interactions": 10000,
+                "max_interactions": 10000,
+            },
+        )
+        old_report = report(older, "v9", "T0")["completed_pair_game_length"]
+        self.assertEqual(old_report["games_with_recorded_length"], 0)
+        self.assertIsNone(old_report["mean_interactions"])
+
     def test_breakdown_shows_margins_and_incomplete_pair_counts(self):
         first = self.pair("first", [12, 12, 6], [9, 21, 15])
         second = self.pair("second", [5, 5, 5], [5, 5, 5])
@@ -172,6 +206,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
                     player_count=str(entry["player_count"]),
                     seat_ownership=json.dumps(owners),
                     final_scores=json.dumps([10] * len(owners)),
+                    action_count="33",
                 )
             rows.extend(pair)
         actual = report(rows, "v9", "T0", expected=expected)
@@ -179,6 +214,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["expected_pairs"], 9)
         self.assertEqual(len(actual["by_map_and_player_count"]), 9)
         self.assertEqual(actual["mean_score_margin_per_seat"], 0)
+        self.assertEqual(actual["completed_pair_game_length"]["mean_interactions"], 33)
         mixed = rows[:-2] + [{**row, "current_model": "other"} for row in rows[-2:]]
         with self.assertRaisesRegex(ValueError, "one current model"):
             report(mixed, "v9", "T0", expected=expected)
@@ -186,6 +222,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertFalse(missing["coverage_complete"])
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
+        self.assertIsNone(missing["completed_pair_game_length"]["mean_interactions"])
         breakdown = missing["by_map_and_player_count"]
         self.assertTrue(all(row["mean_score_margin_per_seat"] is None for row in breakdown))
         self.assertEqual(breakdown[-1]["expected_pairs"], 1)

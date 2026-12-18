@@ -51,6 +51,7 @@ def _write_test_evaluation_suite(directory):
         "name": "state",
         "suite_version": 10,
         "seed": 42,
+        "map_num": 1,
         "player_count": 3,
         "save_file": "state.hansa",
         "metadata_file": "state.json",
@@ -645,8 +646,6 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             root = Path(temporary)
             suite = root / "evaluation"
             (entry,) = _write_test_evaluation_suite(suite)
-            entry["map_num"] = 1
-            (suite / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
             (suite / entry["save_file"]).write_bytes(STATE.read_bytes())
             current = ModelArtifact("current", root / "current.pth", "hash")
             game = load_game(STATE, restore_ai_model=False)
@@ -846,9 +845,13 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             "action_seed": str(42 + ACTION_SEED_OFFSET),
             "retry_count": "0",
             "seat_ownership": '["current", "v1", "current"]',
+            "map": "1",
+            "player_count": "3",
+            "evaluation_set": "mid_late_end",
+            "scenario": "",
         }
         second = {**first, "seat_ownership": '["v1", "current", "v1"]'}
-        entries = {"first": {"seed": 42, "player_count": 3}}
+        entries = {"first": {"seed": 42, "map_num": 1, "player_count": 3}}
         self.assertEqual(
             _completed_head_to_head_states((first, second), entries, "current", "v1"),
             {"first"},
@@ -858,6 +861,12 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             (first, first),
             (first, {**second, "action_seed": "0"}),
             (first, {**second, "seat_ownership": '["unknown", "current", "v1"]'}),
+            (first, {**second, "map": "3"}),
+            (first, {**second, "player_count": "4"}),
+            (first, {**second, "scenario": "other"}),
+            (first, {**second, "evaluation_set": "fresh"}),
+            # Even matching rows cannot override the fixture's identity.
+            ({**first, "map": "3"}, {**second, "map": "3"}),
         ):
             with self.assertRaisesRegex(RuntimeError, "both mirrors"):
                 _completed_head_to_head_states(invalid, entries, "current", "v1")
@@ -922,6 +931,10 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             "archived_model": archive.name,
                             "current_model": current.name,
                             "evaluation_state": "state",
+                            "map": 1,
+                            "player_count": 3,
+                            "evaluation_set": "mid_late_end",
+                            "scenario": "",
                             "seat_ownership": ownership,
                             "state_seed": 42,
                             "action_seed": 42 + ACTION_SEED_OFFSET,
