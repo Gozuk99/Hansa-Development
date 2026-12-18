@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from game.action_validation import state_fingerprint, validate_action_state
 from game.game_runner import create_headless_game
@@ -253,32 +254,43 @@ class TargetedStateGeneratorTests(unittest.TestCase):
                 for player_count in (4, 5)
             ]
         )
+
+        def validate_generated_game(game, *, quiet=False):
+            result = validate_action_state(game, quiet=quiet)
+            validated_games.append((game, result))
+            return result
+
         for scenario_number, (scenario, map_num, player_count) in enumerate(cases):
             with self.subTest(
                 scenario=scenario.value,
                 map_num=map_num,
                 player_count=player_count,
             ):
-                generated = generate_state(
-                    GenerationRequest(
-                        seed=(10_000 + map_num * 100 + player_count * 10 + scenario_number),
-                        scenario=scenario,
-                        map_num=map_num,
-                        player_count=player_count,
-                        immediate_finish=True,
-                        prepared_route_full=(
-                            True
-                            if scenario
-                            in (
-                                EndGameScenario.EAST_WEST,
-                                EndGameScenario.BRITANNIA_WALES,
-                                EndGameScenario.BRITANNIA_SCOTLAND,
-                                EndGameScenario.BRITANNIA_ISLE_OF_MAN,
-                            )
-                            else None
-                        ),
+                validated_games = []
+                with mock.patch(
+                    "training.targeted_state_generator.validate_action_state",
+                    new=validate_generated_game,
+                ):
+                    generated = generate_state(
+                        GenerationRequest(
+                            seed=(10_000 + map_num * 100 + player_count * 10 + scenario_number),
+                            scenario=scenario,
+                            map_num=map_num,
+                            player_count=player_count,
+                            immediate_finish=True,
+                            prepared_route_full=(
+                                True
+                                if scenario
+                                in (
+                                    EndGameScenario.EAST_WEST,
+                                    EndGameScenario.BRITANNIA_WALES,
+                                    EndGameScenario.BRITANNIA_SCOTLAND,
+                                    EndGameScenario.BRITANNIA_ISLE_OF_MAN,
+                                )
+                                else None
+                            ),
+                        )
                     )
-                )
                 game = generated.game
 
                 self.assertTrue(validate_game(game))
@@ -287,7 +299,10 @@ class TargetedStateGeneratorTests(unittest.TestCase):
                 self.assertTrue(game.get_legal_actions())
                 projected_scores = game.projected_scores()
                 self.assertLessEqual(max(projected_scores) - min(projected_scores), 3)
-                self.assertGreater(validate_action_state(game, quiet=True).legal_action_count, 0)
+                self.assertEqual(len(validated_games), 1)
+                validated_game, validation = validated_games[0]
+                self.assertIs(validated_game, game)
+                self.assertGreater(validation.legal_action_count, 0)
                 self.assertEqual(
                     game.turn_number,
                     (game.round_number - 1) * player_count + game.current_player_index + 1,
