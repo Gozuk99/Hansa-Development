@@ -1,4 +1,4 @@
-"""Open a separate, read-only displacement heat map for a selected HTN archive."""
+"""Open a separate, read-only heat map for a selected HTN archive."""
 
 import argparse
 from dataclasses import replace
@@ -20,10 +20,10 @@ from notation.game_archive import (
     GameFilter,
     read_game_archive,
 )
-from notation.setup import board_addresses
+from notation.setup import board_addresses, city_code
 
 _HEAT_COLOR = (215, 48, 66)
-_FOOTER_HEIGHT = 138
+_FOOTER_HEIGHT = 165
 _SIDEBAR_WIDTH = 310
 _MAPS = ((1, "Base"), (2, "East"), (3, "Britannia"))
 _PLAYERS = ((3, "3"), (4, "4"), (5, "5"))
@@ -33,10 +33,19 @@ _OPTIONS = (
     ("tiles", "Filter tiles", ((None, "Any"), (True, "On"), (False, "Off"))),
     ("view_map", "View map", _MAPS),
     ("view_seats", "View players", _PLAYERS),
+    (
+        "metric",
+        "Heat map",
+        (
+            ("displacements", "Displacements"),
+            ("claims", "Route claims"),
+            ("winner_cities", "Winner city control"),
+        ),
+    ),
 )
 
 
-def render_heat_board(archive, scope, *, view_map, view_seats):
+def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
         scope,
@@ -55,25 +64,43 @@ def render_heat_board(archive, scope, *, view_map, view_seats):
     draw_cities_and_offices(canvas, board.cities)
     draw_routes(canvas, board.routes)
 
-    heat = archive.route_displacements(board_filter)
-    routes, _ = board_addresses(game)
-    rates = heat.rates
-    for _, route, share in rates:
-        for post in board.routes[routes[route]].posts:
-            pygame.draw.circle(canvas, _HEAT_COLOR, post.pos, 18 + round(12 * share), 4)
+    if metric == "winner_cities":
+        matching, rates = archive.winner_city_rates(board_filter)
+        city_rates = {code: rate for _, code, rate in rates}
+        for city in board.cities:
+            rate = city_rates.get(city_code(city), 0)
+            if rate:
+                bounds = pygame.Rect(city.x_pos, city.y_pos, city.width, city.height)
+                pygame.draw.rect(canvas, _HEAT_COLOR, bounds.inflate(8, 8), 2 + round(7 * rate))
+        count_text = f"{matching} matching games."
+        summary = "Each city shows the share of matching games where a winner controlled it."
+        if not rates:
+            summary = "No cities were controlled by winners in the matching games."
+    else:
+        claims = metric == "claims"
+        events = "route claims" if claims else "displacements"
+        heat = archive.route_activity(board_filter, claims=claims)
+        matching, rates = heat.matching_games, heat.rates
+        routes, _ = board_addresses(game)
+        for _, route, share in rates:
+            for post in board.routes[routes[route]].posts:
+                pygame.draw.circle(canvas, _HEAT_COLOR, post.pos, 18 + round(12 * share), 4)
+        count_text = f"{matching} matching games; {heat.total_events} {events}."
+        summary = (
+            f"Ring size shows each route’s share of all {events} on this board."
+            if rates
+            else f"No {events} in the matching games."
+        )
+    if not matching:
+        summary = "No verified games match this board and filter."
 
     footer = pygame.Rect(0, board.map_height, board.map_width, _FOOTER_HEIGHT)
     pygame.draw.rect(canvas, (34, 31, 30), footer)
     font = pygame.font.Font(None, 29)
-    if not heat.matching_games:
-        summary = "No verified games match this board and filter."
-    elif not heat.total_events:
-        summary = "No displacement events in the matching games."
-    else:
-        summary = "Ring size shows share of displacement events on this board."
     lines = (
         f"Board: map {board_filter.map_num}, {board_filter.player_count} players.",
-        f"{heat.matching_games} matching games; {heat.total_events} displacements. {summary}",
+        count_text,
+        summary,
         f"Excluded: {archive.excluded}; unfinished: {archive.unfinished}; "
         f"duplicates: {archive.duplicates}.",
     )
@@ -112,9 +139,9 @@ def _draw_controls(display, scope, view, opened):
         if opened == field:
             for offset, (option, text) in enumerate(values, 1):
                 choices.append((rect.move(0, offset * rect.height), field, option, text))
-    label("Mission Cards: not verified", panel.x + 15, 375)
-    label("Promo markers: not verified", panel.x + 15, 404)
-    label("Board follows set filters first.", panel.x + 15, 447)
+    label("Mission Cards: not verified", panel.x + 15, 438)
+    label("Promo markers: not verified", panel.x + 15, 467)
+    label("Board follows set filters first.", panel.x + 15, 496)
     for rect, _, _, text in choices:
         canvas.fill((103, 94, 78), rect)
         pygame.draw.rect(canvas, (170, 151, 120), rect, width=1)
@@ -123,7 +150,7 @@ def _draw_controls(display, scope, view, opened):
 
 
 def play_view(archive, scope, *, view_map, view_seats):
-    view = {"view_map": view_map, "view_seats": view_seats}
+    view = {"view_map": view_map, "view_seats": view_seats, "metric": "displacements"}
     display = render_heat_board(archive, scope, **view)
     opened = None
     while True:
