@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from tools.evaluation_suite import lineage_action_seed
 from tools.report_paired_evaluation import holdout_plan, main, report
 
 
@@ -215,6 +216,9 @@ class PairedEvaluationReportTests(unittest.TestCase):
             for row, owners in zip(pair, ownership, strict=True):
                 row.update(
                     state_seed=str(entry["seed"]),
+                    action_seed=str(lineage_action_seed(entry["seed"], 1)),
+                    retry_count="1",
+                    scenario="",
                     evaluation_set="fresh",
                     map=str(entry["map_num"]),
                     player_count=str(entry["player_count"]),
@@ -272,7 +276,12 @@ class PairedEvaluationReportTests(unittest.TestCase):
 
         pair = self.pair(entries[0]["name"], [12, 12, 6], [9, 21, 15])
         for row in pair:
-            row["evaluation_set"] = "mid_late_end"
+            row.update(
+                evaluation_set="mid_late_end",
+                scenario="",
+                retry_count="0",
+                action_seed=str(lineage_action_seed(entries[0]["seed"], 0)),
+            )
         actual = report(pair, "v9", "T0", expected=expected)
         self.assertEqual(actual["complete_pairs"], 1)
         self.assertEqual(actual["expected_pairs"], 9)
@@ -306,6 +315,80 @@ class PairedEvaluationReportTests(unittest.TestCase):
             config.write_text(json.dumps(settings), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "limited head-to-head"):
                 holdout_plan(manifest, monitoring, config)
+
+    def test_verified_report_checks_actual_lineage_retry_and_seat_protocol(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import torch
+
+        from tools import evaluate_model_lineage as lineage
+        from training.self_play import IncompleteGameError
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, monitoring, config = self.holdout_files(root)
+            expected = holdout_plan(manifest, monitoring, config)
+            current = lineage.ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = lineage.ModelArtifact("v9", root / "archive.pth", "archive-hash")
+            trajectory = SimpleNamespace(
+                winner_indices=(0,),
+                seat_tiers=(0, 0, 0),
+                final_scores=(20, 12, 10),
+                completion_reason="20_points",
+                action_trace=(1, 2),
+            )
+
+            for mode, trainer in lineage.HEAD_TO_HEAD_TRAINERS.items():
+                with (
+                    self.subTest(mode=mode),
+                    patch.object(
+                        lineage,
+                        "_load_model",
+                        side_effect=(
+                            torch.nn.Linear(1, 1),
+                            torch.nn.Linear(1, 1),
+                        ),
+                    ),
+                    patch.object(
+                        trainer,
+                        "collect_game",
+                        side_effect=(
+                            trajectory,
+                            IncompleteGameError("retry the whole pair"),
+                            trajectory,
+                            trajectory,
+                        ),
+                    ) as play,
+                ):
+                    rows = lineage.evaluate_head_to_head_pair(
+                        current,
+                        archive,
+                        manifest.parent,
+                        selection_mode=mode,
+                        limit=1,
+                        progress_callback=None,
+                    )
+                    self.assertEqual(play.call_count, 4)
+                    self.assertEqual({row["retry_count"] for row in rows}, {1})
+                    self.assertEqual({row["action_seed"] for row in rows}, {1_000_000_050})
+                    self.assertEqual(
+                        report(rows, "v9", mode, expected=expected)["complete_pairs"], 1
+                    )
+                    self.assertEqual(
+                        report(rows[:1], "v9", mode, expected=expected)["complete_pairs"], 0
+                    )
+                    for bad_rows in (
+                        [{**row, "action_seed": 10} for row in rows],
+                        [{**row, "retry_count": 3, "action_seed": 1_000_000_052} for row in rows],
+                        [
+                            {**rows[0], "seat_ownership": '["current", "current", "v9"]'},
+                            {**rows[1], "seat_ownership": '["v9", "v9", "current"]'},
+                        ],
+                    ):
+                        with self.assertRaisesRegex(ValueError, "holdout fixture"):
+                            report(bad_rows, "v9", mode, expected=expected)
+                        self.assertEqual(report(bad_rows, "v9", mode)["complete_pairs"], 1)
 
     def test_unmatched_seed_and_duplicate_mirror_do_not_produce_metrics(self):
         first, second = self.pair("first", [12, 12, 6], [9, 21, 15])
