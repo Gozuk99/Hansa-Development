@@ -42,14 +42,17 @@ def check_syntax() -> None:
 
 
 def git_output(*arguments: str) -> list[str]:
+    path_list = arguments[0] in {"diff", "ls-files"}
+    command = ["git", *arguments, "-z"] if path_list else ["git", *arguments]
     result = subprocess.run(
-        ["git", *arguments],
+        command,
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
     )
-    return [line for line in result.stdout.splitlines() if line]
+    values = result.stdout.split("\0") if path_list else result.stdout.splitlines()
+    return [value for value in values if value]
 
 
 def changed_python_files() -> list[str]:
@@ -77,7 +80,7 @@ def check_format() -> None:
     if not files:
         print("No changed Python files require a formatting check.")
         return
-    run([sys.executable, "-m", "ruff", "format", "--check", *files])
+    run([sys.executable, "-m", "ruff", "format", "--check", "--", *files])
 
 
 def main() -> int:
