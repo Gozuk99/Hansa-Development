@@ -172,6 +172,24 @@ count as on or off. The existing `training_data/generated/evaluation/` folder
 stays separate, and its files and benchmark do not move. The main model,
 checkpoint, and results CSV stay where they are too.
 
+### Archive games you played
+
+After a supported recorded desktop game finishes, click **Save for learning**
+to keep its verified HTN under
+`training_data/generated/training/played_games/mapN/Np/`. A local JSON file
+pairs that HTN's checksum and setup seed with the human seats actually used in
+the game. It also records the original engine action order, action schema, and
+starting Emperor's Favour tiles, when present.
+Repeated clicks do not create another copy. Distinct setup seeds or engine
+action orders stay separate even if the portable HTN text matches. The archive
+excludes all-AI games and known fixed evaluation setups. It does not infer
+human seats from names or imported replays. Finish the game in the session
+where you started it: resuming a normal save does not restore the move log.
+
+**Export HTN** still opens the usual file picker. The new archive does not
+start training, feed recorded moves into the current trainer, or put games in
+the separate saved-position or evaluation folders.
+
 ### Compare choices on your PC
 
 From the repo root, choose one or more trusted local practice positions by
