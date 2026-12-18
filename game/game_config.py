@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import random
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -10,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 from pickle import UnpicklingError
 
+from ai.rank_weights import normalized_rank_weights
 from game.action_schema import TILE_TYPES
 from game.game_info import Game
 from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
@@ -248,7 +248,7 @@ def choose_ranked_ai_action(
     rng: random.Random,
     thresholds: dict[PlayerControl, int] | None = None,
 ) -> int:
-    """Choose from the configured top-k actions, weighted by model score."""
+    """Choose from the configured top-k actions, weighted by rank, not by score gaps."""
     control = PlayerControl(control)
     if control.is_human:
         raise ValueError("Cannot choose an AI action for a Human player")
@@ -260,6 +260,5 @@ def choose_ranked_ai_action(
     if control is PlayerControl.MAGNUS:
         return candidates[0][0]
 
-    maximum = max(score for _action, score in candidates)
-    weights = [math.exp(score - maximum) for _action, score in candidates]
-    return rng.choices([action for action, _score in candidates], weights=weights, k=1)[0]
+    actions = [action for action, _score in candidates]
+    return rng.choices(actions, weights=normalized_rank_weights(len(actions)), k=1)[0]
