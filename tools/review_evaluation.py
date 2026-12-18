@@ -1,6 +1,9 @@
 """Review a trusted local evaluation record without playing or learning new moves."""
 
 import argparse
+from contextlib import redirect_stdout
+from itertools import groupby
+import json
 from pathlib import Path
 import sys
 
@@ -124,15 +127,67 @@ def replay_record(record, game, *, step=None, emit=print, before_interaction=Non
     return game
 
 
+def _turn_summary(interactions):
+    # An archive can start or stop within a turn. Use interior turns for repeat counts.
+    turns = []
+    for (_, seat), actions in groupby(interactions, key=lambda item: item[:2]):
+        turns.append((seat, tuple(item[2:] for item in actions)))
+    previous = {}
+    repeats = 0
+    for seat, actions in turns[1:-1]:
+        repeats += previous.get(seat) == actions
+        previous[seat] = actions
+    return {
+        "turns_with_interactions": len(turns),
+        "fully_observed_turns": max(len(turns) - 2, 0),
+        "repeated_turn_sequences": repeats,
+    }
+
+
+def summarize(path):
+    """Measure observed turns without changing the archive or claiming a stall."""
+    interactions = []
+
+    def observe(step, game):
+        interactions.append(
+            (
+                game.turn_number,
+                game.current_player_index,
+                game.active_player,
+                game.turn_phase.value,
+                record["action_trace"][step],
+            )
+        )
+
+    with redirect_stdout(sys.stderr):
+        record, game = load_evaluation_record(path, restore_ai_model=False)
+        replay_record(record, game, emit=None, before_interaction=observe)
+    return {
+        "completion_reason": record["completion_reason"],
+        "interactions": len(interactions),
+        **_turn_summary(interactions),
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("record", type=Path, help="Trusted local game-*.json.gz")
     parser.add_argument("--step", type=int, help="Stop after N interactions (0 = start)")
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Count observed turns and exact repeats, rather than listing every interaction",
+    )
     parser.add_argument("--top", type=int, default=0, help="Show N legal next choices")
     parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top must be nonnegative")
+    if args.summary:
+        if args.step is not None or args.top:
+            parser.error("--summary cannot be combined with --step or --top")
+        print(json.dumps(summarize(args.record), indent=2))
+        return
     game = review(args.record, step=args.step)
     if args.top and not game.game_end:
         from ai.ai_model import HansaNN
