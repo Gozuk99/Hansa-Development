@@ -30,7 +30,7 @@ from game.persistence import (  # noqa: E402
 )
 from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
-from tools.review_evaluation import replay_record  # noqa: E402
+from tools.review_evaluation import describe_choice, replay_record  # noqa: E402
 from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
@@ -392,6 +392,70 @@ def capture_evaluation_step(args, model, model_sha256):
         return run(options, model, model_sha256, source_evaluation=source_evaluation)
 
 
+def show_capture(folder):
+    """Read one saved decision; reconstruct its move labels without a model."""
+    match = re.fullmatch(r"state-([0-9a-f]{64})", folder.name)
+    record_path, position = folder / "capture.json", folder / "position.hansa"
+    if (
+        not match
+        or folder.is_symlink()
+        or any(path.is_symlink() or not path.is_file() for path in (record_path, position))
+    ):
+        raise ValueError("Choose one trusted state folder with capture.json and position.hansa")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    fingerprint = match[1]
+    if (
+        not isinstance(record, dict)
+        or record.get("capture_version") != 1
+        or record.get("state_payload_sha256") != fingerprint
+    ):
+        raise ValueError("Capture details do not match the saved position")
+    game = load_game(position, restore_ai_model=False, expected_payload_sha256=fingerprint)
+    legal = game.ai_action_mask()
+
+    def label(index):
+        if type(index) is not int or not 0 <= index < len(legal) or not legal[index]:
+            raise ValueError("Capture contains a move that is not legal in the saved position")
+        text = describe_choice(game, index)
+        return f"Move {index} (no readable label)" if text == f"Action {index}" else text
+
+    reason_labels = {
+        "near_score_limit": "near the score limit",
+        "near_full_city_limit": "near the full-city limit",
+        "near_marker_pool_exhaustion": "few bonus markers left",
+    }
+    try:
+        count = record["top_count"]
+        candidates = record["candidates"][:count]
+        if count not in (2, 3) or len(candidates) != count:
+            raise ValueError("Capture is missing its top moves")
+        reasons = ", ".join(reason_labels[reason] for reason in record["late_game_reasons"])
+        lines = [
+            f"Map {game.map_num}, {len(game.players)} players, turn {game.turn_number}, "
+            f"seat {game.active_player + 1}",
+            f"Late game: {reasons}",
+            f"Saved position SHA-256: {fingerprint}",
+            f"Scoring model: {record['model_sha256'][:12]}",
+            f"Gap across top {count} choices: {record['top_q_gap']:.3f} raw Q (not a percentage)",
+        ]
+        for candidate in candidates:
+            move = label(candidate["actions"][0]["index"])
+            lines.append(f"{candidate['rank']}. {move} (mean Q {candidate['mean_member_q']:.3f})")
+        source = record.get("source_evaluation", {})
+        archive_sha = source.get("archive_sha256")
+        if archive_sha is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", archive_sha):
+                raise ValueError("Capture has an invalid recorded archive hash")
+            lines.append(f"Recorded archive SHA-256 (from capture): {archive_sha}")
+        played = source.get("recorded_action_index")
+        if played is not None:
+            lines.append(f"Move actually played: {label(played)}")
+            lines.append(f"Recorded action index: {played}")
+    except (AttributeError, IndexError, KeyError, TypeError) as error:
+        raise ValueError("Capture details are missing or invalid") from error
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("saves", nargs="*", type=Path)
@@ -407,6 +471,7 @@ def main(argv=None):
     listing = parser.add_mutually_exclusive_group()
     listing.add_argument("--list-late-steps", action="store_true")
     listing.add_argument("--list-close-steps", action="store_true")
+    listing.add_argument("--show-capture", type=Path, help="Read one trusted saved capture folder")
     parser.add_argument("--max-archives", type=int, default=10)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--trusted-mature-model", type=Path)
@@ -420,6 +485,26 @@ def main(argv=None):
     parser.add_argument("--max-inputs", type=int, default=50)
     parser.add_argument("--max-states", type=int, default=20)
     args = parser.parse_args(argv)
+    if args.show_capture is not None:
+        if args.saves or any(
+            value is not None
+            for value in (
+                args.evaluation_record,
+                args.after_interactions,
+                args.expected_archive_sha256,
+                args.output,
+                args.trusted_mature_model,
+                args.engine_revision,
+                args.max_q_gap,
+                args.min_best_q,
+            )
+        ):
+            parser.error("--show-capture takes only a trusted capture folder")
+        try:
+            print(show_capture(args.show_capture))
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.exit(1, f"Could not show capture: {error}\n")
+        return 0
     if min(args.score_gap, args.city_gap, args.markers_remaining) < 0:
         parser.error("late-game gap limits must be nonnegative")
     if args.max_inputs < 1 or args.max_states < 1:
