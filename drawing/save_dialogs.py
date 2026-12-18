@@ -90,3 +90,30 @@ def choose_load_file() -> Path | None:
     finally:
         root.destroy()
     return Path(filename) if filename else None
+
+
+def choose_practice_stage(stages) -> str | None:
+    """Ask which stage this position represents without inferring it from private state."""
+    from tkinter import StringVar, simpledialog, ttk
+
+    class StageDialog(simpledialog.Dialog):
+        def body(self, parent):
+            ttk.Label(parent, text="Choose the stage of this practice position.").pack(
+                padx=12, pady=8
+            )
+            self.stage = StringVar(parent)
+            choices = ttk.Combobox(parent, textvariable=self.stage, values=stages, state="readonly")
+            choices.pack(padx=12, pady=(0, 8))
+            return choices
+
+        def validate(self):
+            return self.stage.get() in stages
+
+        def apply(self):
+            self.result = self.stage.get()
+
+    root = _dialog_root()
+    try:
+        return StageDialog(root, title="Use for training").result
+    finally:
+        root.destroy()
