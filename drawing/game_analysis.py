@@ -1,0 +1,325 @@
+"""Open a separate, read-only displacement heat map for a selected HTN archive."""
+
+import argparse
+from dataclasses import replace
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
+from textwrap import wrap
+
+import pygame
+
+from drawing.drawing_utils import draw_cities_and_offices, draw_routes, draw_upgrades
+from drawing.scaled_display import ScaledDisplay
+from game.game_runner import create_headless_game
+from map_data.constants import TAN
+from notation.game_archive import (
+    MAX_EXTENDED_FILES,
+    MAX_FILES,
+    ArchiveScanCancelled,
+    GameFilter,
+    read_game_archive,
+)
+from notation.setup import board_addresses
+
+_HEAT_COLOR = (215, 48, 66)
+_FOOTER_HEIGHT = 138
+_SIDEBAR_WIDTH = 310
+_MAPS = ((1, "Base"), (2, "East"), (3, "Britannia"))
+_PLAYERS = ((3, "3"), (4, "4"), (5, "5"))
+_OPTIONS = (
+    ("map_num", "Filter map", ((None, "All"), *_MAPS)),
+    ("player_count", "Filter players", ((None, "All"), *_PLAYERS)),
+    ("tiles", "Filter tiles", ((None, "Any"), (True, "On"), (False, "Off"))),
+    ("view_map", "View map", _MAPS),
+    ("view_seats", "View players", _PLAYERS),
+)
+
+
+def render_heat_board(archive, scope, *, view_map, view_seats):
+    """Draw one board; 'all' in the shared scope never mixes route layouts."""
+    board_filter = replace(
+        scope,
+        map_num=scope.map_num if scope.map_num is not None else view_map,
+        player_count=scope.player_count if scope.player_count is not None else view_seats,
+    )
+    game = create_headless_game(board_filter.map_num, board_filter.player_count, seed=0)
+    board = game.selected_map
+    display = ScaledDisplay(
+        (board.map_width + _SIDEBAR_WIDTH, board.map_height + _FOOTER_HEIGHT),
+        "Hansa | Game Analysis",
+    )
+    canvas = display.canvas
+    canvas.fill(TAN)
+    draw_upgrades(canvas, board)
+    draw_cities_and_offices(canvas, board.cities)
+    draw_routes(canvas, board.routes)
+
+    heat = archive.route_displacements(board_filter)
+    routes, _ = board_addresses(game)
+    rates = heat.rates
+    for _, route, share in rates:
+        for post in board.routes[routes[route]].posts:
+            pygame.draw.circle(canvas, _HEAT_COLOR, post.pos, 18 + round(12 * share), 4)
+
+    footer = pygame.Rect(0, board.map_height, board.map_width, _FOOTER_HEIGHT)
+    pygame.draw.rect(canvas, (34, 31, 30), footer)
+    font = pygame.font.Font(None, 29)
+    if not heat.matching_games:
+        summary = "No verified games match this board and filter."
+    elif not heat.total_events:
+        summary = "No displacement events in the matching games."
+    else:
+        summary = "Ring size shows share of displacement events on this board."
+    lines = (
+        f"Board: map {board_filter.map_num}, {board_filter.player_count} players.",
+        f"{heat.matching_games} matching games; {heat.total_events} displacements. {summary}",
+        f"Excluded: {archive.excluded}; unfinished: {archive.unfinished}; "
+        f"duplicates: {archive.duplicates}.",
+    )
+    if rates:
+        ranked = sorted(rates, key=lambda item: (-item[2], item[1]))[:3]
+        lines += (
+            "Highest shares: " + ", ".join(f"{route} {share:.1%}" for _, route, share in ranked),
+        )
+    for index, line in enumerate(lines):
+        canvas.blit(font.render(line, True, (255, 255, 255)), (12, footer.y + 12 + 29 * index))
+    return display
+
+
+def _draw_controls(display, scope, view, opened):
+    canvas = display.canvas
+    width, height = canvas.get_size()
+    panel = pygame.Rect(width - _SIDEBAR_WIDTH, 0, _SIDEBAR_WIDTH, height)
+    canvas.fill((47, 44, 39), panel)
+    font = pygame.font.Font(None, 26)
+    labels = []
+    choices = []
+
+    def label(text, x, y):
+        canvas.blit(font.render(text, True, (255, 255, 255)), (x, y))
+
+    for index, (field, title, values) in enumerate(_OPTIONS):
+        y = 20 + index * 68
+        value = view[field] if field in view else getattr(scope, field)
+        label(title, panel.x + 15, y)
+        rect = pygame.Rect(panel.x + 15, y + 24, panel.width - 30, 30)
+        canvas.fill((82, 77, 69), rect)
+        label(
+            next(text for option, text in values if option == value) + "  ▾", rect.x + 8, rect.y + 4
+        )
+        labels.append((rect, field))
+        if opened == field:
+            for offset, (option, text) in enumerate(values, 1):
+                choices.append((rect.move(0, offset * rect.height), field, option, text))
+    label("Mission Cards: not verified", panel.x + 15, 375)
+    label("Promo markers: not verified", panel.x + 15, 404)
+    label("Board follows set filters first.", panel.x + 15, 447)
+    for rect, _, _, text in choices:
+        canvas.fill((103, 94, 78), rect)
+        pygame.draw.rect(canvas, (170, 151, 120), rect, width=1)
+        label(text, rect.x + 8, rect.y + 4)
+    return labels, choices
+
+
+def play_view(archive, scope, *, view_map, view_seats):
+    view = {"view_map": view_map, "view_seats": view_seats}
+    display = render_heat_board(archive, scope, **view)
+    opened = None
+    while True:
+        labels, choices = _draw_controls(display, scope, view, opened)
+        display.present()
+        event = pygame.event.wait()
+        if event.type == pygame.QUIT or (
+            event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+        ):
+            return
+        if event.type == pygame.VIDEORESIZE:
+            display.resize(event.size)
+        if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            point = display.to_logical(event.pos)
+            choice = next((item for item in choices if item[0].collidepoint(point)), None)
+            if choice is not None:
+                _, field, option, _ = choice
+                if field in view:
+                    view[field] = option
+                else:
+                    scope = replace(scope, **{field: option})
+                size = display.window.get_size()
+                display = render_heat_board(archive, scope, **view)
+                display.resize(size)
+                opened = None
+            else:
+                field = next((key for rect, key in labels if rect.collidepoint(point)), None)
+                opened = field if field != opened else None
+
+
+def show_archive_error(message):
+    display = ScaledDisplay((700, 220), "Hansa | Game Analysis")
+    display.canvas.fill((47, 44, 39))
+    font = pygame.font.Font(None, 27)
+    lines = [
+        "Could not open this HTN archive.",
+        *wrap(message, 65)[:4],
+        "Close this window to retry.",
+    ]
+    for index, line in enumerate(lines):
+        display.canvas.blit(font.render(line, True, (255, 255, 255)), (18, 16 + 31 * index))
+    display.present()
+    while True:
+        event = pygame.event.wait()
+        if event.type == pygame.QUIT or (
+            event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+        ):
+            return
+        if event.type == pygame.VIDEORESIZE:
+            display.resize(event.size)
+            display.present()
+
+
+def _closing(event):
+    return event.type == pygame.QUIT or (
+        event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+    )
+
+
+def _paint_status(display, lines, buttons=()):
+    canvas = display.canvas
+    canvas.fill((47, 44, 39))
+    font = pygame.font.Font(None, 28)
+    for index, text in enumerate(lines):
+        canvas.blit(font.render(text, True, (255, 255, 255)), (18, 16 + 31 * index))
+    for rect, text in buttons:
+        canvas.fill((85, 76, 62), rect)
+        canvas.blit(font.render(text, True, (255, 255, 255)), (rect.x + 12, rect.y + 8))
+    display.present()
+
+
+def choose_scan_size(*, played_archive=False):
+    display = ScaledDisplay((620, 165), "Hansa | Choose scan size")
+    standard = pygame.Rect(18, 95, 278, 38)
+    extended = pygame.Rect(314, 95, 284, 38)
+    buttons = (
+        (standard, f"Standard (up to {MAX_FILES} HTN)"),
+        (extended, f"Extended (up to {MAX_EXTENDED_FILES} HTN)"),
+    )
+    scope = (
+        "Scan the saved-game map and player folders."
+        if played_archive
+        else "Scan the selected HTN folder."
+    )
+    while True:
+        _paint_status(display, (scope, "Extended scanning may take longer."), buttons)
+        event = pygame.event.wait()
+        if _closing(event):
+            return None
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            return False
+        if event.type == pygame.VIDEORESIZE:
+            display.resize(event.size)
+        if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            point = display.to_logical(event.pos)
+            if standard.collidepoint(point):
+                return False
+            if extended.collidepoint(point):
+                return True
+
+
+def scan_folder(folder, *, extended, played_archive=False):
+    display = ScaledDisplay((620, 165), "Hansa | Reading HTN archive")
+    cancel_rect = pygame.Rect(18, 95, 152, 38)
+    cancelled = Event()
+    updates = SimpleQueue()
+
+    def worker():
+        try:
+            archive = read_game_archive(
+                folder,
+                extended=extended,
+                played_archive=played_archive,
+                progress=lambda attempted, total: updates.put(("progress", (attempted, total))),
+                cancelled=cancelled.is_set,
+            )
+            updates.put(("complete", archive))
+        except Exception as error:
+            updates.put(("error", error))
+
+    job = Thread(target=worker)
+    job.start()
+    message = "Checking the selected folder…"
+    try:
+        while True:
+            buttons = () if cancelled.is_set() else ((cancel_rect, "Cancel scan"),)
+            _paint_status(display, (message, "Results appear only after the entire scan."), buttons)
+            # Handle pending close/clicks before displaying a just-finished result.
+            first = pygame.event.wait(50)
+            for event in (first, *pygame.event.get()):
+                if _closing(event) or (
+                    event.type == pygame.MOUSEBUTTONUP
+                    and event.button == 1
+                    and cancel_rect.collidepoint(display.to_logical(event.pos))
+                ):
+                    cancelled.set()
+                    message = "Stopping after the current file…"
+                elif event.type == pygame.VIDEORESIZE:
+                    display.resize(event.size)
+            while True:
+                try:
+                    kind, value = updates.get_nowait()
+                except Empty:
+                    break
+                if kind == "progress":
+                    if not cancelled.is_set():
+                        attempted, total = value
+                        message = f"Checked {attempted} of {total} HTN files…"
+                    continue
+                if cancelled.is_set() or isinstance(value, ArchiveScanCancelled):
+                    return None
+                if kind == "error":
+                    raise value
+                return value
+    finally:
+        cancelled.set()
+        job.join()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "archive", type=Path, help=f"The chosen HTN folder (up to {MAX_FILES} files)"
+    )
+    parser.add_argument("--map", type=int, choices=(1, 2, 3), dest="map_num")
+    parser.add_argument("--players", type=int, choices=(3, 4, 5))
+    parser.add_argument("--view-map", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--view-players", type=int, choices=(3, 4, 5), default=3)
+    scan = parser.add_mutually_exclusive_group()
+    scan.add_argument(
+        "--extended", action="store_true", help=f"Allow up to {MAX_EXTENDED_FILES} HTN files"
+    )
+    scan.add_argument("--choose-scan", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    scope = GameFilter(map_num=args.map_num, player_count=args.players)
+    pygame.init()
+    try:
+        try:
+            if args.archive.is_symlink() or not args.archive.is_dir():
+                raise ValueError("Choose an existing HTN folder, not a symbolic link.")
+            played_archive = args.choose_scan and args.archive.name == "played_games"
+            extended = args.extended
+            if args.choose_scan:
+                extended = choose_scan_size(played_archive=played_archive)
+            if extended is None:
+                return
+            archive = scan_folder(args.archive, extended=extended, played_archive=played_archive)
+            if archive is None:
+                return
+        except (OSError, ValueError) as error:
+            show_archive_error(str(error))
+            return
+        play_view(archive, scope, view_map=args.view_map, view_seats=args.view_players)
+    finally:
+        pygame.quit()
+
+
+if __name__ == "__main__":
+    main()

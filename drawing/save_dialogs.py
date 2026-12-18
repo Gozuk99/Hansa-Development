@@ -117,3 +117,18 @@ def choose_practice_stage(stages) -> str | None:
         return StageDialog(root, title="Use for training").result
     finally:
         root.destroy()
+
+
+def choose_analysis_folder() -> Path | None:
+    from tkinter import filedialog
+
+    root = _dialog_root()
+    try:
+        directory = filedialog.askdirectory(
+            parent=root,
+            title="Choose the Game Analysis folder",
+            mustexist=True,
+        )
+    finally:
+        root.destroy()
+    return Path(directory) if directory else None
