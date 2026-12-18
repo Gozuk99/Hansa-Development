@@ -14,8 +14,12 @@ if str(ROOT) not in sys.path:
 from game.persistence import SaveGameError  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
-from training.practice_positions import PRACTICE_STAGES, load_practice_position  # noqa: E402
-from training.practice_selection import select_practice_paths  # noqa: E402
+from training.practice_positions import (  # noqa: E402
+    PRACTICE_STAGES,
+    load_practice_position,
+    message_neutral_position_key,
+)
+from training.practice_selection import select_practice_positions  # noqa: E402
 from training.self_play import (  # noqa: E402
     IncompleteGameError,
     InsufficientPracticeChoices,
@@ -91,19 +95,6 @@ def main(argv=None):
             if not separator or not key or key in settings:
                 raise ValueError("Specify each setting once as KEY=JSON")
             settings[key] = json.loads(value)
-        paths = args.positions
-        if args.pool:
-            paths = select_practice_paths(
-                pool=args.pool,
-                map_num=args.map_num,
-                players=args.players,
-                stage=args.stage,
-                settings=settings,
-                limit=args.limit,
-            )
-        if not paths:
-            raise ValueError("No saved positions match these filters")
-
         output = args.output.absolute()
         if (
             output.suffix != ".pth"
@@ -112,15 +103,30 @@ def main(argv=None):
             or output.resolve() == (ROOT / "hansa_nn_model.pth").resolve()
         ):
             raise ValueError("Choose a new .pth path, not the game's default model")
+        if args.pool:
+            selected = select_practice_positions(
+                pool=args.pool,
+                map_num=args.map_num,
+                players=args.players,
+                stage=args.stage,
+                settings=settings,
+                limit=args.limit,
+            )
+        else:
+            selected = [(path, load_practice_position(path)[0]) for path in args.positions]
+        if not selected:
+            raise ValueError("No saved positions match these filters")
+
         starts = []
-        payloads = set()
-        for path in paths:
-            game, metadata = load_practice_position(path)
+        positions = set()
+        for path, game in selected:
             if game.game_end or game.turn_phase is not TurnPhase.ACTIONS:
                 raise ValueError(f"{path.name}: choose a normal-action position before game over")
-            if metadata["payload_sha256"] in payloads:
-                raise ValueError(f"{path.name}: the same saved position was selected twice")
-            payloads.add(metadata["payload_sha256"])
+            if not args.pool:
+                key = message_neutral_position_key(game)
+                if key in positions:
+                    raise ValueError(f"{path.name}: the same saved position was selected twice")
+                positions.add(key)
             starts.append((path.name, game))
 
         verify_practice_disjoint((game for _, game in starts), args.held_out_suite)

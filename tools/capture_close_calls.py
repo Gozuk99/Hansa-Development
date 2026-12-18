@@ -24,7 +24,6 @@ from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_info import GAME_END_SCORE  # noqa: E402
 from game.persistence import (  # noqa: E402
     SAVE_FORMAT_VERSION,
-    _serialize_snapshot,
     load_game,
     save_game,
 )
@@ -35,6 +34,7 @@ from training.evaluation_records import load_evaluation_record_with_digest  # no
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import (  # noqa: E402
     PRACTICE_STAGES,
+    message_neutral_position_key,
     retire_practice_position,
     save_close_call_practice,
     trusted_close_call_input,
@@ -95,13 +95,6 @@ def candidate_record(game, model, *, top, max_q_gap, min_best_q, encoder=None):
     return {"top_count": top, "top_q_gap": gap, "candidates": candidates}
 
 
-def _message_neutral_position_key(game):
-    quiet = deepcopy(game)
-    quiet.set_interactive_errors(False)
-    payload = _serialize_snapshot(quiet, quiet._saved_controller_rng_state)
-    return hashlib.sha256(payload).hexdigest()
-
-
 def _read_capture_record(target, fingerprint):
     record_path = target / "capture.json"
     if target.is_symlink() or record_path.is_symlink() or not record_path.is_file():
@@ -141,7 +134,7 @@ def _selected_capture(output, name):
     fingerprint = match[1]
     _read_capture_record(target, fingerprint)
     game = load_game(position, restore_ai_model=False, expected_payload_sha256=fingerprint)
-    return _message_neutral_position_key(game), (target, fingerprint, None)
+    return message_neutral_position_key(game), (target, fingerprint, None)
 
 
 def run(args, model, model_sha256, *, source_evaluation=None):
@@ -187,14 +180,14 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                 if not reasons:
                     summary["ineligible"] += 1
                     continue
-                key = _message_neutral_position_key(game) if selected_key is not None else None
+                key = message_neutral_position_key(game) if selected_key is not None else None
                 if key != selected_key or selected_key is None:
                     if target.exists() or target.is_symlink():
                         _count_encounter(target, staging, fingerprint, snapshot["payload"])
                         summary["duplicate"] += 1
                         continue
                 if key is None:
-                    key = _message_neutral_position_key(game)
+                    key = message_neutral_position_key(game)
                 if key in known_positions:
                     first_target, first_fingerprint, first_payload = known_positions[key]
                     _count_encounter(first_target, staging, first_fingerprint, first_payload)
@@ -487,6 +480,7 @@ def show_capture(folder):
 
 def capture_practice(args, inputs, model, model_sha256):
     summary = dict(examined=len(inputs), ineligible=0, not_close=0, duplicate=0, saved=0)
+    seen = set()
     for game, document in inputs:
         if summary["saved"] >= args.max_states:
             break
@@ -500,6 +494,11 @@ def capture_practice(args, inputs, model, model_sha256):
         if not reasons and selected_stage is None:
             summary["ineligible"] += 1
             continue
+        key = message_neutral_position_key(game)
+        if key in seen:
+            summary["duplicate"] += 1
+            continue
+        seen.add(key)
         ranking = candidate_record(
             game, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
         )
