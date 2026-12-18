@@ -4,9 +4,11 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game, save_game
 from game.structured_actions import IncomeInteraction, RouteInteraction
 from game.turn_state import TurnPhase
+from training.balanced_state_generator import EndingCondition
 from training.near_term_win import generate_near_term_win
 from training.targeted_state_generator import StateGenerationError
 
@@ -88,6 +90,58 @@ class NearTermWinTests(unittest.TestCase):
                 self.assertTrue(replay.game_end)
                 self.assertEqual(replay.end_the_game(), [actor])
                 self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+
+    def test_empty_marker_pile_win_from_behind_in_two_paid_actions(self):
+        witness = generate_near_term_win(
+            10, ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1
+        )
+        game = witness.game
+        actor = game.current_player
+        actor.messages_enabled = False
+        route_slot = witness.target_route_slot
+        target = game.selected_map.routes[route_slot]
+        self.assertEqual(game.projected_scores(), (24, 27, 26))
+        self.assertEqual(actor.order, 3)
+        self.assertEqual(actor.book, 4)
+        self.assertEqual(len(target.posts), 3)
+        self.assertEqual(actor.actions_remaining, 2)
+        self.assertFalse(game.selected_map.bonus_marker_pool)
+        self.assertFalse(game.game_end)
+        self.assertIsNotNone(target.bonus_marker)
+        self.assertFalse(target.is_controlled_by(actor))
+
+        control = deepcopy(game)
+        without_marker = control.selected_map.routes[route_slot]
+        control.selected_map.bonus_marker_pool.append(without_marker.bonus_marker.type)
+        without_marker.bonus_marker = None
+        without_marker.has_bonus_marker = False
+        validate_loaded_game(control)
+
+        alternate = deepcopy(game)
+        income = next(a for a in alternate.get_legal_actions() if isinstance(a, IncomeInteraction))
+        alternate.apply_structured_action(income)
+        self.assertFalse(alternate.game_end)
+        self.assertEqual(alternate.current_player.actions_remaining, 1)
+
+        for index in witness.action_indices[:-1]:
+            game.apply_ai_action(index)
+            control.apply_ai_action(index)
+            self.assertFalse(game.game_end)
+        self.assertEqual(actor.paid_move_actions_spent_this_turn, 1)
+        self.assertTrue(target.is_controlled_by(actor))
+        claim_index = witness.action_indices[-1]
+        self.assertEqual(DEFAULT_ACTION_CODEC.decode(claim_index), RouteInteraction(route_slot, 0))
+        game.apply_ai_action(claim_index)
+        control.apply_ai_action(claim_index)
+
+        self.assertTrue(game.game_end)
+        self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+        self.assertTrue(game.bonus_pool_exhausted_during_claim)
+        self.assertLess(max(player.score for player in game.players), 20)
+        self.assertLess(game.current_full_cities_count, game.selected_map.max_full_cities)
+        self.assertEqual(game.end_the_game(), [actor])
+        self.assertFalse(control.bonus_pool_exhausted_during_claim)
+        self.assertFalse(control.game_end)
 
     def test_failed_bounded_search_does_not_emit_an_unverified_position(self):
         with self.assertRaisesRegex(StateGenerationError, "within 1 attempts"):
