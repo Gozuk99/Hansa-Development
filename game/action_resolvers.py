@@ -191,6 +191,10 @@ def resolve_route_interaction(game, route_idx, interaction_slot):
 
 
 def resolve_income_interaction(game, index):
+    if game.pending_tribute_income_owners:
+        game.resolve_tribute_income(index)
+        return
+
     if game.pending_britannia_place2:
         player = game.current_player
         requested_circles = index
@@ -297,10 +301,6 @@ def resolve_income_interaction(game, index):
         game.current_player.pieces_to_pickup = 0
         game.pending_route_piece_choices = []
         game.waiting_for_place2_from_route = True
-        return
-
-    if game.pending_tribute_income_owners:
-        game.resolve_tribute_income(index)
         return
 
     current_player = game.current_player
@@ -499,6 +499,7 @@ def resolve_city_interaction(game, action):
             raise InvalidActionError("Green-city choice is no longer legal")
         game.mark_observation_structure_changed()
         game.waiting_for_bm_green_city = False
+        game.check_for_east_west_connection()
         if not game.game_end_pending_immediate_resolution:
             game.check_for_game_end()
         return
