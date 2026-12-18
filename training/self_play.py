@@ -10,7 +10,6 @@ import tempfile
 from collections import Counter
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, field, replace
-from functools import cache
 from pathlib import Path
 from time import perf_counter
 
@@ -33,6 +32,7 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
+from ai.rank_weights import inverse_sqrt_rank_weights, normalized_rank_weights
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
     ACTION_SPACE_SIZE,
@@ -148,22 +148,6 @@ _ACTIONS_BY_INDEX = tuple(
     None if DEFAULT_ACTION_CODEC.is_reserved(index) else DEFAULT_ACTION_CODEC.decode(index)
     for index in range(ACTION_SPACE_SIZE)
 )
-
-
-@cache
-def inverse_sqrt_rank_weights(count):
-    """Return unnormalized 1/sqrt(rank) weights for one-indexed ranks."""
-    if count < 1:
-        raise ValueError("Rank weight count must be positive")
-    return tuple(1.0 / math.sqrt(rank) for rank in range(1, count + 1))
-
-
-@cache
-def normalized_rank_weights(count):
-    """Return normalized inverse-square-root probabilities for ranked choices."""
-    weights = inverse_sqrt_rank_weights(count)
-    total = sum(weights)
-    return tuple(weight / total for weight in weights)
 
 
 class TrainingRunError(RuntimeError):
