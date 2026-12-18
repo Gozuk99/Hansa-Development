@@ -74,7 +74,7 @@ def count_winner_city_control(
     matched_games = 0
     suite_version = None
     for path in paths:
-        record, game = load_evaluation_record(path)
+        record, game = load_evaluation_record(path, restore_ai_model=False)
         if batch.name != f"batch-{record['batch']}":
             raise ValueError(f"Evaluation record is in the wrong batch: {path.name}")
         if record["run"] != "evaluation_fresh" or record["completion_reason"] in {

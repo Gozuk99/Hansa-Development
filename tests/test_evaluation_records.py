@@ -1,4 +1,7 @@
+from contextlib import redirect_stdout
+from dataclasses import replace
 import gzip
+from io import StringIO
 import json
 from pathlib import Path
 import random
@@ -10,6 +13,7 @@ import torch
 
 from ai.ai_model import HansaNN
 from game.action_validation import state_fingerprint
+from game.game_config import GameConfiguration, PlayerControl
 from game.game_info import Game
 from game.persistence import load_game, save_game
 from tests.action_helpers import evaluation_state
@@ -19,7 +23,7 @@ from tests.test_curriculum_training import (
     deadlocked_trajectory,
     completed_trajectory,
 )
-from tools.review_evaluation import _turn_summary, review, suggestions, summarize
+from tools.review_evaluation import _turn_summary, main, review, suggestions, summarize
 from tools.run_curriculum_training import parse_args
 from training.curriculum import CurriculumConfig, StateDescriptor
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
@@ -180,9 +184,29 @@ class EvaluationRecordTests(unittest.TestCase):
             None,
             1,
         )
+        game = load_game(start)
+        game.configuration = replace(
+            game.configuration,
+            player_controls=(PlayerControl.EASY,) + (PlayerControl.HUMAN,) * 4,
+        )
+        start = save_game(game, self.root / "ai-seat.hansa")
         path = save_evaluation_record(self.archive, start, trajectory, row)
         messages = []
-        game = review(path, emit=messages.append)
+        model_path = self.root / "requested.pth"
+        model_path.touch()
+        with (
+            patch.object(GameConfiguration, "_load_ai_model", side_effect=AssertionError),
+            patch("ai.ai_model.HansaNN") as model,
+            patch("tools.review_evaluation.suggestions", return_value=[]) as rank,
+            redirect_stdout(StringIO()) as output,
+        ):
+            game = review(path, emit=messages.append)
+            main([str(path)])
+            model.assert_not_called()
+            self.assertIn("unfinished", output.getvalue())
+            main([str(path), "--step", "0", "--top", "2", "--model", str(model_path)])
+        model.assert_called_once_with(model_file=model_path)
+        self.assertIs(rank.call_args.args[1], model.return_value)
         self.assertFalse(game.game_end)
         self.assertIn("unfinished", messages[-1])
         self.assertNotIn("winners", messages[-1])
