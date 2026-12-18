@@ -9,6 +9,7 @@ import random
 import tempfile
 from collections import Counter
 from contextlib import nullcontext, redirect_stdout
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
@@ -164,6 +165,10 @@ class IncompleteGameError(TrainingRunError):
 
 class ActionLimitExceeded(IncompleteGameError):
     """Raised when a game remains unfinished at its configured interaction limit."""
+
+
+class InsufficientPracticeChoices(TrainingRunError):
+    """The selected board does not offer all requested first choices."""
 
 
 class NoReplacementRouteError(TrainingRunError):
@@ -3761,8 +3766,19 @@ class SelfPlayTrainer:
         shadow_filter_audit=None,
         evaluation_models_by_seat=None,
         map2_practice_first_action=None,
+        saved_practice_rank=None,
+        saved_practice_top_k=3,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
+        saved_practice = saved_practice_rank is not None
+        if saved_practice and (
+            evaluation
+            or map2_practice_first_action is not None
+            or type(saved_practice_rank) is not int
+            or type(saved_practice_top_k) is not int
+            or not 1 <= saved_practice_rank <= saved_practice_top_k <= 3
+        ):
+            raise ValueError("Saved practice requires a training rank within its Top 1–3")
         if map2_practice_first_action is not None and evaluation:
             raise ValueError("Forced opening practice is not allowed in evaluation")
         if evaluation_models_by_seat is not None and not evaluation:
@@ -3795,7 +3811,9 @@ class SelfPlayTrainer:
                 reward_seconds,
             )
 
-        game = load_game(starting_state)
+        game = deepcopy(starting_state) if saved_practice else load_game(starting_state)
+        if saved_practice and (game.game_end or game.turn_phase is not TurnPhase.ACTIONS):
+            raise ValueError("Saved practice must begin at an active normal-action position")
         game.set_interactive_errors(False)
         if map2_practice_first_action is not None:
             if (
@@ -3825,9 +3843,13 @@ class SelfPlayTrainer:
             if evaluation
             else self._assign_training_tiers(len(game.players), zero_epsilon=zero_epsilon)
         )
+        if saved_practice:
+            seat_tiers = tuple(
+                replace(tier, top_k=saved_practice_top_k, epsilon=0.0) for tier in seat_tiers
+            )
         training_exploration_mode = (
             ZERO_EPSILON_EXPLORATION_MODE
-            if zero_epsilon and not evaluation
+            if (zero_epsilon or saved_practice) and not evaluation
             else NORMAL_EXPLORATION_MODE
         )
         decisions = []
@@ -4040,7 +4062,25 @@ class SelfPlayTrainer:
                             (index,) for index in legal_action_indices
                         )
                         training_semantic_action_groups = semantic_action_groups
-                        if forced_opening:
+                        if saved_practice and action_number == 1:
+                            group_scores = self._group_mean_scores(scores, semantic_action_groups)
+                            if not all(math.isfinite(score) for score in group_scores):
+                                raise ValueError("Model returned invalid scores for saved practice")
+                            if len(group_scores) < saved_practice_rank:
+                                raise InsufficientPracticeChoices(
+                                    "fewer distinct legal choices than requested"
+                                )
+                            ranks = self._rank_legal_positions(group_scores, saved_practice_rank)
+                            group = semantic_action_groups[ranks[-1]]
+                            selection = ActionSelection(
+                                group[0],
+                                False,
+                                saved_practice_rank,
+                                len(group_scores),
+                                group,
+                                group_scores,
+                            )
+                        elif forced_opening:
                             forced = map2_practice_first_action
                             if forced not in legal_action_indices:
                                 raise ValueError("The practice opening action is not legal here")

@@ -148,6 +148,64 @@ Normal runs retain only high-level generation, play, and learning timers. Pass
 `--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
 metrics for a diagnostic run; detailed profiling is disabled by default.
 
+## Practice from saved positions
+
+A normal **Save Game** still goes to the usual saves folder. During your turn,
+click **Use for training** and choose whether the board is fresh, early, mid,
+late, or end. That makes a separate practice copy. It does not start training.
+
+New local positions live under `training_data/generated/training/`:
+
+- `manual/map2/4p/early-….hansa`: a position you chose.
+- `close_calls/map2/4p/late-….hansa`: a position the model flagged.
+- `retired/`: positions you take out of practice without deleting them.
+
+The filename starts with the stage. Tiles, promo markers, and mission cards are
+stored with the position, not split into more folders. Unknown settings do not
+count as on or off. The existing `training_data/generated/evaluation/` folder
+stays separate, and its files and benchmark do not move. The main model,
+checkpoint, and results CSV stay where they are too.
+
+### Compare choices on your PC
+
+From the repo root, choose one or more trusted local practice positions by
+filename, or select from the active practice folders by map, player count,
+stage, or game settings. This example picks up to four matching positions:
+
+```powershell
+python tools/train_saved_positions.py --checkpoint training_output/curriculum/training_checkpoint.pth --output training_output/practice/map2-candidate.pth --pool all --map 2 --players 4 --stage late --setting tiles=true --limit 4
+```
+
+The practice run tries the checkpoint's top two distinct legal opening choices
+(`--choices 3` tries three) from the same board and same starting action seed.
+After the first choice, weighted Top-K plays the rest of the game. The choices
+are compared and used for learning only if every game in that comparison finishes
+under the rules. The command writes a new candidate model, not a replacement for
+your playable model or resumable checkpoint.
+
+The fixed eval fixtures and their setup seeds are blocked from practice even if
+saved under another name. Use `--held-out-suite PATH` for each extra frozen eval
+suite you use. If an eval game suggests a useful practice scenario, capture a
+similar position from a different game rather than training on the eval game.
+
+### Collect and retire close calls
+
+Run the close-call finder on trusted, explicitly selected local snapshots from
+games that were not used for eval. Use `--trusted-non-eval-practice` to collect
+close calls into the practice folders. Review-only evaluation records are not
+accepted by that mode. Run `python tools/capture_close_calls.py --help` for its
+model, engine revision, and score-gap options.
+
+If repeated completed comparisons show one choice clearly wins more often,
+move the position out of the active pool with:
+
+```powershell
+python tools/capture_close_calls.py --retire-practice PATH_TO_POSITION.hansa
+```
+
+A bigger gap between model scores does not retire a save automatically. Your
+manual picks stay available until you choose to retire them.
+
 ## Recover an interrupted run
 
 The runner stages a verified recovery snapshot after each completed training and
