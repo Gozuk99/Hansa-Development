@@ -1,0 +1,15 @@
+[Spec "0.1.0-draft"]
+[Board "HT-BASE-3"]
+[BoardVersion "1"]
+[Players "3"]
+[Modules "-"]
+[Ruleset "HTBB-1"]
+[Position "HT-BASE-3@1 - 13:1 a0+0p0w0s0 - - - - - - 1:2t1m:11111:0:0;2:3t1m:11111:0:0;3:5t1m:11111:0:0 1=EXg;2=M3g;3=APg,XBs DOR-DUI=EXs,GOS-MAG=DVs,HAM-LUB=A3s,HAM-LUB=BL2,HAM-LUB=TR1 A41,AP2,DV1,EX1,M31 -|1=-;2=-;3=- - p"]
+
+13. 1: I3t Pt HAM-LUB.1 [BP=m]
+14. 2: B M3g[-HAM-LUB.1,+HAM-LUB.2<HAM-LUB.1] I3t Pt HAM-STA.1
+15. 3: B XBs[2,M3g] B M3g[-HAM-LUB.2,+HAM-LUB.1<HAM-LUB.2] I3t I3t
+16. 1: Pt HAM-LUB.2 [BP=t] Pt HAM-LUB.3 [BP=t]
+17. 2: Pt HAM-STA.2 Pt HAM-STA.3
+18. 3: Pt KAM-OSN.1 Pt KAM-OSN.2
+19. 1: C HAM-LUB >HAM =A4 (1: TRtm) *HAM-LUB
