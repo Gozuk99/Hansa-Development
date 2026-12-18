@@ -52,6 +52,20 @@ count, reason, and top-two action types for newly saved positions only. Repeats
 and skipped positions don't count. A saved position can count under more than
 one late-game reason; if nothing was saved, the average is `null`.
 
+To see an existing capture in plain English without a model:
+
+```text
+python tools/capture_close_calls.py --show-capture review-only-close-calls/state-FULL_STATE_HASH
+```
+
+Use a trusted capture folder created by this tool. The display reads only
+`capture.json` and `position.hansa` in that folder. It shows the turn, why the
+position was late, the top choices and their raw Q gap, and the recorded
+move if the capture includes one. It prints the verified saved-position hash.
+For replay captures, it also prints the recorded archive hash and exact action
+index when available. The archive hash is copied from the capture; this view
+does not open the source archive, score new moves, or change files.
+
 To inspect a known replay decision instead, substitute
 `--evaluation-record game-N-ID.json.gz --after-interactions N` for the save
 argument. `N=0` selects the starting position; other values select the position
