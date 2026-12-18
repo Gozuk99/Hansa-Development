@@ -377,7 +377,7 @@ class NewGameMenu:
             filename = choose_load_file()
             if filename is None:
                 return
-            self.result = load_game(filename)
+            self.result = load_game(filename, restore_desktop_htn=True)
         except Exception as error:
             self.error = str(error)
         else:

@@ -61,6 +61,13 @@ class GameWindow:
         self._htn_favours = (
             tuple(game.tile_pool) if record_htn and game.use_emperors_favour else None
         )
+        saved_recording = vars(game).pop("_saved_desktop_htn", None)
+        if saved_recording is not None and not record_htn:
+            from notation.desktop_recording import restore_recording
+
+            recording = restore_recording(game, saved_recording)
+            if recording is not None:
+                self._htn_actions, self._htn_favours = recording
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
         self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
@@ -383,10 +390,18 @@ class GameWindow:
             if filename.suffix.lower() != SAVE_EXTENSION:
                 self.save_status = "Use a .hansa filename"
                 return
+            options = {}
+            if self._htn_actions is not None:
+                from notation.desktop_recording import capture_recording
+
+                options["desktop_htn"] = capture_recording(
+                    self.game, self._htn_actions, self._htn_favours
+                )
             saved_path = save_game(
                 self.game,
                 filename,
                 controller_rng_state=self.rng.getstate(),
+                **options,
             )
         except Exception as error:
             self.save_status = f"Save failed: {error}"
