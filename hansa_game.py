@@ -1,11 +1,36 @@
 """Primary interactive entry point for Hansa Teutonica."""
 
+import argparse
+from pathlib import Path
+import sys
 
-def main() -> int:
+
+def main(argv=()) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--inspect-save", type=Path, help="Open one trusted .hansa file read-only")
+    args = parser.parse_args(argv)
+
     import pygame
 
     pygame.init()
     try:
+        if args.inspect_save is not None:
+            from drawing.saved_board import show_saved_board
+            from game.persistence import SAVE_EXTENSION, load_game
+
+            source = args.inspect_save
+            if (
+                source.suffix.lower() != SAVE_EXTENSION
+                or source.is_symlink()
+                or not source.is_file()
+            ):
+                parser.error("Choose one trusted .hansa file")
+            try:
+                game = load_game(source, restore_ai_model=False)
+            except (OSError, ValueError) as error:
+                parser.exit(1, f"Could not inspect save: {error}\n")
+            show_saved_board(game)
+            return 0
         from drawing.game_window import GameWindow
         from drawing.htn_review import HTNReview, ReviewWindow
         from drawing.new_game_menu import FreshGame, run_new_game_menu
@@ -33,4 +58,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
