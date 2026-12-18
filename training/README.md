@@ -94,6 +94,12 @@ five early (25%), two mid (10%), two late (10%), and one end position (5%). Inde
 5% of training games disable only the broad epsilon-random branch for every
 seat; each tier retains its configured Top-K and `1 / sqrt(rank)` weighting.
 The zero-epsilon percentage is configurable from the curriculum runner CLI.
+During round one of a fresh training game, each seat can place pieces but
+cannot take Income or start a Move. Only the last seat can start a
+displacement. Displacement responses and legal route claims still work.
+The extra restriction ends in round two. It does not change game rules,
+desktop AI, fixed evaluation, or practice from saved positions.
+
 Fresh positions use canonical new-game setup, including seeded optional modules,
 marker supplies, and randomized legal locations for the three fixed starter-marker
 types. The CSV records each maturity so results can be compared separately.

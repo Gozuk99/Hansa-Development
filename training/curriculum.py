@@ -1554,6 +1554,7 @@ class CurriculumRunner:
                             stage, descriptor, retry_count, "training"
                         ),
                         zero_epsilon=(training_exploration_mode == ZERO_EPSILON_EXPLORATION_MODE),
+                        restrict_fresh_opening=descriptor.scenario == "fresh",
                     )
                 except IncompleteGameError as error:
                     unfinished += 1
