@@ -313,27 +313,6 @@ class ExactGamePersistenceTests(unittest.TestCase):
         self.assertEqual(menu.error, "file picker unavailable")
         self.assertTrue(menu.running)
 
-    def test_game_window_save_uses_selected_filename(self):
-        game = self.configured_game()
-        window = GameWindow.__new__(GameWindow)
-        window.game = game
-        window.rng = random.Random(124)
-        window.save_status = ""
-        expected = Path("chosen.hansa")
-
-        with (
-            mock.patch("drawing.game_window.choose_save_file", return_value=expected),
-            mock.patch("drawing.game_window.save_game", return_value=expected) as save,
-        ):
-            window.save_current_game()
-
-        save.assert_called_once_with(
-            game,
-            expected,
-            controller_rng_state=window.rng.getstate(),
-        )
-        self.assertEqual(window.save_status, "Saved: chosen.hansa")
-
     def test_save_picker_never_redirects_to_an_unconfirmed_file(self):
         game = self.configured_game()
         window = GameWindow.__new__(GameWindow)

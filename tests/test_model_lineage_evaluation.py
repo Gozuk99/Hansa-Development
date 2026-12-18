@@ -1,4 +1,5 @@
 import csv
+from hashlib import sha256
 import inspect
 import json
 from pathlib import Path
@@ -43,6 +44,13 @@ from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingCon
 
 
 STATE = evaluation_state("map1_3p_near_score")
+
+
+def _unused_model():
+    """Keep the real trainer constructor without allocating a model for stubbed games."""
+    model = torch.nn.Module()
+    model.weight = torch.nn.Parameter(torch.zeros(1))
+    return model
 
 
 def _write_test_evaluation_suite(directory):
@@ -93,6 +101,15 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
 
             self.assertEqual([artifact.name for artifact in artifacts], ["v1", "current"])
+            expected_hashes = {
+                name: sha256(name.encode()).hexdigest() for name in ("v1", "current")
+            }
+            artifact_hashes = {artifact.name: artifact.sha256 for artifact in artifacts}
+            self.assertEqual(artifact_hashes, expected_hashes)
+            self.assertEqual(
+                {row["model"]: row["model_hash"] for row in rows},
+                {**expected_hashes, "v2": "", "v3": ""},
+            )
             self.assertEqual(
                 {row["model"]: row["status"] for row in rows},
                 {"v1": "ready", "v2": "missing", "v3": "ambiguous", "current": "ready"},
@@ -307,7 +324,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage._load_model",
-                    side_effect=(HansaNN(), HansaNN()),
+                    side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
                     GreedyHeadToHeadTrainer,
@@ -371,7 +388,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model", side_effect=(HansaNN(), HansaNN())
+                    "tools.evaluate_model_lineage._load_model",
+                    side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch("tools.evaluate_model_lineage.save_game", side_effect=fake_save),
                 mock.patch.object(
@@ -466,7 +484,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage._load_model",
-                    side_effect=(HansaNN(), HansaNN()),
+                    side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
                     GreedyHeadToHeadTrainer,
@@ -508,7 +526,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage._load_model",
-                    side_effect=(HansaNN(), HansaNN()),
+                    side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
                     GreedyHeadToHeadTrainer,
@@ -547,7 +565,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage._load_model",
-                    side_effect=(HansaNN(), HansaNN()),
+                    side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
                     TierFiveHeadToHeadTrainer,

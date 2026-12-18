@@ -55,11 +55,11 @@ class CompleteGameTests(unittest.TestCase):
         }
         self.assertEqual(ReplayRecord.from_dict(data), ReplayRecord(2, 3, 124, ()))
 
-    def test_supported_smoke_matrix_finishes(self):
+    def test_complete_smoke_games_cover_each_map_and_player_count(self):
         cases = (
-            (2, 3, 125),
             (1, 3, 124),
-            (3, 3, 124),
+            (2, 4, 125),
+            (3, 5, 125),
         )
         for map_num, num_players, seed in cases:
             with self.subTest(map_num=map_num, num_players=num_players, seed=seed):

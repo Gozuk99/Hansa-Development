@@ -4,7 +4,9 @@ import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +37,13 @@ from run_headless_game import main
 
 
 def play_supported_match(map_num=1, players=3, seed=124):
+    trace, terminal = _play_supported_match(map_num, players, seed)
+    # Different tests inspect or modify boards; share only the immutable trace.
+    return trace, deepcopy(terminal)
+
+
+@cache
+def _play_supported_match(map_num, players, seed):
     game = create_headless_game(map_num, players, seed)
     rng = random.Random(seed)
     trace = []

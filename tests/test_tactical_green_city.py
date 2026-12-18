@@ -5,8 +5,9 @@ from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
 from game.game_runner import create_headless_game
 from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
-from game.structured_actions import RouteInteraction
+from game.structured_actions import IncomeInteraction, RouteInteraction
 from game.tactical_finish import find_tactical_finish
+from game.turn_state import TurnPhase
 
 
 def fixture(full):
@@ -102,4 +103,51 @@ class GreenCityTacticalTests(unittest.TestCase):
         self.assertEqual(game.end_the_game(), [actor])
         self.assertEqual(tuple(player.final_score for player in game.players), (21, 10, 10))
         validate_game(game)
+        validate_loaded_game(game)
+
+    def test_tenth_city_waits_for_opponents_tribute_then_green_office(self):
+        game, route, target = fixture(9)
+        claimant, tribute_owner, _ = game.players
+        # One trader establishes Tribute; keep two in stock for its response.
+        tribute_owner.personal_supply_squares -= 3
+        tribute_owner.general_stock_squares += 2
+        route.establish_tribute_on_route(tribute_owner)
+        validate_loaded_game(game)
+        unscored = tuple(player.final_score for player in game.players)
+
+        claim = RouteInteraction(game.selected_map.routes.index(route), 2)
+        game.apply_structured_action(claim)
+        self.assertEqual(game.current_full_cities_count, game.selected_map.max_full_cities)
+        self.assertTrue(game.game_end_pending_immediate_resolution)
+        self.assertFalse(game.game_end)
+        self.assertIs(game.turn_phase, TurnPhase.TRIBUTE_INCOME_RESPONSE)
+        self.assertIs(game.players[game.active_player], tribute_owner)
+        self.assertEqual(game.get_legal_actions(), [IncomeInteraction(0)])
+        self.assertEqual(tuple(player.final_score for player in game.players), unscored)
+        validate_loaded_game(game)
+
+        game.apply_structured_action(IncomeInteraction(0))
+        self.assertEqual(tribute_owner.general_stock_squares, 0)
+        self.assertEqual(tribute_owner.personal_supply_squares, 3)
+        self.assertIs(game.players[game.active_player], claimant)
+        self.assertIs(game.turn_phase, TurnPhase.BONUS_MARKER_CHOICE)
+        self.assertTrue(game.game_end_pending_immediate_resolution)
+        self.assertFalse(game.game_end)
+        self.assertEqual(tuple(player.final_score for player in game.players), unscored)
+        validate_loaded_game(game)
+
+        choice = next(
+            action
+            for action in game.get_legal_actions()
+            if green_city_catalogue(game.selected_map.cities)[
+                action.city_interaction_slot - GREEN_CITY_SLOT_START
+            ]
+            == (target, "square")
+        )
+        game.apply_structured_action(choice)
+        self.assertEqual(game.current_full_cities_count, game.selected_map.max_full_cities + 1)
+        self.assertEqual(claimant.paid_actions_spent_this_turn, 1)
+        self.assertTrue(game.game_end)
+        self.assertEqual(game.end_the_game(), [claimant])
+        self.assertEqual(tuple(player.final_score for player in game.players), (21, 12, 10))
         validate_loaded_game(game)

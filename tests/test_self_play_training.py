@@ -3374,11 +3374,17 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
 
     def test_fresh_coverage_uses_four_optimizer_updates(self):
-        for decision_count, expected_sampled in ((1_000, 1_000), (3_500, 3_500), (6_000, 4_096)):
+        for decision_count, expected_sampled in ((31, 31), (113, 113), (187, 128)):
             with self.subTest(decision_count=decision_count):
                 trainer = SelfPlayTrainer(
                     model=TinyDualHead().to(device),
-                    config=TrainingConfig(seed=811),
+                    config=TrainingConfig(
+                        seed=811,
+                        decision_batch_size=8,
+                        normal_max_training_decisions=16,
+                        fresh_max_training_decisions=128,
+                        early_max_training_decisions=64,
+                    ),
                 )
                 trajectory = mock.Mock(
                     completed=True, decisions=tiny_training_decisions(decision_count)
@@ -3915,26 +3921,26 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(len(batches), 4)
         self.assertEqual(sum(map(len, batches)), 1_024)
 
-    def test_early_long_trajectory_samples_at_most_4096_decisions(self):
+    def test_early_sampling_retains_unique_decisions_and_targets_across_octiles(self):
         trainer = self.trainer()
-        decisions = tuple(training_decision(index, 0, (0,), 0) for index in range(5_000))
+        decisions = tuple(
+            replace(training_decision(0, 0, (0,), 0, turn=index), reward_to_go=float(index + 100))
+            for index in range(5_000)
+        )
+        targets_before = tuple(decision.reward_to_go for decision in decisions)
 
         batches = trainer._early_training_batches(decisions)
-        sampled_octiles = trainer._sampled_octiles(decisions, batches)
+        selected = [decision for batch in batches for decision in batch]
 
         self.assertEqual(len(batches), 16)
-        self.assertEqual(sum(map(len, batches)), 4_096)
-        self.assertEqual(sampled_octiles, (512,) * 8)
-
-    def test_early_chronological_sampling_has_no_duplicates(self):
-        trainer = self.trainer()
-        decisions = tuple(training_decision(index, 0, (0,), 0) for index in range(5_000))
-
-        batches = trainer._early_training_batches(decisions)
-        selected = [id(decision) for batch in batches for decision in batch]
-
         self.assertEqual(len(selected), 4_096)
-        self.assertEqual(len(selected), len(set(selected)))
+        self.assertEqual(len({decision.game_turn_number for decision in selected}), len(selected))
+        self.assertEqual(trainer._sampled_octiles(decisions, batches), (512,) * 8)
+        self.assertEqual(
+            [decision.reward_to_go for decision in selected],
+            [targets_before[decision.game_turn_number] for decision in selected],
+        )
+        self.assertEqual(tuple(decision.reward_to_go for decision in decisions), targets_before)
 
     def test_early_sampling_redistributes_capacity_around_cross_section_workflow(self):
         trainer = self.trainer()
@@ -3969,24 +3975,6 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(
             sum(decision.movement_workflow_id == 11 for decision in workflow_batches[0]),
             7,
-        )
-
-    def test_early_sampling_does_not_change_reward_targets(self):
-        trainer = self.trainer()
-        decisions = [
-            replace(
-                training_decision(index, 0, (0,), 0),
-                reward_to_go=float(index + 100),
-            )
-            for index in range(5_000)
-        ]
-        targets_before = tuple(decision.reward_to_go for decision in decisions)
-
-        trainer._early_training_batches(decisions)
-
-        self.assertEqual(
-            tuple(decision.reward_to_go for decision in decisions),
-            targets_before,
         )
 
     def test_trajectory_shorter_than_early_cap_uses_every_decision(self):

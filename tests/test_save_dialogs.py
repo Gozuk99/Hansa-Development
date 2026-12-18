@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import pygame
+
 from drawing import save_dialogs
+from drawing.game_window import GameWindow
+from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import GameConfiguration
 from game.persistence import default_save_directory, load_game, save_game
 
@@ -35,17 +39,44 @@ class SaveDialogTests(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {"tkinter": self.native}))
         self.game = GameConfiguration(map_num=1, seed=124).create_game()
 
-    def test_source_checkout_save_defaults_to_repo_but_honors_selected_path(self):
+    def test_save_button_defaults_to_repo_but_writes_the_selected_path(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        pygame.font.init()
         outside = self.other_folder / "my-game.hansa"
         picker = self.native.filedialog.asksaveasfilename
-        picker.return_value = str(outside)
 
-        self.assertEqual(save_dialogs.choose_save_file(self.game), outside)
-        self.assertEqual(picker.call_args.kwargs["initialdir"], self.project / "saves")
-        self.assertEqual(picker.call_args.kwargs["defaultextension"], ".hansa")
-        self.assertTrue((self.project / "saves").is_dir())
+        def choose_file(**options):
+            self.assertEqual(options["initialdir"], self.project / "saves")
+            self.assertEqual(options["defaultextension"], ".hansa")
+            self.assertFalse(outside.exists())
+            return str(outside)
+
+        picker.side_effect = choose_file
+        window = GameWindow(self.game, fresh_game=True)
+        window.clock = Mock()
+        window.display.resize(window.display.logical_size)
+        window.draw_turn_panel(window.legal_actions())
+        x, y = window.save_rect.center
+        pygame.event.clear()
+        pygame.event.post(
+            pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(x + WIN_ODDS_WIDTH, y))
+        )
+
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+
+        with patch("drawing.game_window.save_game", wraps=save_game) as save:
+            window.run()
+
+        picker.assert_called_once()
+        rng_state = window.rng.getstate()
+        save.assert_called_once_with(self.game, outside, controller_rng_state=rng_state)
+        self.assertEqual(window.save_status, "Saved: my-game.hansa")
+        restored = load_game(outside, restore_ai_model=False)
+        self.assertEqual(restored.seed, self.game.seed)
+        self.assertEqual(restored._saved_controller_rng_state, rng_state)
+        self.assertEqual(list((self.project / "saves").iterdir()), [])
         self.assertFalse((self.other_folder / "saves").exists())
-        self.assertFalse(outside.exists())
 
     def test_save_falls_back_when_not_a_checkout(self):
         (self.project / ".git").unlink()
