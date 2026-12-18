@@ -24,7 +24,7 @@ from game.action_schema import (
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
 )
-from game.action_groups import unmasked_action_groups
+from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
@@ -328,26 +328,24 @@ class GameWindow:
                     model = HansaNN()
                     model.load_model(model_path)
                 self.suggestion_model = model
-            ranked = sorted(
-                (
-                    (action, score)
-                    for action, score in self._rank_legal_actions(
-                        self.suggestion_model, legal_actions
-                    )
-                    if math.isfinite(score)
-                ),
-                key=lambda item: -item[1],
-            )
-            if not ranked:
+            scores = {
+                action: score
+                for action, score in self._rank_legal_actions(self.suggestion_model, legal_actions)
+                if math.isfinite(score)
+            }
+            if not scores:
                 self.suggestion = ("No finite suggestion scores",)
                 return
+            groups = unmasked_action_groups(self.game, tuple(scores))
+            group_scores = group_mean_scores(scores, groups)
             # A fixed 10-Q-unit display scale, not a policy or win probability.
-            best = ranked[0][1]
-            weights = [math.exp((score - best) / 10.0) for _, score in ranked]
+            best = max(group_scores)
+            weights = [math.exp((score - best) / 10.0) for score in group_scores]
             total = math.fsum(weights)
             lines = ["Model preference (not win odds)"]
-            for (action, _), weight in zip(ranked[:3], weights):
-                percent = 100 * weight / total
+            for group_index in rank_group_positions(group_scores, 3):
+                action = max(groups[group_index], key=scores.__getitem__)
+                percent = 100 * weights[group_index] / total
                 share = "<0.1%" if percent < 0.05 else f"{percent:.1f}%"
                 lines.append(f"{share}: {action_label(action, self.game)}")
             self.suggestion = tuple(lines)
@@ -634,6 +632,7 @@ class GameWindow:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
+                    break
                 elif event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_v:

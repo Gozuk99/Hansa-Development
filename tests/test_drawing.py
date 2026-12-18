@@ -19,6 +19,7 @@ from drawing.drawing_utils import (
     redraw_window,
 )
 from drawing.game_window import GameWindow
+from drawing.new_game_menu import FreshGame, NewGameMenu
 from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import GameConfiguration, PlayerControl
 
@@ -27,6 +28,55 @@ class DrawingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pygame.font.init()
+
+    def test_quit_ignores_later_save_clicks_in_the_same_event_batch(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        for save_before_quit in (False, True):
+            with self.subTest(save_before_quit=save_before_quit):
+                window = GameWindow(GameConfiguration(seed=124).create_game())
+                window.clock = Mock()
+                window.display.resize(window.display.logical_size)
+                window.draw_turn_panel(window.legal_actions())
+                x, y = window.save_rect.center
+                click = pygame.event.Event(
+                    pygame.MOUSEBUTTONUP, button=1, pos=(x + WIN_ODDS_WIDTH, y)
+                )
+                pygame.event.clear()
+                if save_before_quit:
+                    pygame.event.post(click)
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+                pygame.event.post(click)
+                with patch("drawing.game_window.choose_save_file", return_value=None) as choose:
+                    window.run()
+                self.assertEqual(choose.call_count, int(save_before_quit))
+
+    def test_new_game_selection_ignores_later_input_except_window_close(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        start = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
+        cancel_key = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+        load = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(585, 878))
+        quit_window = pygame.event.Event(pygame.QUIT)
+        for events, picker_calls, starts_game in (
+            ((start, load, cancel_key, start), 0, True),
+            ((load, start), 1, True),  # Cancelled native picker leaves the menu usable.
+            ((start, quit_window), 0, False),
+        ):
+            with self.subTest(events=events):
+                menu = NewGameMenu()
+                menu.clock = Mock()
+                menu.display.resize(menu.display.logical_size)
+                pygame.event.clear()
+                for event in events:
+                    pygame.event.post(event)
+                with patch("drawing.new_game_menu.choose_load_file", return_value=None) as choose:
+                    result = menu.run()
+                self.assertEqual(choose.call_count, picker_calls)
+                if starts_game:
+                    self.assertIsInstance(result, FreshGame)
+                else:
+                    self.assertIsNone(result)
 
     def test_score_panel_public_totals_refresh_and_never_read_missions(self):
         pygame.display.init()
@@ -220,15 +270,15 @@ class DrawingTests(unittest.TestCase):
         window.observation_encoder = object()
         window.rng = random.Random(124)
         rng_state = window.rng.getstate()
-        window.suggestion_model = lambda _state: torch.tensor([[999.0, 2.0, 7.0]])
+        window.suggestion_model = lambda _state: torch.tensor([[999.0, 999.0, 2.0, 7.0]])
         with (
             patch("drawing.game_window.public_game_state", return_value=torch.zeros(4)) as view,
             patch("drawing.game_window.action_label", return_value="Suggested legal move") as label,
             patch.object(game, "apply_action") as apply,
         ):
-            window.suggest_move([1, 2])
+            window.suggest_move([2, 3])
         view.assert_called_once_with(window.observation_encoder, game, game.players[1])
-        self.assertEqual([call.args[0] for call in label.call_args_list], [2, 1])
+        self.assertEqual([call.args[0] for call in label.call_args_list], [3, 2])
         apply.assert_not_called()
         self.assertEqual(
             window.suggestion,
@@ -242,19 +292,46 @@ class DrawingTests(unittest.TestCase):
         self.assertIsNone(game.ai_model)
 
     def test_suggestion_preference_includes_undisplayed_moves_and_drops_nonfinite(self):
-        window = GameWindow.__new__(GameWindow)
-        window.game = GameConfiguration(seed=124).create_game()
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        window = GameWindow(game)
+        window.clock = Mock()
+        window.display.resize(window.display.logical_size)
         window.suggestion_model = object()
-        ranked = [(1, 10.0), (2, 10.0), (3, 0.0), (4, 0.0), (5, float("nan")), (6, float("inf"))]
-        with (
-            patch.object(window, "_rank_legal_actions", return_value=ranked) as rank,
-            patch("drawing.game_window.action_label", side_effect=lambda action, _: str(action)),
-        ):
-            window.suggest_move([1, 2, 3, 4, 5, 6])
-            self.assertEqual(window.suggestion[1:], ("36.6%: 1", "36.6%: 2", "13.4%: 3"))
-            rank.return_value = ranked[-2:]
-            window.suggest_move([5, 6])
-            self.assertEqual(window.suggestion, ("No finite suggestion scores",))
+        legal = window.legal_actions()
+        window.draw_turn_panel(legal)
+        x, y = window.suggest_rect.center
+        # Three equivalent Groningen–Emden posts average 10. Three other legal
+        # choices include one equal score and one finite score below the display.
+        ranked = {0: 9.0, 1: 11.0, 2: 10.0, 3: 10.0, 7: 0.0, 9: 0.0, 12: float("inf")}
+        pygame.event.clear()
+        pygame.event.post(
+            pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(x + WIN_ODDS_WIDTH, y))
+        )
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        rng = window.rng.getstate()
+        remaining = game.current_player.actions_remaining
+        with patch.object(
+            window,
+            "_rank_legal_actions",
+            return_value=[(i, ranked.get(i, float("nan"))) for i in legal],
+        ) as rank:
+            window.run()
+        rank.assert_called_once_with(window.suggestion_model, legal)
+        self.assertEqual(
+            window.suggestion[1:],
+            (
+                "36.6%: Groningen–Emden #2: Trader",
+                "36.6%: Emden–Osnabruck #1: Trader",
+                "13.4%: Kampen–Osnabruck #1: Trader",
+            ),
+        )
+        self.assertEqual(window.rng.getstate(), rng)
+        self.assertEqual(game.current_player.actions_remaining, remaining)
+        with patch.object(window, "_rank_legal_actions", return_value=[(0, float("inf"))]):
+            window.suggest_move((0,))
+        self.assertEqual(window.suggestion, ("No finite suggestion scores",))
 
     def test_suggestion_click_and_score_panel_do_not_overlap(self):
         pygame.display.init()

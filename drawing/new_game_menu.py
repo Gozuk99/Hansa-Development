@@ -395,6 +395,8 @@ class NewGameMenu:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     return None
+                if not self.running:
+                    continue  # A completed selection owns this batch of input.
                 if event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
                 if event.type == pygame.KEYDOWN:

@@ -418,6 +418,15 @@ def mask_claim_route(game):
 def mask_income_actions(game):
     income_tensor = _empty_mask(5)
 
+    if game.pending_tribute_income_owners:
+        owner = game.pending_tribute_income_owners[0]
+        amount = min(2, owner.general_stock_squares + owner.general_stock_circles)
+        for circles in range(amount + 1):
+            squares = amount - circles
+            if circles <= owner.general_stock_circles and squares <= owner.general_stock_squares:
+                income_tensor[circles] = 1
+        return income_tensor
+
     if game.pending_britannia_place2:
         player = game.current_player
         board_circles = sum(
@@ -468,15 +477,6 @@ def mask_income_actions(game):
         for circle_count in range(3):
             if circle_count <= circles and 2 - circle_count <= squares:
                 income_tensor[circle_count] = 1
-        return income_tensor
-
-    if game.pending_tribute_income_owners:
-        owner = game.pending_tribute_income_owners[0]
-        amount = min(2, owner.general_stock_squares + owner.general_stock_circles)
-        for circles in range(amount + 1):
-            squares = amount - circles
-            if circles <= owner.general_stock_circles and squares <= owner.general_stock_squares:
-                income_tensor[circles] = 1
         return income_tensor
 
     if (
@@ -658,9 +658,9 @@ def mask_bm_upgrade_ability(game):
         return bm_upgrade_tensor
 
     for upgrade_idx, upgrade_city in enumerate(game.selected_map.upgrade_cities):
-        upgrade_type = upgrade_city.upgrade_type
-        current_player_value = getattr(game.current_player, upgrade_type.lower())
-        max_value = UPGRADE_MAX_VALUES.get(upgrade_type)
+        upgrade_type = upgrade_city.upgrade_type.lower()
+        current_player_value = getattr(game.current_player, upgrade_type)
+        max_value = UPGRADE_MAX_VALUES[upgrade_type]
 
         if current_player_value != max_value:
             bm_upgrade_tensor[upgrade_idx] = 1
