@@ -248,6 +248,15 @@ def bonus_marker_configuration(setup, seed):
     return True, "manual", supply
 
 
+def starting_bonus_marker_routes(game):
+    """Report ordinary starting markers in board route order."""
+    return tuple(
+        (route.bonus_marker.type, *(city.name for city in route.cities))
+        for route in game.selected_map.routes
+        if route.bonus_marker is not None
+    )
+
+
 def _bonus_marker_configuration(request, attempt_seed):
     return bonus_marker_configuration(_resolved_bonus_marker_setup(request), attempt_seed)
 
