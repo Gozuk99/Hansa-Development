@@ -1,6 +1,7 @@
 """Capture close late-game decisions from trusted saves or a selected replay step."""
 
 import argparse
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -116,6 +117,13 @@ def run(args, model, model_sha256, *, source_evaluation=None):
     summary = dict(
         examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0, cap_skipped=0
     )
+    saved_details = {
+        "by_map": Counter(),
+        "by_player_count": Counter(),
+        "by_late_game_reason": Counter(),
+        "by_top_two_action_types": Counter(),
+    }
+    saved_q_gaps = []
     for source in args.saves[: args.max_inputs]:
         summary["examined"] += 1
         # Evaluate and publish the exact same bytes; never reopen a mutable source.
@@ -199,6 +207,19 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                 continue
         stored += 1
         summary["saved"] += 1
+        saved_q_gaps.append(record["top_q_gap"])
+        saved_details["by_map"][record["map"]] += 1
+        saved_details["by_player_count"][record["player_count"]] += 1
+        saved_details["by_late_game_reason"].update(reasons)
+        top_two_types = [
+            "/".join(sorted({action["type"] for action in candidate["actions"]}))
+            for candidate in record["candidates"][:2]
+        ]
+        saved_details["by_top_two_action_types"][" vs ".join(top_two_types)] += 1
+    saved_details["average_top_q_gap"] = (
+        math.fsum(saved_q_gaps) / len(saved_q_gaps) if saved_q_gaps else None
+    )
+    summary["saved_details"] = saved_details
     return summary
 
 
@@ -213,6 +234,10 @@ def _load_completed_evaluation(args):
             source, restore_ai_model=False, expected_archive_sha256=archive_sha
         )
         completion_reason = record["completion_reason"]
+        for field in ("action_trace", "scores", "winner_seats"):
+            values = record[field]
+            if not isinstance(values, list) or any(type(value) is not int for value in values):
+                raise ValueError("Evaluation archive has invalid or missing fields")
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError("Evaluation archive has invalid or missing fields") from error
     if game.use_mission_cards:
@@ -291,10 +316,21 @@ def scan_evaluations(args, model):
                 encoder=encoder,
             )
             if close is not None:
+                played_index = record["action_trace"][step]
+                played = next(
+                    (
+                        action | {"rank": group["rank"], "mean_member_q": group["mean_member_q"]}
+                        for group in close["candidates"]
+                        for action in group["actions"]
+                        if action["index"] == played_index
+                    ),
+                    None,
+                )
                 row["close_calls"].append(
                     {
                         "after_interactions": step,
-                        "recorded_action_index": record["action_trace"][step],
+                        "recorded_action_index": played_index,
+                        "recorded_action": played,
                         "turn": state.turn_number,
                         "active_seat": state.active_player + 1,
                         "reasons": reasons,
@@ -304,6 +340,10 @@ def scan_evaluations(args, model):
                 )
 
         row["archive_sha256"] = digest
+        row["recorded_result"] = {
+            "final_scores": record["scores"],
+            "winner_seats": record["winner_seats"],
+        }
         replay_record(record, game, emit=None, before_interaction=inspect)
         summary["positions_scored"] += row["positions_scored"]
         summary["close_calls"] += len(row["close_calls"])
