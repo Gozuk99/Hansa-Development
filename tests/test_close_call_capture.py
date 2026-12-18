@@ -19,6 +19,7 @@ from game.game_info import GAME_END_SCORE, Game
 from game.persistence import load_game, save_game
 from notation.review import ranked_action_values, suggestions
 from tools.capture_close_calls import (
+    _load_completed_evaluation,
     candidate_record,
     capture_evaluation_step,
     late_game_reasons,
@@ -449,6 +450,7 @@ class CaptureCloseCallTests(unittest.TestCase):
                     "archive_sha256": hashlib.sha256(record.read_bytes()).hexdigest(),
                     "start_sha256": start.stem,
                     "after_interactions": step,
+                    "recorded_action_index": full_trace[step],
                 },
             )
             expected_q = {
@@ -570,8 +572,11 @@ class CaptureCloseCallTests(unittest.TestCase):
                     close_calls=1,
                 ),
             )
-            step = report["archives"][0]["close_calls"][0]["after_interactions"]
+            selected = report["archives"][0]["close_calls"][0]
+            step = selected["after_interactions"]
             self.assertEqual(step, 0)
+            self.assertEqual(selected["recorded_action_index"], witness.action_indices[step])
+            archive_sha = report["archives"][0]["archive_sha256"]
             self.assertIn("hidden Mission Cards", report["archives"][2]["error"])
             self.assertEqual(before, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
             target = root / "review-only"
@@ -583,6 +588,8 @@ class CaptureCloseCallTests(unittest.TestCase):
                             str(archive),
                             "--after-interactions",
                             str(step),
+                            "--expected-archive-sha256",
+                            archive_sha,
                             "--output",
                             str(target),
                             "--engine-revision",
@@ -595,7 +602,8 @@ class CaptureCloseCallTests(unittest.TestCase):
             (metadata,) = target.glob("state-*/capture.json")
             saved = load_game(metadata.with_name("position.hansa"), restore_ai_model=False)
             recorded = json.loads(metadata.read_text())["source_evaluation"]
-            self.assertEqual(recorded["archive_sha256"], report["archives"][0]["archive_sha256"])
+            self.assertEqual(recorded["archive_sha256"], archive_sha)
+            self.assertEqual(recorded["recorded_action_index"], selected["recorded_action_index"])
             start = load_game(
                 root / "archive" / "starts" / (recorded["start_sha256"] + ".hansa"),
                 restore_ai_model=False,
@@ -604,6 +612,19 @@ class CaptureCloseCallTests(unittest.TestCase):
             start = load_game(save_game(start, root / "expected.hansa"), restore_ai_model=False)
             self.assertEqual(state_fingerprint(saved), state_fingerprint(start))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_changed_archive_is_rejected_before_loading_archive(self):
+        original_sha = hashlib.sha256(b"original archive").hexdigest()
+        options = SimpleNamespace(
+            evaluation_record=Path("unneeded.json.gz"), expected_archive_sha256=original_sha
+        )
+        with (
+            patch.object(Path, "read_bytes", return_value=b"replacement archive"),
+            patch("tools.capture_close_calls.load_evaluation_record") as loader,
+            self.assertRaisesRegex(ValueError, "archive changed since selection"),
+        ):
+            _load_completed_evaluation(options)
+        loader.assert_not_called()
 
     def test_late_step_listing_rejects_invalid_archive_fields_without_a_traceback(self):
         options = ["--evaluation-record", "unused.json.gz", "--list-late-steps"]
