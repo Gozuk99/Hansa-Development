@@ -607,20 +607,17 @@ def claim_and_update(game, post, shape, use_displaced_piece=False, from_personal
     displaced_player.total_pieces_to_place -= 1
 
 
+def can_replace_bonus_marker(game, route):
+    return (
+        not (route.bonus_marker or route.permanent_bonus_marker)
+        and not (game.map_num == 3 and route.region in ("Wales", "Scotland"))
+        and not route.has_tradesmen()
+        and route.has_empty_office_in_cities()
+    )
+
+
 def assign_new_bonus_marker_on_route(game, route):
-    if not route:
-        return False
-
-    if route.bonus_marker or route.permanent_bonus_marker:
-        return False
-
-    if game.map_num == 3 and route.region in ("Wales", "Scotland"):
-        return False
-
-    if route.has_tradesmen():
-        return False
-
-    if not route.has_empty_office_in_cities():
+    if not route or not can_replace_bonus_marker(game, route):
         return False
 
     if game.pending_bonus_markers:

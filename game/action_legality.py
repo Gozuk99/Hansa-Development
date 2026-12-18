@@ -6,6 +6,7 @@ from game.action_schema import (
 from game.game_actions import (
     can_pick_up_displacement_fallback,
     can_place_displacement_piece,
+    can_replace_bonus_marker,
     can_select_optional_displaced_shape,
     displacement_can_be_completed,
 )
@@ -609,12 +610,7 @@ def mask_replace_bm(game):
         and game.current_player.ending_turn
     ):
         for route_idx, route in enumerate(game.selected_map.routes):
-            if (
-                not (route.bonus_marker or route.permanent_bonus_marker)
-                and not (game.map_num == 3 and route.region in ("Wales", "Scotland"))
-                and not route.has_tradesmen()
-                and route.has_empty_office_in_cities()
-            ):
+            if can_replace_bonus_marker(game, route):
                 replace_bm_tensor[route_idx] = 1
 
     return replace_bm_tensor

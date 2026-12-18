@@ -4,7 +4,11 @@ import unittest
 
 from tests.action_helpers import legal_action_mask
 
+from drawing.game_window import GameWindow
+from game.action_resolvers import resolve_replacement_marker
 from game.game_actions import (
+    InvalidActionError,
+    assign_new_bonus_marker_on_route,
     can_pick_up_displacement_fallback,
     can_place_displacement_piece,
     displacement_can_be_completed,
@@ -914,6 +918,46 @@ class CoreActionTests(unittest.TestCase):
         )
         self.assertEqual(game.replace_bonus_marker, 0)
         self.assertEqual(game.pending_bonus_markers, [])
+
+    def test_britannia_replacement_rejects_wales_and_scotland(self):
+        for region in ("Wales", "Scotland"):
+            with self.subTest(region=region):
+                game = create_headless_game(3, 4, seed=124)
+                player = game.current_player
+                claimed_route = next(
+                    route for route in game.selected_map.routes if route.bonus_marker
+                )
+                occupy_route(player, claimed_route)
+                self.apply(game, route_points_index(game, claimed_route))
+                player.forfeit_remaining_actions()
+                player.ending_turn = True
+                index, route = next(
+                    (i, route)
+                    for i, route in enumerate(game.selected_map.routes)
+                    if route.region == region
+                    and not (route.bonus_marker or route.permanent_bonus_marker)
+                    and not route.has_tradesmen()
+                    and route.has_empty_office_in_cities()
+                )
+                before = list(game.pending_bonus_markers)
+                self.assertTrue(before)
+                mask = legal_action_mask(game)
+                self.assertFalse(mask[256 + index])
+                window = GameWindow.__new__(GameWindow)
+                window.game = game
+                self.assertIsNone(
+                    window.action_for_click(
+                        route.posts[0].pos, 1, mask.nonzero(as_tuple=True)[0].tolist()
+                    )
+                )
+                with self.assertRaises(InvalidActionError):
+                    self.apply(game, 256 + index)
+                self.assertFalse(assign_new_bonus_marker_on_route(game, route))
+                with self.assertRaises(InvalidActionError):
+                    resolve_replacement_marker(game, index)
+                self.assertEqual(game.pending_bonus_markers, before)
+                self.assertEqual(game.replace_bonus_marker, 1)
+                self.assertIsNone(route.bonus_marker)
 
     def test_empty_marker_supply_ends_only_when_replacement_draw_is_required(self):
         game = create_headless_game(2, 3, seed=124)
