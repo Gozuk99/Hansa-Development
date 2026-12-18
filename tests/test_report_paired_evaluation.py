@@ -41,6 +41,20 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["mean_score_margin_per_seat"], 3)
         self.assertEqual(actual["mean_current_normalized_score_rank"], 0.6875)
 
+    def test_win_share_splits_ties_and_weights_mirrors_equally(self):
+        rows = self.pair("tied", [12, 12, 12], [9, 21, 15])
+        rows[0]["winner_players"] = "[1, 2, 3]"
+        rows[1]["winner_players"] = "[2]"
+        self.assertAlmostEqual(report(rows, "v9", "T0")["mean_current_win_share"], 5 / 6)
+
+    def test_rejects_invalid_winning_seats(self):
+        for winners in ("[0]", "[4]", "[1, 1]", "[true]", '{"1": true}'):
+            with self.subTest(winners=winners):
+                rows = self.pair("invalid", [12, 12, 6], [9, 21, 15])
+                rows[0]["winner_players"] = winners
+                with self.assertRaisesRegex(ValueError, "distinct winning seat numbers"):
+                    report(rows, "v9", "T0")
+
     def test_incomplete_mirror_excludes_both_games_and_reports_coverage(self):
         complete = self.pair("complete", [12, 12, 6], [9, 21, 15])
         cutoff = self.pair("cutoff", [100, 10, 95], [2, 80, 3])
@@ -222,11 +236,16 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertFalse(missing["coverage_complete"])
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
+        self.assertIsNone(missing["mean_current_win_share"])
         self.assertIsNone(missing["completed_pair_game_length"]["mean_interactions"])
         breakdown = missing["by_map_and_player_count"]
         self.assertTrue(all(row["mean_score_margin_per_seat"] is None for row in breakdown))
         self.assertEqual(breakdown[-1]["expected_pairs"], 1)
         self.assertEqual(breakdown[-1]["recorded_pairs"], 0)
+        self.assertEqual(actual["mean_current_win_share"], 0.5)
+        wrong_scenario = rows[:-1] + [{**rows[-1], "scenario": "wrong scenario"}]
+        with self.assertRaisesRegex(ValueError, "does not match its holdout fixture"):
+            report(wrong_scenario, "v9", "T0", expected=expected)
         rows[-1]["state_seed"] = "51"
         with self.assertRaisesRegex(ValueError, "does not match its holdout fixture"):
             report(rows, "v9", "T0", expected=expected)
