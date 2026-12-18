@@ -13,6 +13,7 @@ from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import (
     draw_completed_cities_indicator,
+    draw_route_post,
     draw_upgrades,
     draw_used_bm_section,
     player_board_layout,
@@ -29,6 +30,47 @@ class DrawingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pygame.font.init()
+
+    def test_overlapping_post_hitboxes_use_nearest_drawn_post(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        for map_num, point, button, intended, neighbor in (
+            (1, (948, 632), 3, 182, 170),  # Minden–Brunswick, next to a different route.
+            (3, (584, 1403), 1, 93, 92),  # Consecutive Bristol–Salisbury posts.
+            (3, (1245, 1566), 1, 107, 104),  # Canterbury–Calais, next to a different route.
+            (3, (692, 1006), 3, 170, 171),  # Only post 49 is drawn at this pixel.
+            (1, (1390, 980), 1, 88, 89),  # Exact distance tie preserves board order.
+        ):
+            with self.subTest(map=map_num, point=point, button=button):
+                game = GameConfiguration(map_num=map_num, player_count=3, seed=124).create_game()
+                window = GameWindow(game, record_htn=True)
+                self.addCleanup(window.live_rollouts.close)
+                window.clock = Mock()
+                window.display.resize(window.display.logical_size)
+                legal = window.legal_actions()
+                self.assertIn(intended, legal)
+                self.assertIn(neighbor, legal)
+                if point == (692, 1006):
+                    # Compare actual rendering: post 50 is nearer but transparent here.
+                    for index, expected in ((49, True), (50, False)):
+                        surface = pygame.Surface(window.screen.get_size(), pygame.SRCALPHA)
+                        _, post = game.post_context(index)
+                        draw_route_post(surface, post)
+                        self.assertEqual(bool(surface.get_at(point).a), expected)
+                self.assertIsNone(
+                    window.action_for_click(point, button, tuple(i for i in legal if i != intended))
+                )
+                pygame.event.clear()
+                pygame.event.post(
+                    pygame.event.Event(
+                        pygame.MOUSEBUTTONUP,
+                        button=button,
+                        pos=(point[0] + WIN_ODDS_WIDTH, point[1]),
+                    )
+                )
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+                window.run()
+                self.assertEqual(window._htn_actions, [intended])
 
     def test_present_skips_rescaling_only_when_size_already_matches(self):
         pygame.display.init()
