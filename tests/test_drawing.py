@@ -20,6 +20,7 @@ from drawing.drawing_utils import (
 )
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import FreshGame, NewGameMenu
+from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import GameConfiguration, PlayerControl
 
@@ -28,6 +29,28 @@ class DrawingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pygame.font.init()
+
+    def test_present_skips_rescaling_only_when_size_already_matches(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        display = ScaledDisplay((320, 240), "Presentation test")
+        display.canvas.fill((220, 80, 60))
+        display.canvas.fill((95, 120, 170), (20, 22, 80, 64))
+        resize = pygame.transform.smoothscale
+        for window_size, calls in (((344, 240), 0), ((650, 480), 1)):
+            with self.subTest(window_size=window_size):
+                display.resize(window_size)
+                target = display.presentation_rect()
+                expected = pygame.Surface(window_size)
+                expected.fill((20, 20, 20))
+                expected.blit(resize(display.canvas, target.size), target)
+                with patch("pygame.transform.smoothscale", wraps=resize) as smoothscale:
+                    display.present()
+                    self.assertEqual(smoothscale.call_count, calls)
+                self.assertEqual(
+                    pygame.image.tostring(display.window, "RGB"),
+                    pygame.image.tostring(expected, "RGB"),
+                )
 
     def test_quit_ignores_later_save_clicks_in_the_same_event_batch(self):
         pygame.display.init()
