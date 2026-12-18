@@ -1813,35 +1813,39 @@ def training_action_mask(
     move_general_stock_threshold: int = 3,
     base_mask=None,
     post_contexts=None,
+    restrict_fresh_opening=False,
 ) -> torch.Tensor:
-    """Prefer non-Move interactions, restoring Move when it is the only legal choice."""
+    """Filter policy choices without changing game legality."""
     mask = (
         torch.tensor(game.ai_action_mask(), dtype=torch.bool)
         if base_mask is None
         else base_mask.to(dtype=torch.bool).clone()
     )
-    if not disable_move_action or game.turn_phase is not TurnPhase.ACTIONS:
+    if game.turn_phase is not TurnPhase.ACTIONS:
         return mask
 
+    opening = restrict_fresh_opening and game.round_number == 1
+    if not opening and not disable_move_action:
+        return mask
     acting_player = game.players[game.active_player]
     general_stock = getattr(acting_player, "general_stock_squares", 0) + getattr(
         acting_player, "general_stock_circles", 0
     )
-    if general_stock < move_general_stock_threshold:
+    if not opening and general_stock < move_general_stock_threshold:
         return mask
+    block_displacement = opening and 1 < acting_player.order < len(game.players)
     original_mask = mask.clone()
     post_contexts = post_contexts or _post_contexts_by_slot(game)
     for index in mask.nonzero(as_tuple=False).flatten().tolist():
         action = _ACTIONS_BY_INDEX[index]
-        if isinstance(action, PostInteraction):
-            post = (
-                post_contexts[action.post_slot][2]
-                if action.post_slot < len(post_contexts)
-                else None
-            )
-            if post is not None and post.owner is acting_player:
+        if opening and isinstance(action, IncomeInteraction):
+            mask[index] = False
+        elif isinstance(action, PostInteraction) and action.post_slot < len(post_contexts):
+            owner = post_contexts[action.post_slot][2].owner
+            if owner is acting_player or (block_displacement and owner is not None):
                 mask[index] = False
-    return mask if mask.any() else original_mask
+    # The legacy stock filter can fall back to Move; opening rules never do.
+    return mask if opening or mask.any() else original_mask
 
 
 def assign_reward_to_go(decisions, terminal_rewards, gamma):
@@ -3768,6 +3772,7 @@ class SelfPlayTrainer:
         map2_practice_first_action=None,
         saved_practice_rank=None,
         saved_practice_top_k=3,
+        restrict_fresh_opening=False,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
@@ -3982,6 +3987,12 @@ class SelfPlayTrainer:
                         move_general_stock_threshold=self.config.move_general_stock_threshold,
                         base_mask=observation.legal_action_mask,
                         post_contexts=post_contexts,
+                        restrict_fresh_opening=(
+                            restrict_fresh_opening
+                            and not evaluation
+                            and not saved_practice
+                            and map2_practice_first_action is None
+                        ),
                     )
                     legal_indices = mask.nonzero(as_tuple=False).flatten()
                     if detailed_profiling:
