@@ -29,6 +29,8 @@ def _replay_key(record):
     headers = {"Ruleset": "HTBB-1", "StartSeat": "1", **record.headers}
     # Marker assignments are keyed by route, not by their order in the header.
     headers["Markers"] = " ".join(sorted(headers["Markers"].split()))
+    if "Favours" in headers:
+        headers["Favours"] = " ".join(headers["Favours"].split())
     return (
         tuple(sorted(headers.items())),
         tuple(
