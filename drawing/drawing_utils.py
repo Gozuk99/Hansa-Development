@@ -408,7 +408,8 @@ def draw_tiles(win, tile_pool, start_x, start_y):
     return tile_rects  # Return the dictionary of tile Rects
 
 
-def draw_scoreboard(win, players, start_x, start_y):
+def draw_scoreboard(win, game, start_x, start_y):
+    players = game.players
     scoreboard_height = len(players) * 20 + 50
     scoreboard_width = 200
     scoreboard_rect = pygame.Rect(start_x, start_y, scoreboard_width, scoreboard_height)
@@ -417,7 +418,8 @@ def draw_scoreboard(win, players, start_x, start_y):
     win.fill(TAN, scoreboard_rect)
 
     # Draw the scoreboard label at the top
-    score_board_label = FONT_PLAYERBOARD.render("Score Board:", True, BLACK)
+    title = "Final scores:" if game.game_end else "Score Board:"
+    score_board_label = FONT_PLAYERBOARD.render(title, True, BLACK)
     win.blit(score_board_label, scoreboard_rect.topleft)
 
     # Set initial Y offset for player scores just below the label
@@ -425,7 +427,8 @@ def draw_scoreboard(win, players, start_x, start_y):
 
     # Draw each player's score
     for index, player in enumerate(players):
-        score_text = f"Player {index + 1}: {player.score}"
+        points = player.final_score if game.game_end else player.score
+        score_text = f"Player {index + 1}: {points}"
         text_surface = FONT_PLAYERBOARD.render(score_text, True, player.color)
         text_position = (
             start_x + 10,
@@ -553,9 +556,7 @@ def redraw_window(win, game, legal_actions=(), *, show_scoreboard=True):
         selected_map.map_height - 170,
     )
     if show_scoreboard:
-        draw_scoreboard(
-            win, game.players, selected_map.map_width + 650, selected_map.map_height - 170
-        )
+        draw_scoreboard(win, game, selected_map.map_width + 650, selected_map.map_height - 170)
     draw_completed_cities_indicator(win, game)
 
     for player in game.players:

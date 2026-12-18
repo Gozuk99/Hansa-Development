@@ -248,7 +248,7 @@ class NewGameMenu:
                 y += 113
 
         if self.error:
-            self.label(self.error, 48, 824, small=True, color=ERROR)
+            self.label(self.error, 48, 836, small=True, color=ERROR)
         self.button(
             pygame.Rect(760, 856, 175, 44),
             "Start Game",
