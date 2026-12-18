@@ -34,6 +34,14 @@ from ai.observation_schema import (
 )
 from ai.rank_weights import inverse_sqrt_rank_weights, normalized_rank_weights
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import (
+    ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
+    action_phase_selection_groups,
+    group_mean_scores,
+    move_workflow_exploration_categories,
+    post_contexts_by_slot as _post_contexts_by_slot,
+    rank_group_positions,
+)
 from game.action_schema import (
     ACTION_SPACE_SIZE,
     action_schema_metadata,
@@ -144,10 +152,6 @@ POINTLESS_MOVE_ATTRIBUTION_FIELDS = (
 LEGACY_TIER_TOP_K = (2, 5, 10, 15, None)
 PREVIOUS_TIER_TOP_K = (2, 5, 10, 15, 20)
 LEGACY_TIER_EPSILONS = (0.05, 0.10, 0.20, 0.35, 1.00)
-_ACTIONS_BY_INDEX = tuple(
-    None if DEFAULT_ACTION_CODEC.is_reserved(index) else DEFAULT_ACTION_CODEC.decode(index)
-    for index in range(ACTION_SPACE_SIZE)
-)
 
 
 class TrainingRunError(RuntimeError):
@@ -1565,113 +1569,12 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _post_contexts_by_slot(game):
-    return tuple(
-        (route_index, route, post)
-        for route_index, route in enumerate(game.selected_map.routes)
-        for post in route.posts
-    )
-
-
 def _action_index_tuple(action_indices):
     if isinstance(action_indices, tuple):
         return action_indices
     if isinstance(action_indices, torch.Tensor):
         return tuple(action_indices.tolist())
     return tuple(int(index) for index in action_indices)
-
-
-def action_phase_selection_groups(game, legal_indices, post_contexts=None):
-    """Collapse equivalent non-maritime post interactions for action selection."""
-    post_contexts = post_contexts or _post_contexts_by_slot(game)
-    groups = {}
-    for action_index in _action_index_tuple(legal_indices):
-        action = _ACTIONS_BY_INDEX[action_index]
-        context = (
-            post_contexts[action.post_slot]
-            if isinstance(action, PostInteraction) and action.post_slot < len(post_contexts)
-            else None
-        )
-        if context is not None:
-            route_index, route, post = context
-            if route.required_circles > 0:
-                key = ("action", action_index)
-            elif post.owner is None:
-                key = ("route_placement", route_index, action.shape)
-            elif post.owner is game.current_player:
-                key = ("move_pickup", route_index, post.owner_piece_shape)
-            else:
-                key = (
-                    "displacement_target",
-                    route_index,
-                    id(post.owner),
-                    post.owner_piece_shape,
-                    action.shape,
-                )
-        else:
-            key = ("action", action_index)
-        groups.setdefault(key, []).append(action_index)
-    grouped = tuple(tuple(group) for group in groups.values())
-    return grouped if any(len(group) > 1 for group in grouped) else None
-
-
-def move_workflow_exploration_categories(
-    game,
-    legal_indices,
-    *,
-    opponent_pickups=False,
-    any_pickups=False,
-    post_contexts=None,
-):
-    """Group equivalent normal-Move or Move-3 clicks into semantic choices."""
-    post_contexts = post_contexts or _post_contexts_by_slot(game)
-
-    pickup_groups = {}
-    placement_groups = {}
-    for action_index in _action_index_tuple(legal_indices):
-        action = _ACTIONS_BY_INDEX[action_index]
-        context = (
-            post_contexts[action.post_slot]
-            if isinstance(action, PostInteraction) and action.post_slot < len(post_contexts)
-            else None
-        )
-        if context is not None:
-            route_index, route, post = context
-            if any_pickups:
-                is_pickup = post.owner is not None
-            elif opponent_pickups:
-                is_pickup = post.owner is not None and post.owner is not game.current_player
-            else:
-                is_pickup = post.owner is game.current_player
-            if is_pickup and route.required_circles == 0:
-                # The occupied post already determines the piece shape.
-                key = (
-                    "pickup",
-                    route_index,
-                    id(post.owner),
-                    post.owner_piece_shape,
-                )
-                groups = pickup_groups
-            elif is_pickup:
-                key = ("pickup", action.post_slot)
-                groups = pickup_groups
-            elif post.owner is None and route.required_circles == 0:
-                # Shape remains a meaningful choice when several differently shaped
-                # pieces are held; only equivalent post locations are collapsed.
-                key = ("route_destination", route_index, action.shape)
-                groups = placement_groups
-            else:
-                key = ("action", action_index)
-                groups = placement_groups
-        else:
-            key = ("action", action_index)
-            groups = placement_groups
-        groups.setdefault(key, []).append(action_index)
-    return tuple(
-        tuple(tuple(group) for group in groups.values())
-        for groups in (pickup_groups, placement_groups)
-        if groups
-    )
 
 
 def preplacement_move_action_families(
@@ -3608,18 +3511,12 @@ class SelfPlayTrainer:
     @staticmethod
     def _rank_legal_positions(legal_scores, count):
         """Rank the small set of semantic choices deterministically."""
-        return tuple(
-            sorted(
-                range(len(legal_scores)),
-                key=lambda index: (-legal_scores[index], index),
-            )[:count]
-        )
+        return rank_group_positions(legal_scores, count)
 
     @staticmethod
     def _group_mean_scores(scores, groups):
         """Transfer the model output once, then average equivalent interactions."""
-        values = scores.tolist()
-        return tuple(sum(values[index] for index in group) / len(group) for group in groups)
+        return group_mean_scores(scores.tolist(), groups)
 
     @staticmethod
     def _model_rank(group_scores, selected_position):
