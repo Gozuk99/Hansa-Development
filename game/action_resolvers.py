@@ -12,6 +12,7 @@ from game.game_actions import (
     InvalidActionError,
     assign_new_bonus_marker_on_route,
     buy_tile,
+    can_replace_bonus_marker,
     claim_post_action,
     claim_route_for_additional_office,
     claim_route_for_office,
@@ -458,12 +459,7 @@ def resolve_replacement_marker(game, index):
         raise InvalidActionError(f"Route slot does not exist: {index}")
 
     route = game.selected_map.routes[index]
-    if (
-        route.bonus_marker
-        or route.permanent_bonus_marker
-        or route.has_tradesmen()
-        or not route.has_empty_office_in_cities()
-    ):
+    if not can_replace_bonus_marker(game, route):
         _raise_invalid_action(game, route)
 
     assign_new_bonus_marker_on_route(game, route)
