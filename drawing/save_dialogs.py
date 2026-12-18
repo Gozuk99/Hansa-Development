@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from game.persistence import SAVE_EXTENSION, default_save_directory, suggested_save_name
@@ -24,10 +25,23 @@ def _initial_directory() -> Path:
     return directory
 
 
+def _initial_save_directory() -> Path:
+    project = Path(__file__).resolve().parents[1]
+    directory = project / "saves"
+    try:
+        if (project / ".git").exists():
+            directory.mkdir(exist_ok=True)
+            if os.access(directory, os.W_OK):
+                return directory
+    except OSError:
+        pass
+    return _initial_directory()
+
+
 def choose_save_file(game) -> Path | None:
     from tkinter import filedialog
 
-    directory = _initial_directory()
+    directory = _initial_save_directory()
     root = _dialog_root()
     try:
         filename = filedialog.asksaveasfilename(

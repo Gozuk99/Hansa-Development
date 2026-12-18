@@ -49,6 +49,13 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
+In a Git checkout, **Save Game** starts in the project's `saves/` folder,
+even if you launch from another folder. Git ignores these saves. You can
+choose another folder in the save dialog. If the project folder isn't
+available for saving, the dialog starts in your usual user save folder.
+**Load Game** still starts in that user folder; use the dialog to find games
+saved elsewhere. Existing files aren't moved, and HTN export is unchanged.
+
 **Ask about games** answers “How many completed games?” and “How often did
 player 2 win?” for a local folder you select. Player 2 means HTN seat 2, not
 a named player or an AI model. Outright and shared wins are reported separately.
