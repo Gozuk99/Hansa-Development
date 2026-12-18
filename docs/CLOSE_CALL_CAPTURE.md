@@ -37,6 +37,10 @@ The validated payload hash ignores header timestamps and deduplicates exact
 snapshots; it does not normalize strategic equivalence. An eligible duplicate
 increments `encounter_count` without rescoring or replacing the original
 discovery. Existing records without a count start at one.
+Within one capture command, passing the same position with different display
+message settings also counts as a repeat if the first copy was just saved.
+Score and random state differences still count as different positions. The
+collector does not scan earlier captures to compare message settings.
 
 The collector works in input order, examining at most `--max-inputs` (default
 50) and retaining at most `--max-states` captures (default 20). At capacity it
