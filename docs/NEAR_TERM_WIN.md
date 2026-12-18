@@ -71,3 +71,15 @@ loading a model, training, or starting another game.
 
 To check how a model ranks pickups versus placements, see the
 [move readiness check](MOVE_READINESS_CHECK.md).
+
+To review all archived games from one batch:
+
+```sh
+python tools/report_endgame_conversion.py --batch PATH_TO_ARCHIVE/batch-7
+```
+
+The batch report keeps outright conversions, completed games that did not
+convert, and unfinished games separate. Its rate is conversions divided by
+completed archived games. If none completed, there is no rate. The report does
+not count games for which no replay was saved, or establish that every starting
+position offered a two-action win.
