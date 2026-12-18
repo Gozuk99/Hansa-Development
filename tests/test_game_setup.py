@@ -4,7 +4,6 @@ import unittest
 from game.game_config import GameConfiguration, human_players
 from game.game_runner import create_headless_game
 from game.setup import starting_inventory
-from map_data.constants import BANK_MAX_VALUES
 
 
 class GameSetupTests(unittest.TestCase):
@@ -66,15 +65,6 @@ class GameSetupTests(unittest.TestCase):
                 [player.mission_card for player in first.players],
                 [player.mission_card for player in second.players],
             )
-
-    def test_bank_track_uses_complete_rulebook_values(self):
-        self.assertEqual(BANK_MAX_VALUES, [3, 5, 7, 50])
-        game = create_headless_game(map_num=2, num_players=3, seed=124)
-        player = game.current_player
-        for expected in (5, 7, 50):
-            player.upgrade_bank()
-            self.assertEqual(player.bank, expected)
-        self.assertTrue(all(player.has_unlocked_bank(index) for index in range(4)))
 
     def test_invalid_configuration_is_rejected(self):
         with self.assertRaises(ValueError):

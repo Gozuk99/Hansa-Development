@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from functools import cache
 import gzip
 import hashlib
 import io
@@ -30,6 +31,12 @@ from tools.capture_close_calls import (
 )
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
+
+
+@cache
+def _score_witness():
+    # Cache the generated board, not the test archives or mutable replay state.
+    return generate_near_term_win(14_000_042, max_attempts=2)
 
 
 class FrozenQ:
@@ -570,7 +577,7 @@ class CaptureCloseCallTests(unittest.TestCase):
         self.assertEqual([a["raw_q"] for a in candidates[0]["actions"][:2]], [23, 21])
 
     def test_completed_evaluation_cli_reconstructs_one_exact_pre_action_position(self):
-        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        witness = deepcopy(_score_witness())
         full_trace = witness.action_indices
         step = len(full_trace) - 1
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
@@ -643,7 +650,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             )
 
     def test_lists_verified_late_steps_without_model_or_output(self):
-        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        witness = deepcopy(_score_witness())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive = self._archive(root, witness.game, witness.action_indices)
@@ -702,7 +709,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
 
     def test_batch_close_scan_then_explicit_capture_preserves_archives(self):
-        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        witness = deepcopy(_score_witness())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive = self._archive(root, witness.game, witness.action_indices)
@@ -828,7 +835,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
     def test_late_step_cli_reads_compressed_archive_once(self):
-        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        witness = deepcopy(_score_witness())
         with tempfile.TemporaryDirectory() as directory:
             archive = self._archive(Path(directory), witness.game, witness.action_indices)
             original_read = Path.read_bytes
@@ -895,7 +902,7 @@ class CaptureCloseCallTests(unittest.TestCase):
         self.assertIn("Evaluation archive has invalid or missing fields", errors.getvalue())
 
     def test_evaluation_bridge_rejects_partial_corrupt_and_mission_inputs_before_scoring(self):
-        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        witness = deepcopy(_score_witness())
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
             root = Path(directory)
             cut_off = self._archive(root, witness.game, witness.action_indices[:-1], "action_limit")
