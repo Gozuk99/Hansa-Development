@@ -33,18 +33,22 @@ optional modules one place to add their constraints.
 
 The default top-k thresholds are stored in `AI_DIFFICULTY_TOP_K`:
 
-| Difficulty | Ranked legal moves considered |
+| Difficulty | Ranked legal choices in a new game |
 | --- | ---: |
-| Easy | 15 |
-| Medium | 10 |
-| Hard | 5 |
+| Easy | 6 |
+| Medium | 4 |
+| Hard | 2 |
 | Impossible ("Magnus") | 1 |
 
-The model's scores order the legal actions. Easy, Medium and Hard then choose
-within their shortlist, giving higher ranks more weight (`1 / sqrt(rank)`).
-Even a large score gap does not remove a move from that shortlist. Magnus
-still picks the top legal move. No difficulty chooses outside its shortlist.
+Equivalent legal clicks count as one choice, just as in training evaluation.
+The model's average score for each group sets its rank. Easy, Medium and Hard
+sample within the shortlist using the same inverse-square-root rank weights,
+then choose a legal click in the selected group. Magnus still picks the
+highest-scoring individual legal move, with no random draw. Desktop uses the full engine-legal action list without
+training-only restrictions or epsilon exploration.
 
-The desktop shares the weight formula with training; it keeps its own
-shortlist sizes and does not use training's exploration or action grouping.
-Nothing changes in the model or save format.
+An old save keeps the shortlist sizes it stored, including custom sizes. For
+example, the old default Hard shortlist is still 5 in those saves; a new Hard
+game starts with 2. Saved board state, random state and recorded replay actions
+are unchanged, but future AI moves use this picker. Training behavior and
+model weights do not change.
