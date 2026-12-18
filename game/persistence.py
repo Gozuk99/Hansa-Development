@@ -208,7 +208,12 @@ def save_game(
     return target
 
 
-def load_game(filename: str | Path, *, restore_ai_model: bool = True) -> Game:
+def load_game(
+    filename: str | Path,
+    *,
+    restore_ai_model: bool = True,
+    expected_payload_sha256: str | None = None,
+) -> Game:
     """Load an exact game snapshot created by :func:`save_game`.
 
     Save files contain Python object data and must only be opened when they
@@ -247,6 +252,8 @@ def load_game(filename: str | Path, *, restore_ai_model: bool = True) -> Game:
     actual_hash = hashlib.sha256(payload).hexdigest()
     if actual_hash != metadata.get("payload_sha256"):
         raise SaveGameError("Saved game is damaged or has been modified")
+    if expected_payload_sha256 is not None and actual_hash != expected_payload_sha256:
+        raise SaveGameError("Saved game does not match the expected position")
 
     try:
         restored = _deserialize_snapshot(payload)
