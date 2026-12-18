@@ -12,7 +12,7 @@ from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
-from drawing.drawing_utils import draw_end_game, redraw_window
+from drawing.drawing_utils import draw_end_game, post_covers_pixel, redraw_window
 from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
 from drawing.save_dialogs import choose_htn_file, choose_practice_stage, choose_save_file
 from drawing.scaled_display import ScaledDisplay
@@ -548,19 +548,29 @@ class GameWindow:
             if upgrade_action is not None:
                 return upgrade_action
 
+        # Drawn pixels beat invisible hit margins. Resolve geometry before legality
+        # so an unavailable post cannot redirect a click to its neighbor.
+        nearest_post = None
+        post_priority = (True, math.inf)
         post_index = 0
         for route_index, route in enumerate(self.game.selected_map.routes):
             for post in route.posts:
-                if abs(position[0] - post.pos[0]) <= 24 and abs(position[1] - post.pos[1]) <= 24:
-                    shape = PieceShape.MERCHANT if button == 3 else PieceShape.TRADER
-                    action = DEFAULT_ACTION_CODEC.encode(PostInteraction(post_index, shape))
-                    if action in legal_actions:
-                        return action
-                    replacement_action = DEFAULT_ACTION_CODEC.encode(
-                        RouteInteraction(route_index, 0)
-                    )
-                    return replacement_action if replacement_action in legal_actions else None
+                dx = position[0] - post.pos[0]
+                dy = position[1] - post.pos[1]
+                if abs(dx) <= 24 and abs(dy) <= 24:
+                    priority = (not post_covers_pixel(post, position), dx * dx + dy * dy)
+                    if priority < post_priority:
+                        nearest_post = post_index, route_index
+                        post_priority = priority
                 post_index += 1
+        if nearest_post is not None:
+            post_index, route_index = nearest_post
+            shape = PieceShape.MERCHANT if button == 3 else PieceShape.TRADER
+            action = DEFAULT_ACTION_CODEC.encode(PostInteraction(post_index, shape))
+            if action in legal_actions:
+                return action
+            replacement = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_index, 0))
+            return replacement if replacement in legal_actions else None
 
         clicked_city = next(
             (

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from functools import cache
 
 import pygame
 
@@ -306,6 +307,31 @@ def draw_routes(win, routes):
     for route in routes:
         for post in route.posts:
             draw_route_post(win, post)
+
+
+@cache
+def _post_circle_pixels():
+    """Reuse the renderer's raster edge instead of approximating it per click."""
+    diameter = 2 * CIRCLE_RADIUS
+    surface = pygame.Surface((diameter, diameter), pygame.SRCALPHA)
+    pygame.draw.circle(surface, WHITE, (CIRCLE_RADIUS, CIRCLE_RADIUS), CIRCLE_RADIUS)
+    return pygame.mask.from_surface(surface)
+
+
+def post_covers_pixel(post, position):
+    """Does the rendered post cover this pixel, before the forgiving hit margin?"""
+    x, y = map(int, position)
+    post_x, post_y = post.pos
+    dx = x - int(post_x) + CIRCLE_RADIUS
+    dy = y - int(post_y) + CIRCLE_RADIUS
+    diameter = 2 * CIRCLE_RADIUS
+    if 0 <= dx < diameter and 0 <= dy < diameter and _post_circle_pixels().get_at((dx, dy)):
+        return True
+    if post.required_shape != "circle" and post.owner_piece_shape in (None, "square"):
+        left = int(post_x - SQUARE_SIZE // 2)
+        top = int(post_y - SQUARE_SIZE // 2)
+        return left <= x < left + SQUARE_SIZE and top <= y < top + SQUARE_SIZE
+    return False
 
 
 def draw_route_post(win, post):
