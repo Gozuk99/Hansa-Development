@@ -143,6 +143,61 @@ class NearTermWinTests(unittest.TestCase):
         self.assertFalse(control.bonus_pool_exhausted_during_claim)
         self.assertFalse(control.game_end)
 
+    def test_filling_final_city_wins_in_two_paid_actions(self):
+        options = dict(ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1)
+        witness = generate_near_term_win(8, **options)
+        repeated = generate_near_term_win(8, **options)
+        self.assertEqual(witness.action_indices, repeated.action_indices)
+        self.assertEqual(witness.target_route_slot, repeated.target_route_slot)
+        with TemporaryDirectory() as directory:
+            game = load_game(
+                save_game(witness.game, Path(directory) / "city-witness.hansa"),
+                restore_ai_model=False,
+            )
+
+        actor = game.current_player
+        actor.messages_enabled = False
+        target = game.selected_map.routes[witness.target_route_slot]
+        self.assertEqual(game.projected_scores(), (25, 27, 27))
+        self.assertEqual(actor.order, 3)
+        self.assertEqual(actor.actions_remaining, 2)
+        self.assertEqual(actor.book, 4)
+        self.assertEqual(len(target.posts), 3)
+        self.assertFalse(target.is_controlled_by(actor))
+        self.assertEqual(game.current_full_cities_count, game.selected_map.max_full_cities - 1)
+
+        for index in witness.action_indices[:-1]:
+            action = DEFAULT_ACTION_CODEC.decode(index)
+            self.assertIn(action, game.get_legal_actions())
+            game.apply_structured_action(action)
+            self.assertFalse(game.game_end)
+        self.assertTrue(target.is_controlled_by(actor))
+        self.assertEqual(actor.paid_move_actions_spent_this_turn, 1)
+
+        control = deepcopy(game)
+        points_only = RouteInteraction(witness.target_route_slot, 0)
+        self.assertIn(points_only, control.get_legal_actions())
+        control.apply_structured_action(points_only)
+        self.assertFalse(control.game_end)
+        self.assertEqual(control.current_full_cities_count, game.current_full_cities_count)
+
+        office_claim = DEFAULT_ACTION_CODEC.decode(witness.action_indices[-1])
+        self.assertEqual(office_claim, RouteInteraction(witness.target_route_slot, 1))
+        self.assertEqual(target.cities[0].name, "Minden")
+        self.assertFalse(target.cities[0].city_is_full())
+        self.assertIn(office_claim, game.get_legal_actions())
+        game.apply_structured_action(office_claim)
+
+        self.assertTrue(game.game_end)
+        self.assertTrue(target.cities[0].city_is_full())
+        self.assertEqual(game.current_full_cities_count, game.selected_map.max_full_cities)
+        self.assertLess(max(player.score for player in game.players), 20)
+        self.assertFalse(game.bonus_pool_exhausted_during_claim)
+        self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+        self.assertEqual(tuple(player.final_score for player in game.players), (25, 26, 29))
+        self.assertEqual(game.end_the_game(), [actor])
+        validate_loaded_game(game)
+
     def test_failed_bounded_search_does_not_emit_an_unverified_position(self):
         with self.assertRaisesRegex(StateGenerationError, "within 1 attempts"):
             generate_near_term_win(0, capacity=2, max_attempts=1)

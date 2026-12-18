@@ -13,6 +13,7 @@ from game.turn_state import TurnPhase
 from training.balanced_state_generator import (
     BalancedGenerationRequest,
     EndingCondition,
+    StartingPosition,
     _ensure_move_capacity,
     _ensure_move_origin_posts,
     generate_balanced_state,
@@ -27,7 +28,7 @@ class NearTermWin:
     action_indices: tuple[int, ...]
 
 
-def _play_witness(game, route_slot, origins, ending_condition):
+def _play_witness(game, route_slot, origins, ending_condition, *, claim_outcome=0):
     """Use only real legal actions on a copy; return the proof, not an objective."""
     clone = deepcopy(game)
     actor = clone.current_player
@@ -57,27 +58,50 @@ def _play_witness(game, route_slot, origins, ending_condition):
     if (
         clone.game_end
         or actor.paid_actions_spent_this_turn - start_paid != 1
-        or not play(RouteInteraction(route_slot, 0))
+        or not play(RouteInteraction(route_slot, claim_outcome))
     ):
         return None
     if (
         not clone.game_end
         or actor.paid_actions_spent_this_turn - start_paid != 2
-        or clone.current_full_cities_count >= clone.selected_map.max_full_cities
         or clone.end_the_game() != [actor]
     ):
         return None
-    if ending_condition is EndingCondition.NEAR_BONUS_MARKERS:
-        expected_end = clone.bonus_pool_exhausted_during_claim and all(
-            player.score < 20 for player in clone.players
-        )
+    cities_full = clone.current_full_cities_count >= clone.selected_map.max_full_cities
+    marker_end = clone.bonus_pool_exhausted_during_claim
+    score_end = any(player.score >= 20 for player in clone.players)
+    if ending_condition is EndingCondition.NEAR_COMPLETED_CITIES:
+        expected_end = cities_full and not marker_end and not score_end
+    elif ending_condition is EndingCondition.NEAR_BONUS_MARKERS:
+        expected_end = marker_end and not cities_full and not score_end
     else:
         expected_end = (
-            not clone.bonus_pool_exhausted_during_claim
+            not marker_end
+            and not cities_full
             and actor.score >= 20
             and all(other.score < 20 for other in clone.players if other is not actor)
         )
     return tuple(action_indices) if expected_end else None
+
+
+def _completed_city_targets(game, capacity):
+    """The balanced generator already sets up an office claim one city short."""
+    actor = game.current_player
+    legal_actions = game.get_legal_actions()
+    for slot, route in enumerate(game.selected_map.routes):
+        if (
+            not 2 <= len(route.posts) <= capacity
+            or not route.is_controlled_by(actor)
+            or any(post.owner_piece_shape != "square" for post in route.posts)
+            or route.bonus_marker is not None
+            or route.has_permanent_bm_type
+        ):
+            continue
+        for endpoint, city in enumerate(route.cities, 1):
+            vacancies = [office.shape for office in city.offices if office.controller is None]
+            claim = RouteInteraction(slot, endpoint)
+            if vacancies == ["square"] and claim in legal_actions:
+                yield slot, endpoint
 
 
 def generate_near_term_win(
@@ -90,14 +114,20 @@ def generate_near_term_win(
 ):
     """Build a close Base-map witness with Income as a distractor."""
     ending_condition = EndingCondition(ending_condition)
-    if ending_condition not in (EndingCondition.NEAR_SCORE, EndingCondition.NEAR_BONUS_MARKERS):
-        raise ValueError("witness supports only score and bonus-marker endings")
     marker_finish = ending_condition is EndingCondition.NEAR_BONUS_MARKERS
+    city_finish = ending_condition is EndingCondition.NEAR_COMPLETED_CITIES
     if capacity not in (2, 3, 4, 5) or max_attempts < 1:
         raise ValueError("capacity must be 2–5 and max_attempts must be positive")
 
     if player_count not in (3, 4, 5):
         raise ValueError("player_count must be 3–5")
+
+    if city_finish:
+        score_range = (12, 17)
+    elif marker_finish:
+        score_range = (17, 17)
+    else:
+        score_range = (19, 19)
 
     for attempt in range(max_attempts):
         attempt_seed = seed + attempt * 1_000_003
@@ -108,10 +138,15 @@ def generate_near_term_win(
                     map_num=1,
                     player_count=player_count,
                     ending_condition=ending_condition,
-                    score_range=(17, 17) if marker_finish else (19, 19),
+                    score_range=score_range,
                     bonus_markers_remaining=0 if marker_finish else 3,
-                    prepare_ending_condition=False,
-                    development_range=(4, 6),
+                    prepare_ending_condition=city_finish,
+                    starting_position=(
+                        StartingPosition.TWO_DECISIONS_BEFORE
+                        if city_finish
+                        else StartingPosition.ONE_ROUND_BEFORE
+                    ),
+                    development_range=(6, 12) if city_finish else (4, 6),
                 ),
                 max_attempts=3,
             )
@@ -128,20 +163,29 @@ def generate_near_term_win(
             continue
 
         rng = Random(attempt_seed)
-        routes = [
-            slot
-            for slot, route in enumerate(game.selected_map.routes)
-            if 2 <= len(route.posts) <= capacity
-            and all(post.owner is None for post in route.posts)
-            and (route.bonus_marker is not None) == marker_finish
-            and not route.has_permanent_bm_type
-            and actor in (controllers := [city.get_controller() for city in route.cities])
-            and all(controller is None or controller is actor for controller in controllers)
-        ]
+        routes = (
+            list(_completed_city_targets(game, capacity))
+            if city_finish
+            else [
+                (slot, 0)
+                for slot, route in enumerate(game.selected_map.routes)
+                if 2 <= len(route.posts) <= capacity
+                and all(post.owner is None for post in route.posts)
+                and (route.bonus_marker is not None) == marker_finish
+                and not route.has_permanent_bm_type
+                and actor in (controllers := [city.get_controller() for city in route.cities])
+                and all(controller is None or controller is actor for controller in controllers)
+            ]
+        )
         rng.shuffle(routes)
-        for route_slot in routes:
+        for route_slot, claim_outcome in routes:
             candidate = deepcopy(game)
             route = candidate.selected_map.routes[route_slot]
+            if city_finish:
+                # Put the prepared route's squares back in stock. A real Move must finish it.
+                for post in route.posts:
+                    post.owner = post.owner_piece_shape = None
+                candidate.current_player.general_stock_squares += len(route.posts)
             origins = _ensure_move_origin_posts(
                 candidate,
                 candidate.current_player,
@@ -157,18 +201,23 @@ def generate_near_term_win(
             scores = candidate.projected_scores()
             if max(scores) - min(scores) > 3:
                 continue
-            if marker_finish:
+            if marker_finish or city_finish:
                 actor_seat = candidate.current_player_index
                 rival_score = max(score for seat, score in enumerate(scores) if seat != actor_seat)
-                if scores[actor_seat] > rival_score or any(
-                    other.bonus_marker is not None
-                    and other.is_controlled_by(candidate.current_player)
-                    for other in candidate.selected_map.routes
-                ):
+                if scores[actor_seat] > rival_score:
                     continue
+            if marker_finish and any(
+                other.bonus_marker is not None and other.is_controlled_by(candidate.current_player)
+                for other in candidate.selected_map.routes
+            ):
+                continue
             slots = {post: index for index, (_, post) in enumerate(candidate._post_catalogue)}
             proof = _play_witness(
-                candidate, route_slot, [slots[post] for post in origins], ending_condition
+                candidate,
+                route_slot,
+                [slots[post] for post in origins],
+                ending_condition,
+                claim_outcome=claim_outcome,
             )
             if proof is None:
                 continue
