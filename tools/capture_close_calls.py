@@ -322,11 +322,22 @@ def scan_evaluations(args, model):
     from ai.observation_encoder import ObservationEncoder
 
     encoder = ObservationEncoder()
-    summary = dict(archives_checked=0, archives_rejected=0, positions_scored=0, close_calls=0)
+    summary = dict(
+        archives_checked=0,
+        archives_rejected=0,
+        positions_scored=0,
+        positions_skipped_at_limit=0,
+        close_calls=0,
+    )
     archives = []
     for path in dict.fromkeys(path.resolve() for path in args.evaluation_record):
         summary["archives_checked"] += 1
-        row = {"archive": str(path), "positions_scored": 0, "close_calls": []}
+        row = {
+            "archive": str(path),
+            "positions_scored": 0,
+            "positions_skipped_at_limit": 0,
+            "close_calls": [],
+        }
         archives.append(row)
         options = argparse.Namespace(**(vars(args) | {"evaluation_record": path}))
         try:
@@ -338,8 +349,6 @@ def scan_evaluations(args, model):
             continue
 
         def inspect(step, state):
-            if row["positions_scored"] >= args.max_inputs:
-                return
             reasons = late_game_reasons(
                 state,
                 score_gap=args.score_gap,
@@ -347,6 +356,9 @@ def scan_evaluations(args, model):
                 markers_remaining=args.markers_remaining,
             )
             if not reasons:
+                return
+            if row["positions_scored"] >= args.max_inputs:
+                row["positions_skipped_at_limit"] += 1
                 return
             row["positions_scored"] += 1
             close = candidate_record(
@@ -388,6 +400,7 @@ def scan_evaluations(args, model):
         }
         replay_record(record, game, emit=None, before_interaction=inspect)
         summary["positions_scored"] += row["positions_scored"]
+        summary["positions_skipped_at_limit"] += row["positions_skipped_at_limit"]
         summary["close_calls"] += len(row["close_calls"])
     return {"summary": summary, "archives": archives}
 
@@ -479,11 +492,12 @@ def show_capture(folder):
 
 
 def capture_practice(args, inputs, model, model_sha256):
-    summary = dict(examined=len(inputs), ineligible=0, not_close=0, duplicate=0, saved=0)
+    summary = dict(examined=0, positions_scored=0, ineligible=0, not_close=0, duplicate=0, saved=0)
     seen = set()
     for game, document in inputs:
         if summary["saved"] >= args.max_states:
             break
+        summary["examined"] += 1
         reasons = late_game_reasons(
             game,
             score_gap=args.score_gap,
@@ -499,6 +513,7 @@ def capture_practice(args, inputs, model, model_sha256):
             summary["duplicate"] += 1
             continue
         seen.add(key)
+        summary["positions_scored"] += 1
         ranking = candidate_record(
             game, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
         )
@@ -519,6 +534,8 @@ def capture_practice(args, inputs, model, model_sha256):
             },
         )
         summary["saved" if created else "duplicate"] += 1
+    summary["inputs_skipped_at_input_limit"] = len(args.saves) - len(inputs)
+    summary["loaded_inputs_skipped_at_save_limit"] = len(inputs) - summary["examined"]
     return summary
 
 
@@ -559,8 +576,16 @@ def main(argv=None):
     parser.add_argument("--score-gap", type=int, default=4)
     parser.add_argument("--city-gap", type=int, default=1)
     parser.add_argument("--markers-remaining", type=int, default=2)
-    parser.add_argument("--max-inputs", type=int, default=50)
-    parser.add_argument("--max-states", type=int, default=20)
+    parser.add_argument(
+        "--max-inputs",
+        type=int,
+        default=50,
+        help="Max local position files to open, or max eligible positions to score per "
+        "evaluation archive with --list-close-steps",
+    )
+    parser.add_argument(
+        "--max-states", type=int, default=20, help="Max new practice positions to save"
+    )
     args = parser.parse_args(argv)
     if args.retire_practice is not None:
         if (

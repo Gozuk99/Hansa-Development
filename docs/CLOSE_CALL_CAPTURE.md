@@ -98,8 +98,13 @@ python tools/capture_close_calls.py --evaluation-record game-1.json.gz --evaluat
 
 The summary counts archives checked and rejected, positions scored, and close
 calls. At most the first ten eligible positions per verified archive are scored
-in this example, including non-matches. Rejected archives are reported without
-hiding successful results and give a nonzero exit status. Sources are unchanged.
+in this example, including non-matches. For each archive and overall,
+`positions_skipped_at_limit` counts additional eligible positions in verified
+archives that were not scored, not rejected archives or ineligible positions.
+If any were skipped, zero close calls means none were found in the scored
+positions, not in the entire replay.
+Increase `--max-inputs` to score more. Rejected archives are reported without hiding
+successful results and give a nonzero exit status. Sources are unchanged.
 Each close call shows the move that was actually played, its rank among legal
 choices, and its own raw Q score, even when it falls outside the requested top
 choices. The group's mean Q can differ from the exact move's Q. The verified

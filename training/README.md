@@ -238,6 +238,12 @@ close calls into the practice folders. Review-only evaluation records are not
 accepted by that mode. Run `python tools/capture_close_calls.py --help` for its
 model, engine revision, and score-gap options.
 
+The report separates files not opened because of `--max-inputs`
+(`inputs_skipped_at_input_limit`) from files validated but skipped when
+`--max-states` was reached (`loaded_inputs_skipped_at_save_limit`).
+`examined` counts positions checked for eligibility and repeats;
+`positions_scored` counts only those sent to the model.
+
 If repeated completed comparisons show one choice clearly wins more often,
 move the position out of the active pool with:
 
