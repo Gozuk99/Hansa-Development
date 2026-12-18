@@ -58,6 +58,58 @@ class TrainingResultsChartTests(unittest.TestCase):
         )
         self.assertIsNone(_derived_ratio({}, "move_action_count", "spent_action_count"))
 
+    def test_incomplete_training_rows_do_not_count_as_learned_games(self):
+        fields = (
+            "game#",
+            "run_type",
+            "run",
+            "completion_reason",
+            "player_count",
+            "tier_to_seat_assignments",
+            "winner_tier",
+            "final_player_scores",
+            "latest_loss",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(fields)
+                writer.writerows(
+                    (
+                        (1, "training", "", "", 3, "[1,3,5]", "[1]", "[20,10,8]", 0.25),
+                        (2, "training_timeout", "", "", 3, "[1,3,5]", "[]", "[19,18,2]", 1),
+                        (
+                            3,
+                            "",
+                            "training_fresh",
+                            "action_limit",
+                            3,
+                            "[1,3,5]",
+                            "[]",
+                            "[17,15,2]",
+                            1,
+                        ),
+                        (
+                            4,
+                            "",
+                            "training_fresh",
+                            "20_points",
+                            3,
+                            "[1,3,5]",
+                            "[3]",
+                            "[11,20,8]",
+                            0.125,
+                        ),
+                    )
+                )
+            _, series, counts = read_results(path, 12)
+        self.assertEqual(counts["run_type"]["training"], 2)
+        self.assertEqual(counts["completion_reason"]["action_limit"], 2)
+        self.assertEqual(counts["tier_games"]["1"], 2)
+        self.assertEqual(counts["tier_score_total_by_player_count"][("3", "1")], 31)
+        self.assertEqual(series["latest_loss", "training"].points, [(1.0, 0.25), (2.0, 0.125)])
+
     def test_loss_statistics_use_whole_numbers_except_percentage_change(self):
         summary = _statistics(((1, 1000.25), (2, 2000.75)))
 
@@ -826,7 +878,7 @@ class TrainingResultsChartTests(unittest.TestCase):
                 dashboard.index("Latest training loss"),
             )
             self.assertNotIn("Rolling mean loss", dashboard)
-            self.assertIn("Training games</strong><span>2", dashboard)
+            self.assertIn("Training games</strong><span>1", dashboard)
             self.assertIn("Evaluation games</strong><span>0", dashboard)
             self.assertIn("Interaction-limit terminations</strong><span>1", dashboard)
             self.assertNotIn("Completion results", dashboard)

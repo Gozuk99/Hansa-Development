@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pygame
 
+from drawing.game_questions import answer_question
 from drawing.game_window import GameWindow
 from game.action_codec import DEFAULT_ACTION_CODEC as codec
 from game.action_schema import TILE_SLOT_BY_TYPE
@@ -116,6 +117,22 @@ class FavourExportTests(TestCase):
 
     def test_completed_game_preserves_tile_purchase_and_income_replies(self):
         self.check_replay(export_base_game(self.record))
+
+    def test_game_questions_ignore_favour_spacing_but_not_order(self):
+        text = export_base_game(self.record)
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for number, record in enumerate(
+                (
+                    text,
+                    text.replace('Favours "IT DA CS"', 'Favours "IT   DA CS"'),
+                    text.replace('Favours "IT DA CS"', 'Favours "CS DA IT"'),
+                )
+            ):
+                (folder / f"game-{number}.htn").write_text(record, encoding="utf-8")
+            result = answer_question(folder, "How many completed games?")
+        self.assertIn("2 completed HTN records", result)
+        self.assertIn("1 duplicate", result)
 
     def test_completed_desktop_game_exports_favours(self):
         pygame.display.init()
