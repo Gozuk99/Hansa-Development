@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
+from functools import cache
 import io
 import json
 from pathlib import Path
@@ -38,12 +39,17 @@ def record_from_actions(start, actions):
     }
 
 
+@cache
+def _conversion_witness(seed, ending):
+    witness = generate_near_term_win(seed, ending_condition=ending, max_attempts=1)
+    for player in witness.game.players:
+        player.messages_enabled = False
+    return witness
+
+
 class ReportEndgameConversionTests(unittest.TestCase):
     def position(self, seed, ending):
-        witness = generate_near_term_win(seed, ending_condition=ending, max_attempts=1)
-        for player in witness.game.players:
-            player.messages_enabled = False
-        return witness
+        return deepcopy(_conversion_witness(seed, ending))
 
     def test_locked_batch_refuses_missing_duplicate_or_changed_starts(self):
         with TemporaryDirectory() as directory:
