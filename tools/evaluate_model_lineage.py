@@ -879,6 +879,13 @@ def _completed_head_to_head_states(details, expected_entries, current_name, arch
                 len(rows) == 2
                 and ownership == expected_ownership
                 and state_seeds == {entry["seed"]}
+                and all(
+                    int(row["map"]) == entry["map_num"]
+                    and int(row["player_count"]) == entry["player_count"]
+                    and row["evaluation_set"] == entry.get("evaluation_set", "mid_late_end")
+                    and (row["scenario"] or "") == (entry.get("scenario") or "")
+                    for row in rows
+                )
                 and len(retries) == 1
                 and all(0 <= retry <= EVALUATION_RETRY_LIMIT for retry in retries)
                 and action_seeds
@@ -888,7 +895,7 @@ def _completed_head_to_head_states(details, expected_entries, current_name, arch
             valid = False
         if not valid:
             raise RuntimeError(
-                f"Cannot resume: state {state!r} must contain both mirrors with matching seeds"
+                f"Cannot resume: state {state!r} must contain both mirrors with matching fixture and seeds"
             )
     return frozenset(pairs)
 
