@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from queue import Empty
 from secrets import randbits
+import subprocess
+import sys
 
 import pygame
 
 from drawing import game_questions
-from drawing.save_dialogs import choose_load_file
+from drawing.save_dialogs import choose_analysis_folder, choose_load_file
 from drawing.scaled_display import ScaledDisplay
 from game.game_config import (
     EMPERORS_FAVOUR_TILES,
@@ -102,6 +105,7 @@ class NewGameMenu:
         self.buttons: list[tuple[pygame.Rect, object]] = []
         self.error = ""
         self.game_question = None
+        self.analysis_process = None
 
     def button(self, rect, text, action, selected=False, small=False, enabled=True):
         color = ACTIVE if selected else ACCENT
@@ -246,25 +250,30 @@ class NewGameMenu:
         if self.error:
             self.label(self.error, 48, 824, small=True, color=ERROR)
         self.button(
-            pygame.Rect(710, 856, 210, 44),
+            pygame.Rect(760, 856, 175, 44),
             "Start Game",
             self._start,
             selected=True,
         )
         self.button(
-            pygame.Rect(480, 856, 210, 44),
+            pygame.Rect(575, 856, 175, 44),
             "Load Saved Game",
             self._load_saved_game,
         )
         self.button(
-            pygame.Rect(250, 856, 210, 44),
+            pygame.Rect(390, 856, 175, 44),
             "Import HTN",
             self._import_htn,
         )
         self.button(
-            pygame.Rect(20, 856, 210, 44),
+            pygame.Rect(20, 856, 175, 44),
             "Ask about games",
             self._ask_about_games,
+        )
+        self.button(
+            pygame.Rect(205, 856, 175, 44),
+            "Game Analysis",
+            self._open_game_analysis,
         )
         self.display.present()
 
@@ -360,6 +369,39 @@ class NewGameMenu:
         except Exception as error:
             self.error = f"Game questions unavailable: {error}"
 
+    def _open_game_analysis(self):
+        if self.analysis_process is not None and self.analysis_process.poll() is None:
+            self.error = "Game Analysis is already open."
+            return
+        try:
+            folder = choose_analysis_folder()
+            if folder is None:
+                return
+            self.analysis_process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "drawing.game_analysis",
+                    "--choose-scan",
+                    str(folder.absolute()),
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+            )
+            self.error = ""
+        except Exception as error:
+            self.error = f"Could not open Game Analysis: {error}"
+
+    def _close_game_analysis(self):
+        process, self.analysis_process = self.analysis_process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
     def _import_htn(self):
         from drawing.htn_review import import_dialog
 
@@ -384,6 +426,12 @@ class NewGameMenu:
             self.running = False
 
     def run(self) -> object | None:
+        try:
+            return self._run_menu()
+        finally:
+            self._close_game_analysis()
+
+    def _run_menu(self):
         self.result = None
         self.running = True
         while self.running:

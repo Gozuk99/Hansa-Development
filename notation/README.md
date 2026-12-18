@@ -112,3 +112,22 @@ latest position, or enter a turn number (0 for setup). For mission games use
 Run `python tools/import_htn.py path/to/test/corpus` against a checkout of
 the notation repo to check all its `.htn` files. A blocked file gives the check
 a nonzero exit status. The upstream checkout isn't needed for normal use.
+
+### Game Analysis
+
+Choose **Game Analysis** from the New Game menu and select a local HTN folder.
+This opens a separate read-only window. A Standard scan allows up to 30 HTN
+files; choose Extended to allow up to 120. An ordinary folder reads only its
+own HTN files. To analyze the app's saved games together, choose the
+`played_games` folder and confirm the scan size. Only the known map and
+player-count folders are included, never their subfolders or JSON sidecars.
+Cancel waits for the current replay and
+does not show partial results.
+
+The heat map shows each route's share of displacement events on the displayed
+map and player count, not the chance of displacement in a particular game.
+Filters use supported, unique completed games only. The tiles filter means
+the Emperor's Favour module was enabled, not that a player bought a tile.
+Mission Card and experimental promo replays are not counted in this view.
+**Ask about games** remains a separate, unchanged feature. Game Analysis
+opens no model or external service.
