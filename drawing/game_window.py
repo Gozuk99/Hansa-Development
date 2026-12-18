@@ -475,18 +475,22 @@ class GameWindow:
             None,
         )
         if clicked_city is not None:
-            route = self._route_toward_click(clicked_city, position)
-            if route is not None:
+            route_actions = {}
+            for route in clicked_city.routes:
+                if not route.is_controlled_by(self.game.current_player):
+                    continue
                 route_index = self.game.selected_map.routes.index(route)
-                city_index = route.cities.index(clicked_city)
-                if button == 1:
-                    action = DEFAULT_ACTION_CODEC.encode(
-                        RouteInteraction(route_index, ROUTE_OFFICE_SLOT_START + city_index)
-                    )
-                    return action if action in legal_actions else None
-                if button == 3:
-                    action = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_index, 0))
-                    return action if action in legal_actions else None
+                slot = (
+                    ROUTE_OFFICE_SLOT_START + route.cities.index(clicked_city)
+                    if button == 1
+                    else ROUTE_COMPLETE_SLOT
+                )
+                action = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_index, slot))
+                if action in legal_actions:
+                    route_actions[route] = action
+            if route_actions:
+                route = self._route_toward_click(clicked_city, position, list(route_actions))
+                return route_actions[route]
 
         tile_rects = layout.tile_rects if layout is not None else {}
         for tile, rect in tile_rects.items():
@@ -562,14 +566,10 @@ class GameWindow:
         selection = int(relative * len(ordered) / extent)
         return ordered[selection][0]
 
-    def _route_toward_click(self, city, position):
-        controlled_routes = [
-            route for route in city.routes if route.is_controlled_by(self.game.current_player)
-        ]
-        if not controlled_routes:
-            return None
-        if len(controlled_routes) == 1:
-            return controlled_routes[0]
+    @staticmethod
+    def _route_toward_click(city, position, routes):
+        if len(routes) == 1:
+            return routes[0]
 
         center = (city.x_pos + city.width / 2, city.y_pos + city.height / 2)
         click_vector = (position[0] - center[0], position[1] - center[1])
@@ -583,7 +583,7 @@ class GameWindow:
             length = max(1, (route_vector[0] ** 2 + route_vector[1] ** 2) ** 0.5)
             return (click_vector[0] * route_vector[0] + click_vector[1] * route_vector[1]) / length
 
-        return max(controlled_routes, key=alignment)
+        return max(routes, key=alignment)
 
     def draw_evaluation(self):
         if not self.show_outlook:
