@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import gzip
 import hashlib
 import io
 import json
@@ -163,6 +164,20 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(data["top_q_gap"], 2)
             self.assertEqual(data["model_sha256"], "b" * 64)
             self.assertEqual(data["encounter_count"], 2)
+            pair = " vs ".join(
+                "/".join(sorted({action["type"] for action in group["actions"]}))
+                for group in data["candidates"][:2]
+            )
+            self.assertEqual(
+                result["saved_details"],
+                {
+                    "by_map": {2: 1},
+                    "by_player_count": {4: 1},
+                    "by_late_game_reason": {"near_score_limit": 1},
+                    "by_top_two_action_types": {pair: 1},
+                    "average_top_q_gap": 2,
+                },
+            )
 
             metadata_path = captured / "capture.json"
             del data["encounter_count"]  # Existing captures imply one original encounter.
@@ -179,6 +194,16 @@ class CaptureCloseCallTests(unittest.TestCase):
                 (result["examined"], result["duplicate"], result["cap_skipped"]), (2, 1, 1)
             )
             unused_model.forward_q.assert_not_called()
+            self.assertEqual(
+                result["saved_details"],
+                {
+                    "by_map": {},
+                    "by_player_count": {},
+                    "by_late_game_reason": {},
+                    "by_top_two_action_types": {},
+                    "average_top_q_gap": None,
+                },
+            )
             self.assertEqual(
                 json.loads(metadata_path.read_text(encoding="utf-8")),
                 data | {"encounter_count": 2},
@@ -531,6 +556,12 @@ class CaptureCloseCallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive = self._archive(root, witness.game, witness.action_indices)
+            broken_record = json.loads(gzip.decompress(archive.read_bytes()))
+            del broken_record["scores"]
+            raw = json.dumps(broken_record).encode()
+            digest = hashlib.sha256(raw).hexdigest()[:16]
+            broken = archive.with_name(f"game-missing-scores-{digest}.json.gz")
+            broken.write_bytes(gzip.compress(raw))
             invalid = self._archive(root, witness.game, witness.action_indices[:-1])
             mission = self._archive(root, Game(1, 3, seed=5, use_mission_cards=True), ())
             weights = root / "synthetic.pth"
@@ -538,7 +569,19 @@ class CaptureCloseCallTests(unittest.TestCase):
             before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
             model = FrozenQ(witness.game)
             model.load_model, model.eval = Mock(), Mock()
-            scoring = ["--trusted-mature-model", str(weights), "--max-q-gap", "1"]
+            played_index = witness.action_indices[0]
+            groups = [
+                group
+                for group, _ in suggestions(witness.game, model, len(witness.game.ai_action_mask()))
+            ]
+            played_group = next(group for group in groups if played_index in group)
+            other_groups = [group for group in groups if played_index not in group]
+            model.output.fill_(0)
+            model.output[0, list(other_groups[0])] = 22
+            model.output[0, list(other_groups[1])] = 21
+            model.output[0, list(played_group)] = 19
+            model.output[0, played_index] = 17
+            scoring = ["--trusted-mature-model", str(weights), "--max-q-gap", "1", "--top", "2"]
             with (
                 patch("ai.ai_model.HansaNN", return_value=model),
                 redirect_stdout(io.StringIO()) as output,
@@ -550,7 +593,9 @@ class CaptureCloseCallTests(unittest.TestCase):
                             "--max-inputs",
                             "1",
                             "--max-archives",
-                            "3",
+                            "4",
+                            "--evaluation-record",
+                            str(broken),
                             "--evaluation-record",
                             str(archive),
                             "--evaluation-record",
@@ -566,18 +611,33 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(
                 report["summary"],
                 dict(
-                    archives_checked=3,
-                    archives_rejected=2,
+                    archives_checked=4,
+                    archives_rejected=3,
                     positions_scored=1,
                     close_calls=1,
                 ),
             )
-            selected = report["archives"][0]["close_calls"][0]
+            malformed, completed, unfinished, hidden = report["archives"]
+            self.assertIn("invalid or missing fields", malformed["error"])
+            self.assertNotIn("recorded_result", malformed)
+            selected = completed["close_calls"][0]
             step = selected["after_interactions"]
             self.assertEqual(step, 0)
-            self.assertEqual(selected["recorded_action_index"], witness.action_indices[step])
-            archive_sha = report["archives"][0]["archive_sha256"]
-            self.assertIn("hidden Mission Cards", report["archives"][2]["error"])
+            self.assertEqual(selected["recorded_action_index"], played_index)
+            played = selected["recorded_action"]
+            self.assertEqual(
+                (played["index"], played["rank"], played["raw_q"]), (played_index, 3, 17)
+            )
+            self.assertEqual(played["mean_member_q"], 18)
+            self.assertTrue(played["type"])
+            self.assertEqual([group["rank"] for group in selected["top_candidates"]], [1, 2])
+            self.assertEqual(
+                completed["recorded_result"],
+                {"final_scores": [26, 30, 26], "winner_seats": [2]},
+            )
+            self.assertNotIn("recorded_result", unfinished)
+            archive_sha = completed["archive_sha256"]
+            self.assertIn("hidden Mission Cards", hidden["error"])
             self.assertEqual(before, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
             target = root / "review-only"
             with patch("ai.ai_model.HansaNN", return_value=model), redirect_stdout(io.StringIO()):
