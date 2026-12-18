@@ -2,6 +2,7 @@
 
 from drawing.action_ui import action_label
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.structured_actions import ControlInteraction, PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from notation.setup import board_addresses
@@ -73,11 +74,6 @@ def ranked_action_values(game, model, *, observation=None):
     """Return ranked semantic choices and their raw per-index Q values from one pass."""
     import torch
 
-    from training.self_play import (
-        action_phase_selection_groups,
-        move_workflow_exploration_categories,
-    )
-
     if game.game_end:
         return [], []
     if observation is None:
@@ -85,22 +81,9 @@ def ranked_action_values(game, model, *, observation=None):
 
         observation = ObservationEncoder().build(game)
     legal = tuple(observation.legal_action_mask.nonzero().flatten().tolist())
-    groups = None
-    if game.turn_phase == TurnPhase.ACTIONS:
-        groups = action_phase_selection_groups(game, legal)
-    elif game.turn_phase == TurnPhase.MOVE_PIECES or (
-        game.turn_phase == TurnPhase.BONUS_MARKER_CHOICE
-        and (game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2)
-    ):
-        categories = move_workflow_exploration_categories(
-            game,
-            legal,
-            opponent_pickups=game.waiting_for_bm_move3,
-            any_pickups=game.waiting_for_bm_move_any_2,
-        )
-        groups = tuple(group for category in categories for group in category)
-    groups = groups or tuple((index,) for index in legal)
+    groups = unmasked_action_groups(game, legal)
     with torch.inference_mode():
         scores = model.forward_q(observation.features.float().unsqueeze(0))[0].tolist()
-    ranked = [(group, sum(scores[i] for i in group) / len(group)) for group in groups]
-    return sorted(ranked, key=lambda item: -item[1]), scores
+    means = group_mean_scores(scores, groups)
+    ranked = rank_group_positions(means, len(groups))
+    return [(groups[position], means[position]) for position in ranked], scores
