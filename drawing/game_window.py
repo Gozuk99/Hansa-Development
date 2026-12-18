@@ -24,6 +24,7 @@ from game.action_schema import (
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
 )
+from game.action_groups import unmasked_action_groups
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
@@ -305,6 +306,7 @@ class GameWindow:
             self.acting_player.control,
             self.rng,
             dict(self.game.configuration.difficulty_top_k),
+            groups=unmasked_action_groups(self.game, legal_actions),
         )
 
     def suggest_move(self, legal_actions):
