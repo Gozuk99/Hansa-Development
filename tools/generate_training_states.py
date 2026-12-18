@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
+from copy import deepcopy
 import hashlib
+from io import StringIO
 import json
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from random import Random
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
+from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_config import GameConfiguration, human_players  # noqa: E402
+from game.game_runner import legal_action_indices, select_progress_action  # noqa: E402
+from game.loaded_state_validation import validate_loaded_game  # noqa: E402
 from game.persistence import save_game  # noqa: E402
+from game.structured_actions import IncomeInteraction, PostInteraction  # noqa: E402
+from game.turn_state import TurnPhase  # noqa: E402
 from training.balanced_state_generator import (  # noqa: E402
     BalancedGenerationRequest,
     BonusMarkerSetup,
@@ -205,6 +215,122 @@ def fresh_evaluation_game(spec, seed):
     ).create_game()
 
 
+# Paired starts from distinct setups and four different placement routes.
+MAP2_OPENING_SEEDS = ((711001, 0), (711002, 14), (711003, 32), (711004, 49))
+# (round, active seat, seat-one paid actions, active seat's paid actions)
+MAP2_OPENING_DEPTHS = {
+    (1, 1, 1, 1): "one-action",
+    (1, 2, 2, 0): "two-actions",
+    (2, 1, 0, 0): "round-one",
+}
+
+
+def map2_opening_practice_positions():
+    """Return fixed practice saves with legal replay prefixes; never play a whole game."""
+    starts, positions = [], []
+    income = DEFAULT_ACTION_CODEC.encode(IncomeInteraction(0))
+    for seed, placement in MAP2_OPENING_SEEDS:
+        start = GameConfiguration(
+            map_num=2,
+            player_count=4,
+            player_controls=human_players(4),
+            randomize_starting_bonus_marker_locations=True,
+            seed=seed,
+        ).create_game()
+        starts.append(({"seed": seed, "income": income, "placement": placement}, start))
+        for branch, first in (("income", income), ("placement", placement)):
+            game = deepcopy(start)
+            rng = Random(seed)
+            trace = []
+            depths = []
+            for step in range(24):
+                legal = legal_action_indices(game)
+                if not legal:
+                    raise ValueError(f"Opening {seed}/{branch} has no legal action")
+                action = first if step == 0 else select_progress_action(game, legal, rng)
+                if action not in legal:
+                    raise ValueError(f"Opening {seed}/{branch} has an illegal action")
+                if step == 0 and branch == "placement":
+                    opening = DEFAULT_ACTION_CODEC.decode(action)
+                    if not isinstance(opening, PostInteraction) or (
+                        game.post_context(opening.post_slot)[1].owner is not None
+                    ):
+                        raise ValueError(f"Opening {seed} must place on an empty post")
+                game.apply_ai_action(action)
+                trace.append(action)
+                if game.game_end or any(player.actions_index for player in game.players):
+                    raise ValueError(f"Opening {seed}/{branch} ended or upgraded Actions")
+                if game.turn_phase is not TurnPhase.ACTIONS:
+                    continue
+                depth = MAP2_OPENING_DEPTHS.get(
+                    (
+                        game.round_number,
+                        game.current_player.order,
+                        game.players[0].paid_actions_spent_this_turn,
+                        game.current_player.paid_actions_spent_this_turn,
+                    )
+                )
+                if depth is None or depth in depths:
+                    continue
+                validate_loaded_game(game)
+                depths.append(depth)
+                positions.append(
+                    (
+                        {
+                            "seed": seed,
+                            "branch": branch,
+                            "depth": depth,
+                            "round": game.round_number,
+                            "seat": game.current_player.order,
+                            "action_trace": list(trace),
+                        },
+                        deepcopy(game),
+                    )
+                )
+                if depth == "round-one":
+                    break
+            if depths != list(MAP2_OPENING_DEPTHS.values()):
+                raise ValueError(f"Opening {seed}/{branch} did not reach all three practice depths")
+    return starts, positions
+
+
+def _write_map2_opening_practice(output):
+    directory = output / "map2-opening-practice"
+    if directory.exists() or directory.is_symlink():
+        raise ValueError(f"Practice folder {directory} already exists; nothing was overwritten")
+    with redirect_stdout(StringIO()):
+        starts, positions = map2_opening_practice_positions()
+    directory.mkdir(parents=True)
+
+    def save_fixture(item, game, name):
+        saved = save_game(game, directory / name)
+        with saved.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        return {**item, "file": name, "sha256": digest}
+
+    manifest = {
+        "purpose": "map2-opening-practice",
+        "map": 2,
+        "players": 4,
+        "randomize_starting_bonus_marker_locations": True,
+        "excluded_seeds": [start["seed"] for start, _ in starts],
+        **action_schema_metadata(),
+        "starts": [
+            save_fixture(item, game, f"{item['seed']}-before-action.hansa") for item, game in starts
+        ],
+        "fixtures": [
+            save_fixture(item, game, f"{item['seed']}-{item['branch']}-{item['depth']}.hansa")
+            for item, game in positions
+        ],
+    }
+    with (directory / "manifest.json").open("x", encoding="utf-8") as target:
+        json.dump(manifest, target, indent=2)
+        target.write("\n")
+    print(
+        f"Saved {len(starts)} starts and {len(positions)} Map 2 opening practice positions in {directory}"
+    )
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=1)
@@ -214,6 +340,11 @@ def parse_args(argv=None):
         "--eval",
         action="store_true",
         help=f"create the permanent {len(EVALUATION_SPECS)}-state evaluation suite",
+    )
+    parser.add_argument(
+        "--map2-opening-practice",
+        action="store_true",
+        help="save fixed four-player Map 2 openings to a separate local folder",
     )
     parser.add_argument(
         "--fresh-eval",
@@ -413,6 +544,14 @@ def _append_fresh_evaluation_suite(args):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.map2_opening_practice:
+        if args.eval or args.fresh_eval:
+            raise SystemExit("Opening practice cannot be combined with evaluation generation")
+        try:
+            _write_map2_opening_practice(args.output)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Could not create opening practice: {error}") from error
+        return
     if args.fresh_eval:
         _append_fresh_evaluation_suite(args)
         return
