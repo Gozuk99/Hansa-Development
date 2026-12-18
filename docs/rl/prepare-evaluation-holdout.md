@@ -55,3 +55,38 @@ and decision rules. Run `tools/evaluate_model_lineage.py` with
 that folder's manifest. Require the registered digest and complete mirrored
 coverage. Note gaps in historical exposure; this preparation step alone
 does not authorize promoting a model.
+
+## Optional: lock synthetic endgame positions
+
+This is separate from the played-game holdout above. It creates synthetic
+positions with a legal two-action route to the winning score. It doesn't
+train a model or tell you whether it can find that line. Don't use this
+folder for training or as the played-game holdout.
+
+Use a plan with the engine commit and one or more known witness seeds.
+Leave out `round` and `max_actions`. For example, on the engine revision
+where this Britannia witness was verified:
+
+```json
+{
+  "engine_revision": "REPLACE_WITH_FULL_ENGINE_COMMIT",
+  "fixtures": [
+    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5}
+  ]
+}
+```
+
+```text
+python tools/prepare_evaluation_holdout.py ENDGAME_PLAN.json NEW_PRIVATE_FOLDER --synthetic-endgame
+```
+
+The command tries each seed once and stops rather than silently replacing a
+missing witness. In the example, the scheduled seed is 960035116 and the
+actual setup seed is 961035119. The manifest records both, plus the starting
+seat. The command checks every requested start and its actual setup\nbefore creating the folder. If writing later fails and there is no\nmanifest, the folder isn’t ready. The paired holdout report rejects\nthese synthetic endgame positions.
+
+Record the printed `Suite SHA-256` before running or collecting replays.
+The checksum covers the manifest entries and order and the contents of
+every listed save and metadata file. It doesn't cover later replays,
+a model, or its choice of moves. Keep the same files when using the
+optional locked endgame report.
