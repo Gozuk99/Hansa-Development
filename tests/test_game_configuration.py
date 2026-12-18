@@ -9,18 +9,21 @@ from tests.action_helpers import legal_action_mask
 from unittest import mock
 
 import hansa_game
+from ai.rank_weights import normalized_rank_weights
 from drawing.action_ui import action_label
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_config import (
+    AI_DIFFICULTY_TOP_K,
     EMPERORS_FAVOUR_TILES,
     GameConfiguration,
     PlayerControl,
     choose_ranked_ai_action,
 )
 from game.structured_actions import RouteInteraction
+from game.invariants import validate_game
 from map_data.constants import MAX_POSTS
 from map_data.map_attributes import Map
 
@@ -287,6 +290,51 @@ class GameConfigurationTests(unittest.TestCase):
         }
         self.assertTrue(choices)
         self.assertTrue(choices.issubset({0, 1, 2}))
+
+    def test_seeded_difficulty_draws_follow_rank_despite_large_score_gaps(self):
+        ordinary = [(index, float(20 - index)) for index in range(20)]
+        extreme = [(index, score * 1e250) for index, score in ordinary]
+        for control, top_k in AI_DIFFICULTY_TOP_K.items():
+
+            def draws(scores):
+                rng = random.Random(124)
+                return [choose_ranked_ai_action(scores, control, rng) for _ in range(200)]
+
+            with self.subTest(control=control):
+                expected = draws(ordinary)
+                self.assertEqual(draws(extreme), expected)
+                self.assertEqual(set(expected), set(range(top_k)))
+
+    def test_ranked_ties_keep_input_order_and_use_shared_weights(self):
+        ranked = [(9, 8.0), (2, 8.0), (7, 0.0)]
+        rng = mock.Mock()
+        rng.choices.return_value = [2]
+        self.assertEqual(choose_ranked_ai_action(ranked, PlayerControl.HARD, rng), 2)
+        rng.choices.assert_called_once_with([9, 2, 7], weights=normalized_rank_weights(3), k=1)
+        self.assertEqual(choose_ranked_ai_action(ranked, PlayerControl.MAGNUS, rng), 9)
+        self.assertEqual(rng.choices.call_count, 1)
+
+    @mock.patch.object(GameConfiguration, "_load_ai_model", return_value=object())
+    def test_desktop_ai_applies_a_legal_top_five_action(self, _):
+        game = GameConfiguration(
+            map_num=2,
+            player_count=4,
+            player_controls=(PlayerControl.HARD,) + (PlayerControl.HUMAN,) * 3,
+            seed=124,
+        ).create_game()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.rng = random.Random(124)
+        legal = legal_action_mask(game).nonzero(as_tuple=True)[0].tolist()
+        window._rank_legal_actions = mock.Mock(
+            return_value=[(action, float(-rank)) for rank, action in enumerate(legal)]
+        )
+        chosen = window.choose_ai_action(legal)
+        self.assertIn(chosen, legal[:5])
+        actor = game.current_player
+        game.apply_ai_action(chosen)
+        validate_game(game)
+        self.assertEqual(actor.paid_actions_spent_this_turn, 1)
 
     def test_primary_launcher_import_does_not_initialize_pygame(self):
         result = subprocess.run(
