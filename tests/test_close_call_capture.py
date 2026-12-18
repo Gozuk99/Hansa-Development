@@ -764,10 +764,14 @@ class CaptureCloseCallTests(unittest.TestCase):
                     archives_checked=4,
                     archives_rejected=3,
                     positions_scored=1,
+                    positions_skipped_at_limit=1,
                     close_calls=1,
                 ),
             )
             malformed, completed, unfinished, hidden = report["archives"]
+            self.assertEqual(completed["positions_skipped_at_limit"], 1)
+            for rejected in (malformed, unfinished, hidden):
+                self.assertEqual(rejected["positions_skipped_at_limit"], 0)
             self.assertIn("invalid or missing fields", malformed["error"])
             self.assertNotIn("recorded_result", malformed)
             selected = completed["close_calls"][0]

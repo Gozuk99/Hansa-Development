@@ -17,10 +17,73 @@ from training.practice_positions import (
     practice_position_metadata,
     retire_practice_position,
     save_practice_position,
+    trusted_close_call_input,
 )
 
 
 class PracticePositionTests(unittest.TestCase):
+    def test_close_call_cli_reports_both_limits_without_extra_scoring(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            games = [GameConfiguration(seed=seed).create_game() for seed in (9001, 9002, 9003)]
+            saves = [save_game(game, folder / f"{game.seed}.hansa") for game in games]
+            original = {path: path.read_bytes() for path in saves}
+            weights = folder / "stub.pth"
+            weights.write_bytes(b"not a checkpoint")
+            model = FrozenQ(games[0])
+            model.output.fill_(0)
+            model.load_model = Mock()
+            model.eval = Mock()
+
+            for input_limit, save_limit, unopened, unscored in (
+                (3, 1, 0, 2),
+                (1, 3, 2, 0),
+                (2, 1, 1, 1),
+            ):
+                with self.subTest(input_limit=input_limit, save_limit=save_limit):
+                    root = folder / f"training-{input_limit}-{save_limit}"
+                    with (
+                        patch("training.practice_positions.PRACTICE_ROOT", root),
+                        patch("ai.ai_model.HansaNN", return_value=model),
+                        patch(
+                            "tools.capture_close_calls.trusted_close_call_input",
+                            wraps=trusted_close_call_input,
+                        ) as open_input,
+                        patch.object(model, "forward_q", wraps=model.forward_q) as score,
+                        redirect_stdout(io.StringIO()) as output,
+                    ):
+                        self.assertEqual(
+                            main(
+                                [
+                                    *map(str, saves),
+                                    "--trusted-non-eval-practice",
+                                    "--practice-stage",
+                                    "early",
+                                    "--engine-revision",
+                                    "a" * 40,
+                                    "--trusted-mature-model",
+                                    str(weights),
+                                    "--max-q-gap",
+                                    "0",
+                                    "--max-inputs",
+                                    str(input_limit),
+                                    "--max-states",
+                                    str(save_limit),
+                                ]
+                            ),
+                            0,
+                        )
+                    self.assertEqual(open_input.call_count, input_limit)
+                    self.assertEqual(score.call_count, 1)
+                    report = json.loads(output.getvalue())
+                    self.assertEqual(report["examined"], 1)
+                    self.assertEqual(report["positions_scored"], 1)
+                    self.assertEqual(report["saved"], 1)
+                    self.assertEqual(report["inputs_skipped_at_input_limit"], unopened)
+                    self.assertEqual(report["loaded_inputs_skipped_at_save_limit"], unscored)
+                    self.assertEqual(len(list(root.rglob("*.hansa"))), 1)
+            self.assertEqual({path: path.read_bytes() for path in saves}, original)
+
     def test_manual_round_trip_is_lazy_and_retirement_keeps_bytes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory) / "training"
