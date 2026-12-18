@@ -390,6 +390,7 @@ class TrainingDecision:
     pointless_final_nonpointless_action_groups: tuple[tuple[int, ...], ...] = ()
     pointless_final_placement_type: str | None = None
     pointless_final_placement_piece_count: int = 0
+    forced_map2_opening: bool = False
 
 
 @dataclass(frozen=True)
@@ -3759,8 +3760,11 @@ class SelfPlayTrainer:
         zero_epsilon=False,
         shadow_filter_audit=None,
         evaluation_models_by_seat=None,
+        map2_practice_first_action=None,
     ) -> CompletedTrajectory:
-        """Play one exact starting state without changing model weights."""
+        """Play one game without updating weights; opening practice is opt-in."""
+        if map2_practice_first_action is not None and evaluation:
+            raise ValueError("Forced opening practice is not allowed in evaluation")
         if evaluation_models_by_seat is not None and not evaluation:
             raise ValueError("Per-seat model overrides are restricted to evaluation games")
         if shadow_filter_audit is None:
@@ -3793,6 +3797,20 @@ class SelfPlayTrainer:
 
         game = load_game(starting_state)
         game.set_interactive_errors(False)
+        if map2_practice_first_action is not None:
+            if (
+                type(map2_practice_first_action) is not int
+                or game.map_num != 2
+                or len(game.players) != 4
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.round_number not in (1, 2)
+                or any(player.actions_index for player in game.players)
+            ):
+                raise ValueError("Forced opening practice requires an early four-player Map 2 turn")
+            if game.round_number == 2 and (
+                game.current_player_index != 0 or game.current_player.paid_actions_spent_this_turn
+            ):
+                raise ValueError("Round-two opening practice must start at the first seat's turn")
         if evaluation_models_by_seat is not None:
             evaluation_models_by_seat = tuple(evaluation_models_by_seat)
             if len(evaluation_models_by_seat) != len(game.players):
@@ -3928,6 +3946,7 @@ class SelfPlayTrainer:
                     pending_single_piece_move_claim_routes = frozenset()
                     pending_blocked_move_claim_routes = frozenset()
                 action_attempted = False
+                forced_opening = action_number == 1 and map2_practice_first_action is not None
                 try:
                     if detailed_profiling:
                         observation_started = perf_counter()
@@ -4021,12 +4040,38 @@ class SelfPlayTrainer:
                             (index,) for index in legal_action_indices
                         )
                         training_semantic_action_groups = semantic_action_groups
-                        selection = self._select_action(
-                            scores,
-                            legal_action_indices,
-                            tier,
-                            equivalent_groups,
-                        )
+                        if forced_opening:
+                            forced = map2_practice_first_action
+                            if forced not in legal_action_indices:
+                                raise ValueError("The practice opening action is not legal here")
+                            opening = _ACTIONS_BY_INDEX[forced]
+                            is_placement = (
+                                isinstance(opening, PostInteraction)
+                                and post_contexts[opening.post_slot][2].owner is None
+                            )
+                            if not (isinstance(opening, IncomeInteraction) or is_placement):
+                                raise ValueError("Practice can force only Income or an empty post")
+                            group_index, group = next(
+                                (i, group)
+                                for i, group in enumerate(semantic_action_groups)
+                                if forced in group
+                            )
+                            group_scores = self._group_mean_scores(scores, semantic_action_groups)
+                            selection = ActionSelection(
+                                forced,
+                                False,
+                                self._model_rank(group_scores, group_index),
+                                len(semantic_action_groups),
+                                group,
+                                group_scores,
+                            )
+                        else:
+                            selection = self._select_action(
+                                scores,
+                                legal_action_indices,
+                                tier,
+                                equivalent_groups,
+                            )
                     else:
                         if game.turn_phase is TurnPhase.MOVE_PIECES:
                             # Capture this from the unmodified legal mask so final-placement
@@ -4140,7 +4185,7 @@ class SelfPlayTrainer:
                             policy_logits,
                             semantic_action_groups,
                         )
-                    if collect_shadow_filter:
+                    if collect_shadow_filter and not forced_opening:
                         shadow_filter_metrics.record(
                             len(decisions),
                             selection,
@@ -4818,6 +4863,7 @@ class SelfPlayTrainer:
                         equivalent_action_groups=tuple(
                             group for group in training_semantic_action_groups if len(group) > 1
                         ),
+                        forced_map2_opening=forced_opening,
                         receives_terminal_credit=not (
                             starts_normal_move or normal_move_in_progress
                         ),
@@ -4963,6 +5009,8 @@ class SelfPlayTrainer:
         for winner_index in trajectory.winner_indices:
             self._increment(self.progress.tier_wins, trajectory.seat_tiers[winner_index])
         for decision in trajectory.decisions:
+            if decision.forced_map2_opening:
+                continue  # This was not a tier-selected move.
             tier = decision.policy_tier
             self._increment(self.progress.tier_selected_rank_total, tier, decision.model_rank)
             selections = (
