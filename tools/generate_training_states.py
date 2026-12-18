@@ -25,6 +25,7 @@ from training.balanced_state_generator import (  # noqa: E402
     bonus_marker_configuration,
     generate_balanced_state,
     save_balanced_state,
+    starting_bonus_marker_routes,
 )
 from training.targeted_state_generator import (  # noqa: E402
     DEFAULT_OUTPUT_DIRECTORY,
@@ -204,14 +205,6 @@ def fresh_evaluation_game(spec, seed):
     ).create_game()
 
 
-def _starting_bonus_marker_routes(game):
-    return tuple(
-        (route.bonus_marker.type, *(city.name for city in route.cities))
-        for route in game.selected_map.routes
-        if route.bonus_marker is not None
-    )
-
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=1)
@@ -346,7 +339,7 @@ def _save_fresh_evaluation_state(game, spec, seed, evaluation_directory):
                 "starting_development_by_seat": [0 for _player in game.players],
                 "emperor_tiles": list(game.tile_pool),
                 "bonus_marker_draw_supply": list(game.selected_map.bonus_marker_pool),
-                "starting_bonus_marker_routes": _starting_bonus_marker_routes(game),
+                "starting_bonus_marker_routes": starting_bonus_marker_routes(game),
                 "save_file": save_path.name,
             },
             indent=2,

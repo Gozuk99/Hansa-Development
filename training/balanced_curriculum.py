@@ -19,6 +19,7 @@ from training.balanced_state_generator import (
     bonus_marker_configuration,
     generate_balanced_state,
     save_balanced_state,
+    starting_bonus_marker_routes,
 )
 from training.curriculum import CurriculumRunner, StateDescriptor
 
@@ -152,14 +153,6 @@ def _select_fresh_optional_modules(rng, map_num):
     )
 
 
-def _starting_bonus_marker_routes(game):
-    return tuple(
-        (route.bonus_marker.type, *(city.name for city in route.cities))
-        for route in game.selected_map.routes
-        if route.bonus_marker is not None
-    )
-
-
 class BalancedCurriculumRunner(CurriculumRunner):
     """Keep every nine generated training positions balanced by map and player count."""
 
@@ -281,7 +274,7 @@ class BalancedCurriculumRunner(CurriculumRunner):
                     BonusMarkerSetup.MIXED: "random_mix",
                 }[marker_setup],
                 bonus_marker_draw_supply=tuple(game.selected_map.bonus_marker_pool),
-                starting_bonus_marker_routes=_starting_bonus_marker_routes(game),
+                starting_bonus_marker_routes=starting_bonus_marker_routes(game),
             )
             self._latest_descriptor = descriptor
             return descriptor
