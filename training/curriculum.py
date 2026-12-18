@@ -42,6 +42,7 @@ from training.self_play import (
     ActionLimitExceeded,
     IncompleteGameError,
     SelfPlayTrainer,
+    _file_sha256,
     evaluation_failure_kind,
 )
 from training.targeted_state_generator import StateGenerationError
@@ -588,11 +589,6 @@ def _pointless_move_attribution_lines(maturity_trajectories):
 
 def _rounded_seconds(value):
     return round(float(value), 2)
-
-
-def _file_sha256(path):
-    with Path(path).open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def _validate_backup_artifacts(checkpoint_path, model_path):
