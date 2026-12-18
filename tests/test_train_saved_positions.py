@@ -1,5 +1,7 @@
 """Pairing, completion, and candidate output for explicit saved practice."""
 
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -9,8 +11,10 @@ from unittest.mock import patch
 
 import torch
 
+from game.game_config import GameConfiguration
 from game.game_runner import create_headless_game
 from tools import train_saved_positions as cli
+from training.practice_positions import save_practice_position
 from training.self_play import SelfPlayTrainer, TrainingConfig
 
 
@@ -73,6 +77,36 @@ class SavedPracticeTests(unittest.TestCase):
             [draw[0] for draw in draws], [Random(124).random()] * 2 + [Random(125).random()] * 2
         )
         self.assertTrue(any("1/2 finished; no training" in line for line in log))
+
+    def test_cli_rejects_explicit_display_only_duplicate_before_loading_model(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = GameConfiguration(seed=101)
+            first = save_practice_position(config.create_game(), stage="early", root=root)
+            quiet = config.create_game()
+            quiet.set_interactive_errors(False)
+            other = save_practice_position(quiet, stage="early", root=root)
+            self.assertNotEqual(first, other)
+            candidate = root / "candidate.pth"
+            with (
+                patch("training.practice_positions.PRACTICE_ROOT", root),
+                patch.object(cli.SelfPlayTrainer, "from_checkpoint") as load,
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit),
+            ):
+                cli.main(
+                    [
+                        "--checkpoint",
+                        str(root / "never-opened.pth"),
+                        "--output",
+                        str(candidate),
+                        str(first),
+                        str(other),
+                    ]
+                )
+            self.assertIn("same saved position was selected twice", errors.getvalue())
+            load.assert_not_called()
+            self.assertFalse(candidate.exists())
 
     def test_cli_requires_new_output_and_publishes_only_finished_candidate(self):
         def write_candidate(path):

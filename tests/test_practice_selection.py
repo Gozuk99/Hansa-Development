@@ -1,12 +1,18 @@
 """Select only active positions matching the player's requested settings."""
 
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 import unittest
 
 from game.game_config import GameConfiguration, human_players
 from game.game_info import Game
-from training.practice_positions import retire_practice_position, save_practice_position
+from training.practice_positions import (
+    retire_practice_position,
+    save_close_call_practice,
+    save_practice_position,
+    trusted_close_call_input,
+)
 from training.practice_selection import select_practice_paths
 
 
@@ -41,6 +47,39 @@ class PracticeSelectionTests(unittest.TestCase):
             )
             self.assertEqual(select_practice_paths(pool="all", stage="early", root=root), [])
             self.assertEqual(select_practice_paths(pool="close_calls", root=root), [])
+
+    def test_unique_pool_limit_preserves_both_rngs_and_source_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = GameConfiguration(seed=5823)
+            controller = Random(5823).getstate()
+            graphical = save_practice_position(
+                config.create_game(), stage="early", root=root, controller_rng_state=controller
+            )
+            headless = config.create_game()
+            headless.set_interactive_errors(False)
+            quiet = save_practice_position(
+                headless, stage="early", root=root, controller_rng_state=controller
+            )
+            self.assertNotEqual(graphical, quiet)
+            game, document = trusted_close_call_input(quiet, root=root)
+            automatic, _ = save_close_call_practice(
+                game, document, stage="early", discovery={"test": True}, root=root
+            )
+            changed_controller = save_practice_position(
+                headless, stage="early", root=root, controller_rng_state=Random(11).getstate()
+            )
+            headless.rng.random()
+            changed_game = save_practice_position(
+                headless, stage="early", root=root, controller_rng_state=controller
+            )
+            before = {path: path.read_bytes() for path in root.rglob("*.hansa")}
+            selected = select_practice_paths(pool="all", stage="early", limit=3, root=root)
+            self.assertEqual(len(selected), 3)
+            self.assertTrue({changed_controller, changed_game} <= set(selected))
+            self.assertEqual(len({graphical, quiet} & set(selected)), 1)
+            self.assertEqual(select_practice_paths(pool="close_calls", root=root), [automatic])
+            self.assertEqual(before, {path: path.read_bytes() for path in root.rglob("*.hansa")})
 
     def test_unknown_promo_is_not_standard(self):
         with TemporaryDirectory() as directory:

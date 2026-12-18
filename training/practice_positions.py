@@ -1,14 +1,16 @@
 """Trusted local practice snapshots, separate from regular saves and evaluation."""
 
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import asdict
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from game.persistence import load_game, save_game
+from game.persistence import _serialize_snapshot, load_game, save_game
 from game.turn_state import TurnPhase
 
 _GENERATED = Path(__file__).resolve().parents[1] / "training_data" / "generated"
@@ -16,6 +18,14 @@ PRACTICE_ROOT = _GENERATED / "training"
 PRACTICE_STAGES = ("fresh", "early", "mid", "late", "end")
 _SOURCES = ("manual", "close_calls")
 _FORMAT = "hansa-practice-v1"
+
+
+def message_neutral_position_key(game):
+    """Compare loaded engine state and both RNGs, ignoring only message settings."""
+    quiet = deepcopy(game)
+    quiet.set_interactive_errors(False)
+    payload = _serialize_snapshot(quiet, getattr(quiet, "_saved_controller_rng_state", None))
+    return sha256(payload).hexdigest()
 
 
 def _root(root):

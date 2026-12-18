@@ -183,8 +183,9 @@ starting Emperor's Favour tiles, when present.
 Repeated clicks do not create another copy. Distinct setup seeds or engine
 action orders stay separate even if the portable HTN text matches. The archive
 excludes all-AI games and known fixed evaluation setups. It does not infer
-human seats from names or imported replays. Finish the game in the session
-where you started it: resuming a normal save does not restore the move log.
+human seats from names or imported replays. Supported games started with this
+version keep their move log through Save Game and Load Game. Older saves still
+play, but a move history that was never recorded cannot be recovered.
 
 **Export HTN** still opens the usual file picker. The new archive does not
 start training, feed recorded moves into the current trainer, or put games in

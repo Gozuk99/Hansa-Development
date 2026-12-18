@@ -70,14 +70,12 @@ class _GameSaveUnpickler(pickle.Unpickler):
         raise pickle.UnpicklingError("Save file contains an unknown external reference")
 
 
-def _serialize_snapshot(game, controller_rng_state) -> bytes:
+def _serialize_snapshot(game, controller_rng_state, *, desktop_htn=None) -> bytes:
     output = io.BytesIO()
-    _GameSavePickler(output, protocol=pickle.HIGHEST_PROTOCOL).dump(
-        {
-            "game": game,
-            "controller_rng_state": controller_rng_state,
-        }
-    )
+    payload = {"game": game, "controller_rng_state": controller_rng_state}
+    if desktop_htn is not None:
+        payload["desktop_htn"] = desktop_htn
+    _GameSavePickler(output, protocol=pickle.HIGHEST_PROTOCOL).dump(payload)
     return output.getvalue()
 
 
@@ -167,6 +165,7 @@ def save_game(
     filename: str | Path,
     *,
     controller_rng_state=None,
+    desktop_htn=None,
 ) -> Path:
     """Atomically save the complete engine object to a trusted local file."""
     try:
@@ -179,7 +178,7 @@ def save_game(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        payload = _serialize_snapshot(game, controller_rng_state)
+        payload = _serialize_snapshot(game, controller_rng_state, desktop_htn=desktop_htn)
     except (pickle.PickleError, TypeError, AttributeError) as error:
         raise SaveGameError(f"Could not serialize game state: {error}") from error
     payload_hash = hashlib.sha256(payload).hexdigest()
@@ -212,6 +211,7 @@ def load_game(
     filename: str | Path,
     *,
     restore_ai_model: bool = True,
+    restore_desktop_htn: bool = False,
     expected_payload_sha256: str | None = None,
 ) -> Game:
     """Load an exact game snapshot created by :func:`save_game`.
@@ -267,6 +267,9 @@ def load_game(
     if not hasattr(game, "normal_move_pre_board_snapshot"):
         game.normal_move_pre_board_snapshot = None
     game._saved_controller_rng_state = restored.get("controller_rng_state")
+    vars(game).pop("_saved_desktop_htn", None)
+    if restore_desktop_htn and "desktop_htn" in restored:
+        game._saved_desktop_htn = restored["desktop_htn"]
     try:
         validate_loaded_game(game)
     except Exception as error:

@@ -122,6 +122,8 @@ class PracticePositionTests(unittest.TestCase):
             game = GameConfiguration(seed=400_123_123).create_game()
             source = save_game(game, folder / "locally-played-position.hansa")
             source_payload = json.loads(source.read_text())["payload"]
+            game.set_interactive_errors(False)
+            quiet = save_game(game, folder / "quiet-copy.hansa")
             model = FrozenQ(game)
             model.output.fill_(0)
             model.load_model, model.eval = Mock(), Mock()
@@ -152,8 +154,13 @@ class PracticePositionTests(unittest.TestCase):
                         patch("ai.ai_model.HansaNN", return_value=model),
                         redirect_stdout(io.StringIO()) as output,
                     ):
-                        self.assertEqual(main(args), 0)
-                        self.assertEqual(json.loads(output.getvalue())[field], 1)
+                        # Keep the first input as the authoritative archived bytes.
+                        inputs = [args[0], str(quiet), *args[1:]] if field == "saved" else args
+                        self.assertEqual(main(inputs), 0)
+                        report = json.loads(output.getvalue())
+                        self.assertEqual(report[field], 1)
+                        if field == "saved":
+                            self.assertEqual(report["duplicate"], 1)
                 (captured,) = (root / "close_calls/map1/3p").glob("early-*.hansa")
                 _, metadata = load_practice_position(captured, root=root)
                 self.assertEqual(metadata["source"], "close_calls")
