@@ -47,6 +47,38 @@ class ChangedPythonFilesTests(unittest.TestCase):
                     ["committed.py", "new.py", "staged.py", "working.py"],
                 )
 
+    def test_git_preserves_paths_and_ruff_gets_literal_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "baseline",
+                ],
+                cwd=root,
+                check=True,
+            )
+            paths = ["-leading.py", "café.py", "ordinary.py"]
+            for filename in paths:
+                (root / filename).touch()
+            subprocess.run(["git", "add", "--", *paths[:2]], cwd=root, check=True)
+
+            with (
+                mock.patch.object(validate_pr, "ROOT", root),
+                mock.patch.dict(os.environ, {"VALIDATION_BASE_REF": "HEAD"}),
+                mock.patch.object(validate_pr, "run") as run,
+            ):
+                validate_pr.check_format()
+                self.assertEqual(run.call_args.args[0][3:], ["format", "--check", "--", *paths])
+
     def test_missing_main_uses_previous_commit_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
