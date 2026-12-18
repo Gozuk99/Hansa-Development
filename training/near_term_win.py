@@ -109,16 +109,19 @@ def generate_near_term_win(
     *,
     capacity=4,
     player_count=3,
+    map_num=1,
     max_attempts=60,
     ending_condition=EndingCondition.NEAR_SCORE,
 ):
-    """Build a close Base-map witness with Income as a distractor."""
+    """Build a close two-action witness with Income as a distractor."""
     ending_condition = EndingCondition(ending_condition)
     marker_finish = ending_condition is EndingCondition.NEAR_BONUS_MARKERS
     city_finish = ending_condition is EndingCondition.NEAR_COMPLETED_CITIES
     if capacity not in (2, 3, 4, 5) or max_attempts < 1:
         raise ValueError("capacity must be 2–5 and max_attempts must be positive")
 
+    if map_num not in (1, 2, 3):
+        raise ValueError("map_num must be 1–3")
     if player_count not in (3, 4, 5):
         raise ValueError("player_count must be 3–5")
 
@@ -135,7 +138,7 @@ def generate_near_term_win(
             generated = generate_balanced_state(
                 BalancedGenerationRequest(
                     seed=attempt_seed,
-                    map_num=1,
+                    map_num=map_num,
                     player_count=player_count,
                     ending_condition=ending_condition,
                     score_range=score_range,

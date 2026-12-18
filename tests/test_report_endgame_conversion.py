@@ -3,13 +3,19 @@ from copy import deepcopy
 import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.structured_actions import RouteInteraction
+from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
+from game.persistence import save_game
+from game.structured_actions import CityInteraction, RouteInteraction
+from tests.test_tactical_green_city import fixture as green_city_fixture
 from tools.report_endgame_conversion import batch_result, conversion_result, main
 from training.balanced_state_generator import EndingCondition
+from training.evaluation_records import save_evaluation_record
 from training.near_term_win import generate_near_term_win
 
 
@@ -96,6 +102,115 @@ class ReportEndgameConversionTests(unittest.TestCase):
             main(["game-1-known.json.gz"])
         load.assert_called_once_with(Path("game-1-known.json.gz"), restore_ai_model=False)
         self.assertEqual(json.loads(output.getvalue())["status"], "converted")
+
+
+class ArchivedConversionTests(unittest.TestCase):
+    def test_real_batch_distinguishes_follow_ups_and_engine_winners_on_all_maps(self):
+        cases = (
+            (1, 14_000_042, EndingCondition.NEAR_SCORE, "score"),
+            (2, 20, EndingCondition.NEAR_SCORE, "score"),
+            (2, 0, EndingCondition.NEAR_BONUS_MARKERS, "bonus_markers"),
+            (2, 5, EndingCondition.NEAR_COMPLETED_CITIES, "full_cities"),
+            (3, 2, EndingCondition.NEAR_SCORE, "score"),
+            (3, 30, EndingCondition.NEAR_COMPLETED_CITIES, "full_cities"),
+        )
+        records = []
+        for map_num, seed, ending, trigger in cases:
+            witness = generate_near_term_win(
+                seed, map_num=map_num, ending_condition=ending, max_attempts=1
+            )
+            start = witness.game
+            actor = start.current_player.order
+            records.append((start, witness.action_indices, "converted", 2, [actor], [trigger]))
+
+        sacrifice = generate_near_term_win(
+            8, ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1
+        )
+        tied = sacrifice.game
+        tied.players[1].score += 3
+        # The Minden claim gives seat 2 a point, but seat 3 wins the final 29–29 tie.
+        replay = deepcopy(tied)
+        for index in sacrifice.action_indices[:-1]:
+            replay.apply_ai_action(index)
+        rival = replay.players[1]
+        score_before_claim = rival.score
+        replay.apply_ai_action(sacrifice.action_indices[-1])
+        self.assertEqual(rival.score, score_before_claim + 1)
+        self.assertEqual([player.final_score for player in replay.players], [25, 29, 29])
+        self.assertLess(replay.players[2].actions_index, rival.actions_index)
+        records.append((tied, sacrifice.action_indices, "converted", 2, [3], ["full_cities"]))
+        loss = deepcopy(tied)
+        loss.players[1].score += 1
+        records.append((loss, sacrifice.action_indices, "miss", 2, [2], ["full_cities"]))
+
+        green, route, target = green_city_fixture(9)
+        claim = RouteInteraction(green.selected_map.routes.index(route), 2)
+        green_choice = CityInteraction(
+            GREEN_CITY_SLOT_START
+            + green_city_catalogue(green.selected_map.cities).index((target, "square"))
+        )
+        claim_index, green_index = map(DEFAULT_ACTION_CODEC.encode, (claim, green_choice))
+        # The tenth full city triggers the ending, but the free green office must resolve.
+        records.append((green, (claim_index,), "unfinished", 1, [], []))
+        records.append((green, (claim_index, green_index), "converted", 1, [1], ["full_cities"]))
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "archive"
+            expected = {}
+            for number, (start, indices, status, paid, winners, triggers) in enumerate(records, 1):
+                record = record_from_actions(start, indices)
+                self.assertEqual(record["winner_seats"], winners)
+                trajectory = SimpleNamespace(
+                    action_trace=indices,
+                    final_scores=record["scores"],
+                    winner_indices=[seat - 1 for seat in winners],
+                    seat_tiers=[None] * len(start.players),
+                )
+                start_file = save_game(start, root / f"start-{number}.hansa")
+                output = save_evaluation_record(
+                    archive,
+                    start_file,
+                    trajectory,
+                    {
+                        "batch#": 1,
+                        "game#": number,
+                        "run": "synthetic",
+                        "scenario": "endgame",
+                        "map": start.map_num,
+                        "player_count": len(start.players),
+                        "evaluation_suite_version": None,
+                        "state_seed": start.seed,
+                        "action_seed": None,
+                        "retry_count": 0,
+                        "completion_reason": record["completion_reason"],
+                    },
+                )
+                expected[output.name] = (status, paid, winners, triggers)
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                main(["--batch", str(archive / "batch-1")])
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["archived_games"], 10)
+        self.assertEqual(report["completed_games"], 9)
+        self.assertEqual(report["converted"], 8)
+        self.assertEqual(report["misses"], 1)
+        self.assertEqual(report["unfinished_games"], 1)
+        self.assertAlmostEqual(report["conversion_rate_among_completed"], 8 / 9)
+        for game in report["games"]:
+            with self.subTest(record=game["record"]):
+                self.assertTrue(game["same_turn"])
+                self.assertEqual(
+                    (
+                        game["status"],
+                        game["paid_actions_after_start"],
+                        game["winner_seats"],
+                        game["ending_triggers"],
+                    ),
+                    expected[game["record"]],
+                )
 
 
 class BatchConversionTests(unittest.TestCase):
