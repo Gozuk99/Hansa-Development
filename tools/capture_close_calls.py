@@ -205,6 +205,9 @@ def run(args, model, model_sha256, *, source_evaluation=None):
 def _load_completed_evaluation(args):
     source = args.evaluation_record
     archive_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    expected_sha = getattr(args, "expected_archive_sha256", None)
+    if expected_sha is not None and archive_sha != expected_sha:
+        raise ValueError("Evaluation archive changed since selection")
     try:
         record, game = load_evaluation_record(
             source, restore_ai_model=False, expected_archive_sha256=archive_sha
@@ -291,6 +294,7 @@ def scan_evaluations(args, model):
                 row["close_calls"].append(
                     {
                         "after_interactions": step,
+                        "recorded_action_index": record["action_trace"][step],
                         "turn": state.turn_number,
                         "active_seat": state.active_player + 1,
                         "reasons": reasons,
@@ -320,6 +324,7 @@ def capture_evaluation_step(args, model, model_sha256):
         "archive_sha256": archive_sha,
         "start_sha256": record["start_sha256"],
         "after_interactions": step,
+        "recorded_action_index": record["action_trace"][step],
     }
     with TemporaryDirectory(prefix="hansa-capture-") as directory:
         position = save_game(game, Path(directory) / f"{source.name}-step-{step}.hansa")
@@ -335,6 +340,9 @@ def main(argv=None):
     )
     parser.add_argument(
         "--after-interactions", type=int, help="Replay N interactions; capture before N+1"
+    )
+    parser.add_argument(
+        "--expected-archive-sha256", help="Optional archive hash printed by --list-close-steps"
     )
     listing = parser.add_mutually_exclusive_group()
     listing.add_argument("--list-late-steps", action="store_true")
@@ -356,6 +364,17 @@ def main(argv=None):
         parser.error("late-game gap limits must be nonnegative")
     if args.max_inputs < 1 or args.max_states < 1:
         parser.error("input and dataset caps must be positive")
+
+    if args.expected_archive_sha256 is not None:
+        if (
+            not args.evaluation_record
+            or args.after_interactions is None
+            or args.list_late_steps
+            or args.list_close_steps
+        ):
+            parser.error("--expected-archive-sha256 is only for capturing a selected replay step")
+        if not re.fullmatch(r"[0-9a-f]{64}", args.expected_archive_sha256):
+            parser.error("--expected-archive-sha256 must be a SHA-256 digest")
 
     if args.list_close_steps:
         if not args.evaluation_record or args.saves or args.after_interactions is not None:
