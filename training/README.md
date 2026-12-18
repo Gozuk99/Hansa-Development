@@ -191,6 +191,23 @@ play, but a move history that was never recorded cannot be recovered.
 start training, feed recorded moves into the current trainer, or put games in
 the separate saved-position or evaluation folders.
 
+### Check recorded moves before training
+
+From the repo root, run this with an actual finished game saved with
+**Save for learning**:
+
+```powershell
+python tools/audit_played_archive.py "training_data/generated/training/played_games/map2/3p/YOUR-GAME.htn"
+```
+
+Choose up to 20 specific HTN files. Each needs the matching JSON file beside
+it. The command verifies the original moves in completed standard games, with
+or without Emperor's Favour, and counts choices made by human seats that
+officially won. It skips forced moves. If you keep additional evaluation
+suites, pass `--held-out-suite "path/to/suite"` once for each suite so those
+games are excluded. This only prints a report. It does not train the model
+or change the files.
+
 ### Compare choices on your PC
 
 From the repo root, choose one or more trusted local practice positions by
