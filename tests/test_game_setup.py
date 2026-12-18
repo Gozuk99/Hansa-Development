@@ -109,32 +109,20 @@ class GameSetupTests(unittest.TestCase):
                     )
                     self.assertEqual(player.general_stock_squares, expected.general_stock_squares)
                     self.assertEqual(player.general_stock_circles, expected.general_stock_circles)
-
-    def test_writing_desk_and_available_pieces_account_for_full_component_set(self):
-        for num_players in range(3, 6):
-            game = create_headless_game(map_num=2, num_players=num_players, seed=124)
-            for player in game.players:
-                available_traders = player.personal_supply_squares + player.general_stock_squares
-                available_merchants = player.personal_supply_circles + player.general_stock_circles
-                self.assertEqual(player.locked_ability_traders, 15)
-                self.assertEqual(player.locked_ability_merchants, 3)
-                # One additional trader represents the player's score-track marker.
-                self.assertEqual(available_traders + player.locked_ability_traders + 1, 27)
-                self.assertEqual(
-                    available_merchants + player.locked_ability_merchants,
-                    4,
-                )
-
-    def test_every_supported_map_and_player_count_constructs(self):
-        for map_num in range(1, 4):
-            for num_players in range(3, 6):
-                with self.subTest(map_num=map_num, num_players=num_players):
-                    game = create_headless_game(map_num, num_players, seed=124)
-                    self.assertEqual(len(game.players), num_players)
-                    self.assertEqual(game.current_player_index, 0)
-                    self.assertEqual(game.active_player, 0)
-                    self.assertEqual(game.turn_number, 1)
-                    self.assertEqual(game.round_number, 1)
+                    available_traders = (
+                        player.personal_supply_squares + player.general_stock_squares
+                    )
+                    available_merchants = (
+                        player.personal_supply_circles + player.general_stock_circles
+                    )
+                    self.assertEqual(player.locked_ability_traders, 15)
+                    self.assertEqual(player.locked_ability_merchants, 3)
+                    # One additional trader represents the player's score-track marker.
+                    self.assertEqual(available_traders + player.locked_ability_traders + 1, 27)
+                    self.assertEqual(
+                        available_merchants + player.locked_ability_merchants,
+                        4,
+                    )
 
     def test_bonus_marker_setup_has_three_starting_and_twelve_in_supply(self):
         expected_starting_types = {"Move3", "SwapOffice", "PlaceAdjacent"}
@@ -248,30 +236,36 @@ class GameSetupTests(unittest.TestCase):
             self.assertEqual(game.selected_map.max_full_cities, max_cities)
             self.assertEqual(set(game.selected_map.east_west_cities), endpoints)
 
-    def test_supported_maps_start_with_pristine_board_and_counters(self):
+    def test_supported_maps_start_on_first_turn_with_pristine_board(self):
         for map_num in range(1, 4):
             for num_players in range(3, 6):
-                game = create_headless_game(map_num, num_players, seed=124)
-                self.assertEqual(game.current_full_cities_count, 0)
-                self.assertEqual(game.east_west_completed_count, 0)
-                self.assertEqual(game.players_who_completed_east_west, set())
-                self.assertEqual(game.replace_bonus_marker, 0)
-                self.assertFalse(game.game_end)
-                self.assertTrue(all(player.score == 0 for player in game.players))
-                self.assertTrue(
-                    all(
-                        post.owner is None and post.owner_piece_shape is None
-                        for route in game.selected_map.routes
-                        for post in route.posts
+                with self.subTest(map_num=map_num, num_players=num_players):
+                    game = create_headless_game(map_num, num_players, seed=124)
+                    self.assertEqual(len(game.players), num_players)
+                    self.assertEqual(game.current_player_index, 0)
+                    self.assertEqual(game.active_player, 0)
+                    self.assertEqual(game.turn_number, 1)
+                    self.assertEqual(game.round_number, 1)
+                    self.assertEqual(game.current_full_cities_count, 0)
+                    self.assertEqual(game.east_west_completed_count, 0)
+                    self.assertEqual(game.players_who_completed_east_west, set())
+                    self.assertEqual(game.replace_bonus_marker, 0)
+                    self.assertFalse(game.game_end)
+                    self.assertTrue(all(player.score == 0 for player in game.players))
+                    self.assertTrue(
+                        all(
+                            post.owner is None and post.owner_piece_shape is None
+                            for route in game.selected_map.routes
+                            for post in route.posts
+                        )
                     )
-                )
-                self.assertTrue(
-                    all(
-                        office.controller is None
-                        for city in game.selected_map.cities
-                        for office in city.offices
+                    self.assertTrue(
+                        all(
+                            office.controller is None
+                            for city in game.selected_map.cities
+                            for office in city.offices
+                        )
                     )
-                )
 
     def test_map_two_permanent_bonus_markers_match_eastern_map(self):
         game = create_headless_game(2, 3, seed=124)

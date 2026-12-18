@@ -1,4 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+from functools import cache
 from io import BytesIO, StringIO, TextIOWrapper
 import sys
 from pathlib import Path
@@ -44,6 +46,13 @@ def _keeps_income_piece(action, holder):
 
 
 def play_ef_fixture(seed, purchase):
+    record, game = _play_ef_fixture(seed, purchase)
+    # Share the verified trace, not the mutable board used by each caller.
+    return record, deepcopy(game)
+
+
+@cache
+def _play_ef_fixture(seed, purchase):
     game = create_headless_game(1, 3, seed, use_emperors_favour=True)
     rng = Random(seed)
     trace, responses = [], []
