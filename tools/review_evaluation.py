@@ -79,7 +79,7 @@ def describe_choice(game, index):
 
 
 def review(path, *, step=None, emit=print):
-    record, game = load_evaluation_record(path)
+    record, game = load_evaluation_record(path, restore_ai_model=False)
     return replay_record(record, game, step=step, emit=emit)
 
 

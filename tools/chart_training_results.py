@@ -786,9 +786,20 @@ def read_results(path: Path, max_points: int):
             interpreted = interpret_results_row(row)
             run_type = interpreted.run_type
             counts["run"][interpreted.run] += 1
-            counts["run_type"][run_type] += 1
             if interpreted.completion_reason != row.get("completion_reason", ""):
                 row["completion_reason"] = interpreted.completion_reason
+            completion_reason = row.get("completion_reason", "normal") or "normal"
+            completed = str(
+                row.get("completed", "true")
+            ).strip().lower() != "false" and completion_reason not in {
+                "action_limit",
+                "engine_dead_end",
+                "no_replacement_route",
+            }
+            if run_type == "training" and not completed:
+                counts["completion_reason"][completion_reason] += 1
+                continue
+            counts["run_type"][run_type] += 1
             game_number = _number(row.get("game#")) or float(row_count)
             if run_type == "training":
                 training_game_number += 1
@@ -830,15 +841,7 @@ def read_results(path: Path, max_points: int):
                         readiness["weighted_totals"][field] += value * samples
                         readiness["sample_totals"][field] += samples
             if run_type == "evaluation":
-                completion_reason = row.get("completion_reason", "normal") or "normal"
                 timeout = completion_reason == "action_limit"
-                completed = row.get(
-                    "completed", "true"
-                ).strip().lower() != "false" and completion_reason not in {
-                    "action_limit",
-                    "engine_dead_end",
-                    "no_replacement_route",
-                }
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
                 evaluation_set = interpreted.evaluation_set or "mid_late_end"
