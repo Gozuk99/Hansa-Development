@@ -87,6 +87,7 @@ class GameWindow:
         self.practice_rect = pygame.Rect(0, 0, 0, 0)
         self.practice_status = ""
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
+        self.learning_rect = pygame.Rect(0, 0, 0, 0)
         self.htn_status = ""
         self.suggest_rect = pygame.Rect(0, 0, 0, 0)
         self.suggestion = ()
@@ -183,11 +184,15 @@ class GameWindow:
             )
 
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
+        self.learning_rect = pygame.Rect(0, 0, 0, 0)
         if self.game.game_end:
             self.htn_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
             pygame.draw.rect(self.screen, (70, 110, 75), self.htn_rect, border_radius=5)
             label = self.font.render("Export HTN…", True, (255, 255, 255))
             self.screen.blit(label, label.get_rect(center=self.htn_rect.center))
+            if self._htn_actions is not None and self._has_human_player():
+                self.learning_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
+                self.draw_choice_button(self.learning_rect, "Save for learning")
             status = fit_text(self.font, self.htn_status, panel.width - 20)
             self.screen.blit(
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
@@ -406,12 +411,42 @@ class GameWindow:
         else:
             self.practice_status = f"Practice position saved ({stage})"
 
-    def export_completed_htn(self):
+    def _verified_completed_htn(self):
         from game.game_runner import ReplayRecord
         from notation.export_base import _public_outcome, export_base_game
-        from notation.export_file import write_htn
         from notation.htn import HTNError, parse
         from notation.replay import replay
+
+        record = ReplayRecord(
+            self.game.map_num,
+            len(self.game.players),
+            self.game.seed,
+            tuple(self._htn_actions),
+            use_mission_cards=self.game.use_mission_cards,
+            use_emperors_favour=self.game.use_emperors_favour,
+        )
+        text = (
+            export_base_game(record, initial_favours=self._htn_favours)
+            if self._htn_favours is not None
+            else export_base_game(record)
+        )
+        imported = replay(parse(text))
+
+        def finished_result(game):
+            return (
+                tuple(player.final_score for player in game.players),
+                tuple(player.order for player in game.end_the_game()),
+            )
+
+        if _public_outcome(imported.game) != _public_outcome(self.game) or finished_result(
+            imported.game
+        ) != finished_result(self.game):
+            raise HTNError("Replay does not match the finished game")
+        return text, imported
+
+    def export_completed_htn(self):
+        from notation.export_file import write_htn
+        from notation.htn import HTNError
 
         if not self.game.game_end:
             self.htn_status = "HTN export requires a finished game"
@@ -420,31 +455,7 @@ class GameWindow:
             self.htn_status = "Start a fresh standard game to export"
             return
         try:
-            record = ReplayRecord(
-                self.game.map_num,
-                len(self.game.players),
-                self.game.seed,
-                tuple(self._htn_actions),
-                use_mission_cards=self.game.use_mission_cards,
-                use_emperors_favour=self.game.use_emperors_favour,
-            )
-            text = (
-                export_base_game(record, initial_favours=self._htn_favours)
-                if self._htn_favours is not None
-                else export_base_game(record)
-            )
-            imported = replay(parse(text)).game
-
-            def finished_result(game):
-                return (
-                    tuple(player.final_score for player in game.players),
-                    tuple(player.order for player in game.end_the_game()),
-                )
-
-            if _public_outcome(imported) != _public_outcome(self.game) or finished_result(
-                imported
-            ) != finished_result(self.game):
-                raise HTNError("Replay does not match the finished game")
+            text, _ = self._verified_completed_htn()
             try:
                 filename = choose_htn_file()
             except Exception as error:
@@ -461,6 +472,41 @@ class GameWindow:
             self.htn_status = f"HTN export failed: {error}"
         else:
             self.htn_status = f"HTN saved: {filename.name}"
+
+    def _has_human_player(self):
+        return any(
+            getattr(player, "control", None) is PlayerControl.HUMAN for player in self.game.players
+        )
+
+    def save_completed_for_learning(self):
+        from notation.played_archive import save_played_game
+        from training.practice_overlap import verify_practice_disjoint
+
+        if not self.game.game_end or self._htn_actions is None or not self._has_human_player():
+            return
+        try:
+            verify_practice_disjoint([self.game])
+            text, imported = self._verified_completed_htn()
+            human_seats = tuple(
+                sorted(
+                    imported.seat(index)
+                    for index, player in enumerate(self.game.players)
+                    if getattr(player, "control", None) is PlayerControl.HUMAN
+                )
+            )
+            save_played_game(
+                text,
+                map_num=self.game.map_num,
+                player_count=len(self.game.players),
+                setup_seed=self.game.seed,
+                human_seats=human_seats,
+                action_trace=tuple(self._htn_actions),
+                initial_favours=self._htn_favours,
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            self.htn_status = f"Learning archive failed: {error}"
+        else:
+            self.htn_status = "Saved in played_games (not yet trained)"
 
     @property
     def acting_player(self):
@@ -694,6 +740,13 @@ class GameWindow:
                     and self.htn_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.export_completed_htn()
+                elif (
+                    self.game.game_end
+                    and event.type == pygame.MOUSEBUTTONUP
+                    and event.button == 1
+                    and self.learning_rect.collidepoint(self.map_position(event.pos))
+                ):
+                    self.save_completed_for_learning()
                 elif (
                     control.is_human
                     and not action_applied
