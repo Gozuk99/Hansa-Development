@@ -1,6 +1,7 @@
 """Report score margin and score-based rank from saved lineage games.
 
-This analyzes one opponent and selection mode; it never runs a game. A tied
+This analyzes one opponent and selection mode; it never runs a game. Each
+winning seat receives an equal share of one game win; mirrors count equally. A tied
 final score receives the midrank, regardless of game-rule victory tiebreakers.
 Only complete mirrored pairs count toward performance metrics, including game
 length. Timeout lengths are reported separately. Lengths are engine interactions,
@@ -102,7 +103,7 @@ def report(rows, archive, mode, *, expected=None):
         raise ValueError("Holdout rows must identify one current model")
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
-    completed_lengths, timeout_lengths = [], []
+    completed_lengths, timeout_lengths, win_shares = [], [], []
     groups = {}
     for entry in (expected or {}).values():
         key = (entry["map_num"], entry["player_count"])
@@ -119,7 +120,9 @@ def report(rows, archive, mode, *, expected=None):
                 ("player_count", entry["player_count"]),
                 ("evaluation_set", entry.get("evaluation_set", "mid_late_end")),
             )
-            if any(str(row[field]) != str(value) for row in pair for field, value in fields):
+            if any(str(row[field]) != str(value) for row in pair for field, value in fields) or any(
+                (row.get("scenario") or "") != (entry.get("scenario") or "") for row in pair
+            ):
                 raise ValueError(f"{state}: result does not match its holdout fixture")
         key = (int(pair[0]["map"]), int(pair[0]["player_count"]))
         group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
@@ -161,8 +164,18 @@ def report(rows, archive, mode, *, expected=None):
         # Count both mirrors or neither; older reports may not have a length.
         if all(length is not None for length in lengths):
             completed_lengths.extend(lengths)
-        pair_margins, pair_ranks = [], []
+        pair_margins, pair_ranks, pair_win_shares = [], [], []
         for row, owners in zip(pair, ownership, strict=True):
+            winners = json.loads(row["winner_players"])
+            if (
+                not isinstance(winners, list)
+                or any(type(seat) is not int or not 1 <= seat <= count for seat in winners)
+                or len(set(winners)) != len(winners)
+            ):
+                raise ValueError(f"{state}: expected distinct winning seat numbers")
+            pair_win_shares.append(
+                sum(owners[seat - 1] == current for seat in winners) / len(winners)
+            )
             scores = json.loads(row["final_scores"])
             if len(scores) != count or any(type(score) is not int for score in scores):
                 raise ValueError(f"{state}: expected one integer final score per seat")
@@ -184,6 +197,7 @@ def report(rows, archive, mode, *, expected=None):
         group["margins"].append(margin)
         margins.append(margin)
         ranks.append(mean(pair_ranks))
+        win_shares.append(mean(pair_win_shares))
 
     eligible = bool(margins) and (expected is None or not (missing or incomplete))
     result = {
@@ -205,6 +219,7 @@ def report(rows, archive, mode, *, expected=None):
             }
             for (map_num, player_count), group in sorted(groups.items())
         ],
+        "mean_current_win_share": mean(win_shares) if eligible else None,
         "mean_score_margin_per_seat": mean(margins) if eligible else None,
         "mean_current_normalized_score_rank": mean(ranks) if eligible else None,
         "completed_pair_game_length": _length_summary(
