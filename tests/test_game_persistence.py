@@ -319,6 +319,7 @@ class ExactGamePersistenceTests(unittest.TestCase):
         window.game = game
         window.rng = random.Random(124)
         window.save_status = ""
+        window._htn_actions = None
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
