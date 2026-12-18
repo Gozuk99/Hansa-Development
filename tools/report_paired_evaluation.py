@@ -2,8 +2,10 @@
 
 This analyzes one opponent and selection mode; it never runs a game. A tied
 final score receives the midrank, regardless of game-rule victory tiebreakers.
-Only complete mirrored pairs count; results are conditional on completion,
-not a promotion decision. The report separates results by map and player count. Use --holdout-manifest to verify planned coverage,
+Only complete mirrored pairs count toward performance metrics, including game
+length. Timeout lengths are reported separately. Lengths are engine interactions,
+not turns or paid actions. The report separates scores by map and player count.
+Use --holdout-manifest to verify planned coverage,
 bind results to the lineage suite fingerprint, and suppress metrics for an
 incomplete holdout. This checks disjointness from v11 monitoring, not exposure
 to training or prior tuning; lock the suite before selecting the candidate.
@@ -16,7 +18,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 import sys
 
 
@@ -57,6 +59,25 @@ def holdout_plan(manifest, monitoring_manifest, run_config):
     return expected
 
 
+def _interaction_count(row):
+    value = row.get("action_count")
+    if value in (None, ""):
+        return None
+    count = int(value)
+    if count < 0:
+        raise ValueError("The interaction count cannot be negative")
+    return count
+
+
+def _length_summary(lengths, *, show_statistics=True):
+    return {
+        "games_with_recorded_length": len(lengths),
+        "mean_interactions": mean(lengths) if lengths and show_statistics else None,
+        "median_interactions": median(lengths) if lengths and show_statistics else None,
+        "max_interactions": max(lengths) if lengths and show_statistics else None,
+    }
+
+
 def report(rows, archive, mode, *, expected=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
@@ -81,6 +102,7 @@ def report(rows, archive, mode, *, expected=None):
         raise ValueError("Holdout rows must identify one current model")
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
+    completed_lengths, timeout_lengths = [], []
     groups = {}
     for entry in (expected or {}).values():
         key = (entry["map_num"], entry["player_count"])
@@ -102,6 +124,11 @@ def report(rows, archive, mode, *, expected=None):
         key = (int(pair[0]["map"]), int(pair[0]["player_count"]))
         group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
         group["recorded"] += 1
+        for row in pair:
+            if row["completion_reason"] == "action_limit":
+                length = _interaction_count(row)
+                if length is not None:
+                    timeout_lengths.append(length)
         if len(pair) == 1:
             incomplete.append(state)
             continue
@@ -130,6 +157,10 @@ def report(rows, archive, mode, *, expected=None):
             incomplete.append(state)
             continue
 
+        lengths = [_interaction_count(row) for row in pair]
+        # Count both mirrors or neither; older reports may not have a length.
+        if all(length is not None for length in lengths):
+            completed_lengths.extend(lengths)
         pair_margins, pair_ranks = [], []
         for row, owners in zip(pair, ownership, strict=True):
             scores = json.loads(row["final_scores"])
@@ -176,6 +207,12 @@ def report(rows, archive, mode, *, expected=None):
         ],
         "mean_score_margin_per_seat": mean(margins) if eligible else None,
         "mean_current_normalized_score_rank": mean(ranks) if eligible else None,
+        "completed_pair_game_length": _length_summary(
+            completed_lengths,
+            show_statistics=eligible
+            and (expected is None or len(completed_lengths) == 2 * len(margins)),
+        ),
+        "recorded_timeout_length": _length_summary(timeout_lengths),
     }
     if expected is not None:
         result.update(
