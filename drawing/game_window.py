@@ -14,7 +14,7 @@ from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, redraw_window
 from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
-from drawing.save_dialogs import choose_htn_file, choose_save_file
+from drawing.save_dialogs import choose_htn_file, choose_practice_stage, choose_save_file
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
@@ -42,6 +42,7 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 from game.win_rollout import LiveRollouts
 from map_data.constants import TAN
+from training.practice_positions import PRACTICE_STAGES, save_practice_position
 
 CONTEXT_ROWS = 9
 
@@ -83,6 +84,8 @@ class GameWindow:
         self.page_rects: dict[int, pygame.Rect] = {}
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
+        self.practice_rect = pygame.Rect(0, 0, 0, 0)
+        self.practice_status = ""
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
         self.htn_status = ""
         self.suggest_rect = pygame.Rect(0, 0, 0, 0)
@@ -163,6 +166,21 @@ class GameWindow:
                         self.font.render(status, True, (30, 25, 20)),
                         (panel.x + 10, panel.y + 326 + row * 18),
                     )
+
+        self.practice_rect = pygame.Rect(0, 0, 0, 0)
+        if (
+            actions
+            and control.is_human
+            and not self.game.game_end
+            and self.game.turn_phase == TurnPhase.ACTIONS
+        ):
+            self.practice_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
+            self.draw_choice_button(self.practice_rect, "Use for training")
+        if self.practice_status and not self.game.game_end:
+            status = fit_text(self.font, self.practice_status, panel.width - 20)
+            self.screen.blit(
+                self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
+            )
 
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
         if self.game.game_end:
@@ -369,6 +387,24 @@ class GameWindow:
             self.save_status = f"Save failed: {error}"
         else:
             self.save_status = f"Saved: {saved_path.name}"
+
+    def save_practice_position(self):
+        if (
+            self.game.game_end
+            or self.game.turn_phase != TurnPhase.ACTIONS
+            or not getattr(self.acting_player, "control", PlayerControl.HUMAN).is_human
+            or not self.legal_actions()
+        ):
+            return
+        try:
+            stage = choose_practice_stage(PRACTICE_STAGES)
+            if stage is None:
+                return
+            save_practice_position(self.game, stage=stage, controller_rng_state=self.rng.getstate())
+        except Exception as error:
+            self.practice_status = f"Practice save failed: {error}"
+        else:
+            self.practice_status = f"Practice position saved ({stage})"
 
     def export_completed_htn(self):
         from game.game_runner import ReplayRecord
@@ -668,6 +704,10 @@ class GameWindow:
                 ):
                     position = self.map_position(event.pos)
                     if position[0] < 0:
+                        continue
+                    if event.button == 1 and self.practice_rect.collidepoint(position):
+                        self.save_practice_position()
+                        page_changed = True  # Ignore queued gameplay clicks after the dialog.
                         continue
                     if event.button == 1 and self.suggest_rect.collidepoint(position):
                         self.suggest_move(actions)
