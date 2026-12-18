@@ -32,6 +32,13 @@ from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
 from tools.review_evaluation import describe_choice, replay_record  # noqa: E402
 from training.evaluation_records import load_evaluation_record_with_digest  # noqa: E402
+from training.practice_overlap import verify_practice_disjoint  # noqa: E402
+from training.practice_positions import (  # noqa: E402
+    PRACTICE_STAGES,
+    retire_practice_position,
+    save_close_call_practice,
+    trusted_close_call_input,
+)
 
 
 def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
@@ -478,6 +485,44 @@ def show_capture(folder):
     return "\n".join(lines)
 
 
+def capture_practice(args, inputs, model, model_sha256):
+    summary = dict(examined=len(inputs), ineligible=0, not_close=0, duplicate=0, saved=0)
+    for game, document in inputs:
+        if summary["saved"] >= args.max_states:
+            break
+        reasons = late_game_reasons(
+            game,
+            score_gap=args.score_gap,
+            city_gap=args.city_gap,
+            markers_remaining=args.markers_remaining,
+        )
+        selected_stage = args.practice_stage or document.get("practice", {}).get("stage")
+        if not reasons and selected_stage is None:
+            summary["ineligible"] += 1
+            continue
+        ranking = candidate_record(
+            game, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
+        )
+        if ranking is None:
+            summary["not_close"] += 1
+            continue
+        stage = selected_stage or "late"
+        _, created = save_close_call_practice(
+            game,
+            document,
+            stage=stage,
+            discovery={
+                "engine_revision": args.engine_revision,
+                "model_sha256": model_sha256,
+                "max_q_gap": args.max_q_gap,
+                "late_game_reasons": reasons,
+                **ranking,
+            },
+        )
+        summary["saved" if created else "duplicate"] += 1
+    return summary
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("saves", nargs="*", type=Path)
@@ -494,6 +539,14 @@ def main(argv=None):
     listing.add_argument("--list-late-steps", action="store_true")
     listing.add_argument("--list-close-steps", action="store_true")
     listing.add_argument("--show-capture", type=Path, help="Read one trusted saved capture folder")
+    listing.add_argument("--retire-practice", type=Path, help="Retire one active practice save")
+    parser.add_argument(
+        "--trusted-non-eval-practice",
+        action="store_true",
+        help="Collect from explicitly chosen trusted .hansa positions known not to come from eval",
+    )
+    parser.add_argument("--practice-stage", choices=PRACTICE_STAGES)
+    parser.add_argument("--held-out-suite", type=Path, action="append", default=[])
     parser.add_argument("--max-archives", type=int, default=10)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
@@ -510,6 +563,50 @@ def main(argv=None):
     parser.add_argument("--max-inputs", type=int, default=50)
     parser.add_argument("--max-states", type=int, default=20)
     args = parser.parse_args(argv)
+    if args.retire_practice is not None:
+        if (
+            args.saves
+            or args.trusted_non_eval_practice
+            or any(
+                value is not None
+                for value in (
+                    args.output,
+                    args.evaluation_record,
+                    args.after_interactions,
+                    args.expected_archive_sha256,
+                    args.trusted_mature_model,
+                    args.engine_revision,
+                    args.max_q_gap,
+                    args.min_best_q,
+                    args.match_capture,
+                    args.practice_stage,
+                )
+            )
+            or args.held_out_suite
+        ):
+            parser.error("--retire-practice takes only one active practice path")
+        try:
+            print(f"Retired: {retire_practice_position(args.retire_practice)}")
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Could not retire practice position: {error}\n")
+        return 0
+    if args.trusted_non_eval_practice:
+        if (
+            not args.saves
+            or args.evaluation_record
+            or args.after_interactions is not None
+            or args.expected_archive_sha256 is not None
+            or args.output is not None
+            or args.match_capture is not None
+            or args.list_late_steps
+            or args.list_close_steps
+            or args.show_capture is not None
+        ):
+            parser.error(
+                "--trusted-non-eval-practice takes trusted saves only, not eval or --output"
+            )
+    elif args.practice_stage or args.held_out_suite:
+        parser.error("--practice-stage and --held-out-suite require --trusted-non-eval-practice")
     if args.match_capture is not None and (
         args.show_capture is not None or args.list_late_steps or args.list_close_steps
     ):
@@ -574,8 +671,10 @@ def main(argv=None):
         print(json.dumps(steps, indent=2))
         return 0
     if not args.list_close_steps:
-        required = args.output, args.trusted_mature_model, args.engine_revision, args.max_q_gap
-        if any(value is None for value in required):
+        required = args.trusted_mature_model, args.engine_revision, args.max_q_gap
+        if any(value is None for value in required) or (
+            args.output is None and not args.trusted_non_eval_practice
+        ):
             parser.error(
                 "Capture requires --output, --trusted-mature-model, --engine-revision and --max-q-gap"
             )
@@ -597,6 +696,9 @@ def main(argv=None):
     from ai.ai_model import HansaNN
 
     try:
+        if args.trusted_non_eval_practice:
+            inputs = [trusted_close_call_input(path) for path in args.saves[: args.max_inputs]]
+            verify_practice_disjoint([game for game, _ in inputs], args.held_out_suite)
         # Keep the same file open for hashing and loading across path replacements.
         with args.trusted_mature_model.open("rb") as source:
             model_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
@@ -604,6 +706,9 @@ def main(argv=None):
             model = HansaNN()
             model.load_model(source)
             model.eval()
+        if args.trusted_non_eval_practice:
+            print(json.dumps(capture_practice(args, inputs, model, model_sha256), sort_keys=True))
+            return 0
         if args.list_close_steps:
             report = scan_evaluations(args, model)
             print(json.dumps(report, indent=2, allow_nan=False))
