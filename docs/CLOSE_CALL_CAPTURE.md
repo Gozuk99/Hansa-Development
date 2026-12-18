@@ -40,7 +40,11 @@ discovery. Existing records without a count start at one.
 Within one capture command, passing the same position with different display
 message settings also counts as a repeat if the first copy was just saved.
 Score and random state differences still count as different positions. The
-collector does not scan earlier captures to compare message settings.
+collector does not scan earlier captures to compare message settings. To count
+a repeat against an earlier capture with different message settings, add
+`--match-capture state-FULL_STATE_HASH` to the normal capture command. Use the
+name of one trusted capture folder inside `--output`. Only that earlier
+position is checked; the original save and discovery details stay intact.
 
 The collector works in input order, examining at most `--max-inputs` (default
 50) and retaining at most `--max-states` captures (default 20). At capacity it

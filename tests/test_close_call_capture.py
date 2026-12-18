@@ -226,6 +226,9 @@ class CaptureCloseCallTests(unittest.TestCase):
         score.players[0].score -= 1
         rng = deepcopy(quiet)
         rng.rng.random()
+        actor = deepcopy(quiet)
+        actor.current_player_index = actor.active_player = 1
+        actor.current_player = actor.players[1]
         controller = Random(1234).getstate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -236,6 +239,7 @@ class CaptureCloseCallTests(unittest.TestCase):
                 ("score", score, controller),
                 ("rng", rng, controller),
                 ("controller", quiet, Random(1235).getstate()),
+                ("actor", actor, controller),
             )
             inputs = [
                 save_game(board, root / f"{name}.hansa", controller_rng_state=state)
@@ -254,22 +258,48 @@ class CaptureCloseCallTests(unittest.TestCase):
                 "1",
                 "--trusted-mature-model",
                 str(weights),
+                "--max-states",
+                "6",
             ]
             with patch("ai.ai_model.HansaNN", return_value=model):
                 with redirect_stdout(io.StringIO()) as stdout:
                     self.assertEqual(main([*(str(path) for path in inputs), *options]), 0)
                 summary = json.loads(stdout.getvalue())
-                self.assertEqual((summary["saved"], summary["duplicate"]), (4, 1))
+                self.assertEqual((summary["saved"], summary["duplicate"]), (5, 1))
                 records = {
                     row["source_save"]: (row, path.parent / "position.hansa")
                     for path in output.glob("state-*/capture.json")
                     for row in [json.loads(path.read_bytes())]
                 }
                 self.assertEqual(
-                    set(records), {"ui.hansa", "score.hansa", "rng.hansa", "controller.hansa"}
+                    set(records),
+                    {"ui.hansa", "score.hansa", "rng.hansa", "controller.hansa", "actor.hansa"},
                 )
                 recorded_ui, saved_ui = records["ui.hansa"]
                 self.assertEqual(recorded_ui["encounter_count"], 2)
+                self.assertEqual(saved_ui.read_bytes(), inputs[0].read_bytes())
+
+                # An explicitly selected prior capture can receive another encounter.
+                with (
+                    patch("tools.capture_close_calls.load_game", wraps=load_game) as loader,
+                    redirect_stdout(io.StringIO()) as stdout,
+                ):
+                    self.assertEqual(
+                        main([str(inputs[1]), *options, "--match-capture", saved_ui.parent.name]),
+                        0,
+                    )
+                summary = json.loads(stdout.getvalue())
+                self.assertEqual((summary["saved"], summary["duplicate"]), (0, 1))
+                self.assertEqual(
+                    [
+                        call.args[0]
+                        for call in loader.call_args_list
+                        if call.args[0].parent.name.startswith("state-")
+                    ],
+                    [saved_ui, saved_ui],
+                )
+                updated = json.loads(saved_ui.with_name("capture.json").read_bytes())
+                self.assertEqual(updated, recorded_ui | {"encounter_count": 3})
                 self.assertEqual(saved_ui.read_bytes(), inputs[0].read_bytes())
 
                 # A second command must not read or compare unrelated prior saves.
@@ -281,6 +311,25 @@ class CaptureCloseCallTests(unittest.TestCase):
                 loader.assert_called_once()  # the explicitly supplied quiet file only
                 summary = json.loads(stdout.getvalue())
                 self.assertEqual((summary["saved"], summary["duplicate"]), (1, 0))
+
+                # If both copies were previously stored, the selected one wins.
+                exact_record = next(
+                    path
+                    for path in output.glob("state-*/capture.json")
+                    if json.loads(path.read_bytes())["source_save"] == "quiet.hansa"
+                )
+                exact_before = exact_record.read_bytes()
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(
+                        main([str(inputs[1]), *options, "--match-capture", saved_ui.parent.name]),
+                        0,
+                    )
+                summary = json.loads(stdout.getvalue())
+                self.assertEqual((summary["saved"], summary["duplicate"]), (0, 1))
+                self.assertEqual(exact_record.read_bytes(), exact_before)
+                updated = json.loads(saved_ui.with_name("capture.json").read_bytes())
+                self.assertEqual(updated, recorded_ui | {"encounter_count": 4})
+                self.assertEqual(saved_ui.read_bytes(), inputs[0].read_bytes())
 
     def test_failed_encounter_publish_does_not_damage_discovery(self):
         game = Game(1, 4, seed=5)
@@ -339,6 +388,41 @@ class CaptureCloseCallTests(unittest.TestCase):
                     self.assertEqual(
                         (captured / "position.hansa").read_bytes(), source.read_bytes()
                     )
+
+    def test_selected_capture_rejects_missing_invalid_or_linked_metadata(self):
+        game = Game(1, 3, seed=8)
+        game.players[0].score = GAME_END_SCORE - 1
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "captures"
+            save = save_game(game, root / "first.hansa")
+            args = self.args(output, [save])
+            self.assertEqual(run(args, FrozenQ(game), "b" * 64)["saved"], 1)
+            (capture,) = output.iterdir()
+            args.match_capture = ""
+            with self.assertRaisesRegex(ValueError, "Choose a trusted state folder"):
+                run(args, Mock(), "b" * 64)
+            args.match_capture = capture.name
+            record = capture / "capture.json"
+            contents = record.read_bytes()
+            record.unlink()
+            with self.assertRaisesRegex(ValueError, "Invalid existing capture record"):
+                run(args, Mock(), "b" * 64)
+            record.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                run(args, Mock(), "b" * 64)
+            outside = root / "outside.json"
+            record.unlink()
+            outside.write_bytes(contents)
+            try:
+                record.symlink_to(outside)
+            except OSError as error:
+                self.skipTest(f"File symlinks are unavailable: {error}")
+            with self.assertRaisesRegex(ValueError, "Invalid existing capture record"):
+                run(args, Mock(), "b" * 64)
+            self.assertEqual(outside.read_bytes(), contents)
+            self.assertEqual(list(output.iterdir()), [capture])
+            self.assertEqual((capture / "position.hansa").read_bytes(), save.read_bytes())
 
     def test_bad_stored_position_never_changes_encounter_metadata(self):
         game = Game(1, 4, seed=5)
