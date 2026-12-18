@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 import pygame
 import torch
 
+from drawing import drawing_utils
+
 from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
@@ -20,10 +22,12 @@ from drawing.drawing_utils import (
     redraw_window,
 )
 from drawing.game_window import GameWindow
-from drawing.new_game_menu import FreshGame, NewGameMenu
+from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH
-from game.game_config import GameConfiguration, PlayerControl
+from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
+from game.game_runner import replay_game
+from tests.test_htn_rotation_export import completed_rotation_game
 
 
 class DrawingTests(unittest.TestCase):
@@ -115,6 +119,35 @@ class DrawingTests(unittest.TestCase):
                 with patch("drawing.game_window.choose_save_file", return_value=None) as choose:
                     window.run()
                 self.assertEqual(choose.call_count, int(save_before_quit))
+
+    def test_manual_setup_error_does_not_draw_over_bonus_buttons(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        state = NewGameMenuState(
+            use_emperors_favour=True,
+            emperor_tile_mode="manual",
+            emperor_tiles=list(EMPERORS_FAVOUR_TILES[:3]),
+            use_promo_markers=True,
+            promo_marker_mode="manual",
+        )
+        menu = NewGameMenu(state)
+        menu.display.resize((600, 500))
+        menu.draw()
+        before = menu.screen.copy()
+        presented = pygame.image.tostring(menu.display.window, "RGB")
+        buttons = [rect for rect, _ in menu.buttons]
+
+        menu._start()
+        self.assertIn("Manual bonus-marker supply", menu.error)
+        menu.draw()
+        self.assertEqual([rect for rect, _ in menu.buttons], buttons)
+        for rect in buttons:
+            self.assertEqual(
+                pygame.image.tostring(menu.screen.subsurface(rect), "RGB"),
+                pygame.image.tostring(before.subsurface(rect), "RGB"),
+                rect,
+            )
+        self.assertNotEqual(pygame.image.tostring(menu.display.window, "RGB"), presented)
 
     def test_new_game_selection_ignores_later_input_except_window_close(self):
         pygame.display.init()
@@ -319,6 +352,55 @@ class DrawingTests(unittest.TestCase):
             lines[:4], ["Official final scores", "Player 1: 21", "Player 2: 22", "Player 3: 23"]
         )
         self.assertIn("  Mission City Points: 2", lines)
+
+    def test_main_scoreboard_switches_to_final_points_for_co_winners(self):
+        record, finished = completed_rotation_game()
+        before = replay_game(
+            record.action_trace[:-1], record.map_num, record.num_players, record.seed
+        )
+        self.assertFalse(before.game_end)
+        self.assertTrue(finished.game_end)
+        self.assertEqual([winner.order for winner in finished.end_the_game()], [2, 3])
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        for game, heading, points, winner_text in (
+            (before, "Score Board:", [player.score for player in before.players], []),
+            (
+                finished,
+                "Final scores:",
+                [3, 12, 12],
+                ["Game Over! It's a tie: BLUE (12 points), PURPLE (12 points)"],
+            ),
+        ):
+            with self.subTest(finished=game.game_end):
+                window = GameWindow(game)
+                window.show_outlook = False
+                pygame.event.clear()
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+                with (
+                    patch.object(
+                        drawing_utils, "FONT_PLAYERBOARD", wraps=drawing_utils.FONT_PLAYERBOARD
+                    ) as scoreboard,
+                    patch.object(
+                        drawing_utils, "FONT_LARGE", wraps=drawing_utils.FONT_LARGE
+                    ) as big,
+                ):
+                    window.run()
+                labels = [call.args[0] for call in scoreboard.render.call_args_list]
+                self.assertIn(heading, labels)
+                start = labels.index(heading)
+                self.assertEqual(
+                    labels[start + 1 : start + 4],
+                    [f"Player {seat}: {score}" for seat, score in enumerate(points, 1)],
+                )
+                self.assertEqual(
+                    [
+                        call.args[0]
+                        for call in big.render.call_args_list
+                        if "Game Over" in call.args[0]
+                    ],
+                    winner_text,
+                )
 
     def test_post_label_identifies_the_route_and_local_post(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
