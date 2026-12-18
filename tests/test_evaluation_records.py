@@ -19,11 +19,33 @@ from tests.test_curriculum_training import (
     deadlocked_trajectory,
     completed_trajectory,
 )
-from tools.review_evaluation import review, suggestions
+from tools.review_evaluation import _turn_summary, review, suggestions, summarize
 from tools.run_curriculum_training import parse_args
 from training.curriculum import CurriculumConfig, StateDescriptor
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.self_play import SelfPlayTrainer, TrainingConfig
+
+
+class TurnSummaryTests(unittest.TestCase):
+    def test_counts_exact_repeats_for_the_same_seat_in_fully_seen_turns(self):
+        self.assertEqual(
+            _turn_summary(
+                [
+                    (31, 0, 0, "actions", 600),
+                    (32, 1, 1, "actions", 700),
+                    (32, 1, 0, "displacement", 202),
+                    (33, 0, 0, "actions", 600),
+                    (34, 1, 1, "actions", 700),
+                    (34, 1, 0, "displacement", 202),
+                    (35, 0, 0, "actions", 600),
+                ]
+            ),
+            {
+                "turns_with_interactions": 5,
+                "fully_observed_turns": 3,
+                "repeated_turn_sequences": 1,
+            },
+        )
 
 
 class EvaluationRecordTests(unittest.TestCase):
@@ -114,6 +136,11 @@ class EvaluationRecordTests(unittest.TestCase):
         final = review(path, emit=lambda _: None)
         self.assertTrue(final.game_end)
         self.assertEqual([p.final_score for p in final.players], record["scores"])
+        summary = summarize(path)
+        self.assertEqual(summary["completion_reason"], record["completion_reason"])
+        self.assertEqual(summary["interactions"], len(record["action_trace"]))
+        self.assertGreaterEqual(summary["turns_with_interactions"], 1)
+        self.assertLessEqual(summary["turns_with_interactions"], summary["interactions"])
         partial = review(path, step=1, emit=lambda _: None)
         game.apply_ai_action(record["action_trace"][0])
         self.assertEqual(state_fingerprint(partial), state_fingerprint(game))
