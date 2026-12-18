@@ -13,12 +13,14 @@ from drawing.action_ui import action_label
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
+from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_config import (
     EMPERORS_FAVOUR_TILES,
     GameConfiguration,
     PlayerControl,
     choose_ranked_ai_action,
 )
+from game.structured_actions import RouteInteraction
 from map_data.constants import MAX_POSTS
 from map_data.map_attributes import Map
 
@@ -468,6 +470,41 @@ class GameConfigurationTests(unittest.TestCase):
             window.action_for_click(center, 3, legal_actions),
             points_action,
         )
+
+    def test_city_click_chooses_a_route_that_can_claim_the_office(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        player = game.current_player
+        city = next(city for city in game.selected_map.cities if city.name == "Emden")
+        eligible, nearer = city.routes
+        for route in (eligible, nearer):
+            for post in route.posts:
+                post.claim(player, "square")
+        eligible.posts[0].claim(player, "circle")
+
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        point = (499, 238)  # Inside Emden, on the Osnabruck side.
+        expected, unavailable = [
+            DEFAULT_ACTION_CODEC.encode(
+                RouteInteraction(
+                    game.selected_map.routes.index(route), 1 + route.cities.index(city)
+                )
+            )
+            for route in (eligible, nearer)
+        ]
+        nearer_points = DEFAULT_ACTION_CODEC.encode(
+            RouteInteraction(game.selected_map.routes.index(nearer), 0)
+        )
+
+        actions = window.legal_actions()
+        self.assertIn(expected, actions)
+        self.assertNotIn(unavailable, actions)
+        self.assertEqual(window.action_for_click(point, 3, actions), nearer_points)
+        claim = window.action_for_click(point, 1, actions)
+        self.assertEqual(claim, expected)
+        game.apply_action(claim)
+        self.assertIs(city.offices[0].controller, player)
+        self.assertTrue(nearer.is_controlled_by(player))
 
     def test_game_window_labels_and_maps_bonus_marker_replacement_route(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
