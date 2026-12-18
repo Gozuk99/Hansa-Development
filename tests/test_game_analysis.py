@@ -1,0 +1,176 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import subprocess
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+import pygame
+
+from drawing import game_analysis
+from drawing.new_game_menu import WINDOW_SIZE, NewGameMenu
+from game.game_runner import run_game
+from notation.export_base import export_base_game
+from notation.game_archive import (
+    CompletedGame,
+    GameArchive,
+    GameFilter,
+    read_game_archive,
+)
+from notation.setup import board_addresses
+from tests.test_htn_favour_export import play_ef_fixture
+
+
+class GameAnalysisTests(unittest.TestCase):
+    def test_child_reads_real_archive_selects_filter_and_draws_heat(self):
+        # Match the real launcher: pygame.quit() must not run in the parent.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from tests.test_game_analysis import GameAnalysisTests as T; T()._check_child_view()",
+            ],
+            env={**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"},
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def _check_child_view(self):
+        text = export_base_game(run_game(1, 3, 124).replay_record())
+        with TemporaryDirectory() as directory:
+            saved = Path(directory) / "completed.htn"
+            saved.write_text(text, encoding="utf-8")
+            before = saved.read_bytes()
+            displays = []
+            render_board = game_analysis.render_heat_board
+
+            def render(*args, **kwargs):
+                display = render_board(*args, **kwargs)
+                displays.append((display, args[1]))
+                if len(displays) == 1:
+                    game = game_analysis.create_headless_game(1, 3, seed=0)
+                    route, _ = board_addresses(game)
+                    post = game.selected_map.routes[route["LUN-PER"]].posts[0]
+                    x, y = map(int, post.pos)
+                    radius = 18 + round(12 * 12 / 21)
+                    self.assertEqual(display.canvas.get_at((x + radius - 1, y))[:3], (215, 48, 66))
+                return display
+
+            events = 0
+
+            def next_event():
+                nonlocal events
+                events += 1
+                display = displays[-1][0]
+                if events == 1:
+                    return pygame.event.Event(pygame.VIDEORESIZE, size=(850, 660))
+                if events >= 4:
+                    return pygame.event.Event(pygame.QUIT)
+                y = 56 if events == 2 else 146
+                x = display.logical_size[0] - 290
+                rect = display.presentation_rect()
+                position = (
+                    round(rect.x + x * rect.width / display.logical_size[0]),
+                    round(rect.y + y * rect.height / display.logical_size[1]),
+                )
+                return pygame.event.Event(pygame.MOUSEBUTTONUP, pos=position, button=1)
+
+            play = game_analysis.play_view
+
+            def run_view(*args, **kwargs):
+                with (
+                    patch.object(game_analysis, "render_heat_board", side_effect=render),
+                    patch.object(pygame.event, "wait", side_effect=next_event),
+                ):
+                    play(*args, **kwargs)
+
+            with patch.object(game_analysis, "play_view", side_effect=run_view):
+                game_analysis.main([directory, "--view-map", "2", "--map", "1", "--players", "3"])
+            self.assertEqual([scope.map_num for _, scope in displays], [1, 2])
+            self.assertEqual(saved.read_bytes(), before)
+
+    def test_rendered_tiles_and_map_filters_use_only_matching_finished_games(self):
+        base = run_game(1, 3, 124).replay_record()
+        tiles, _ = play_ef_fixture(185, True)
+        east = run_game(2, 3, 185).replay_record()
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, record in (("base", base), ("tiles", tiles), ("east", east)):
+                (root / f"{name}.htn").write_text(export_base_game(record), encoding="utf-8")
+            archive = read_game_archive(root)
+        for map_num, enabled, games, events, rings in (
+            (1, False, 1, 21, 16),
+            (1, True, 1, 0, 0),
+            (2, None, 1, 11, 12),
+            (2, True, 0, 0, 0),
+        ):
+            with self.subTest(map=map_num, tiles=enabled):
+                scope = GameFilter(map_num=map_num, player_count=3, tiles=enabled)
+                heat = archive.route_displacements(scope)
+                self.assertEqual((heat.matching_games, heat.total_events), (games, events))
+                with patch.object(pygame.draw, "circle", wraps=pygame.draw.circle) as draw:
+                    game_analysis.render_heat_board(archive, scope, view_map=3, view_seats=5)
+                self.assertEqual(
+                    sum(call.args[1] == (215, 48, 66) for call in draw.call_args_list), rings
+                )
+
+    def test_britannia_route_exists_only_on_its_own_board_layout(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        three = CompletedGame(3, 3, False, (("CAR-NEW", 2),))
+        four = CompletedGame(3, 4, False, ())
+        archive = GameArchive((three, four), 0, 0, 0)
+        game = game_analysis.create_headless_game(3, 3, seed=0)
+        routes, _ = board_addresses(game)
+        post = game.selected_map.routes[routes["CAR-NEW"]].posts[0]
+        x, y = map(int, post.pos)
+        for count, expected in ((3, True), (4, False)):
+            display = game_analysis.render_heat_board(
+                archive, GameFilter(), view_map=3, view_seats=count
+            )
+            self.assertEqual(display.canvas.get_at((x + 29, y))[:3] == (215, 48, 66), expected)
+
+    def click_menu_then_quit(self, pick, clicks):
+        pygame.font.init()
+        display = Mock()
+        display.canvas = pygame.Surface(WINDOW_SIZE)
+        display.to_logical.side_effect = lambda point: point
+        task = Mock()
+        task.poll.return_value = None
+        click = pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(225, 875), button=1)
+        with (
+            patch("drawing.new_game_menu.ScaledDisplay", return_value=display),
+            patch("drawing.new_game_menu.choose_analysis_folder", return_value=pick) as choose,
+            patch("drawing.new_game_menu.subprocess.Popen", return_value=task) as launch,
+            patch(
+                "pygame.event.get",
+                return_value=[*[click] * clicks, pygame.event.Event(pygame.QUIT)],
+            ),
+            patch.object(game_analysis, "read_game_archive") as scan,
+        ):
+            self.assertIsNone(NewGameMenu().run())
+        choose.assert_called_once()
+        scan.assert_not_called()
+        return launch, task
+
+    def test_menu_launches_only_selected_archive_reaps_on_quit(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            launch, task = self.click_menu_then_quit(folder, clicks=2)
+            launch.assert_called_once()
+            self.assertEqual(
+                launch.call_args.args[0],
+                [sys.executable, "-B", "-m", "drawing.game_analysis", "--choose-scan", str(folder)],
+            )
+            task.terminate.assert_called_once()
+            task.wait.assert_called_once_with(timeout=1)
+
+    def test_picker_cancel_opens_no_process_or_archive(self):
+        launch, task = self.click_menu_then_quit(None, clicks=1)
+        launch.assert_not_called()
+        task.terminate.assert_not_called()
