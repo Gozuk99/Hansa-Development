@@ -53,6 +53,7 @@ T5_SELECTION_MODE = "T5"
 HEAD_TO_HEAD_SELECTION_MODES = (T0_SELECTION_MODE, T5_SELECTION_MODE)
 EVALUATION_ACTION_LIMIT = 10_000
 FAILURE_DIRECTORY = "head_to_head_failures"
+STANDARD_FAILURE_DIRECTORY = "standard_failures"
 RUN_CONFIG_FILENAME = "run_config.json"
 
 DISCOVERY_FIELDS = ("model", "model_path", "model_hash", "status", "detail")
@@ -249,6 +250,7 @@ def evaluate_standard_model(
     evaluation_rotation=0,
     limit=None,
     progress_callback=None,
+    failure_directory=None,
 ):
     """Run the canonical curriculum fixed evaluator without entering its training loop."""
     entries = load_evaluation_manifest(evaluation_suite, limit=limit)
@@ -263,7 +265,9 @@ def evaluate_standard_model(
         playable_model_path=artifact.path,
         csv_path=Path(work_directory) / "unused_results.csv",
         temporary_directory=Path(work_directory) / "states",
-        failure_directory=Path(work_directory) / "failures",
+        failure_directory=(
+            Path(work_directory) / "failures" if failure_directory is None else failure_directory
+        ),
         evaluation_suite_directory=subset,
         backup_directory=Path(work_directory) / "backups",
         progress_callback=progress_callback,
@@ -978,6 +982,7 @@ def run_lineage_evaluation(
             continue
         if progress_callback is not None:
             progress_callback(f"Standard fixed evaluation: {artifact.name}")
+        failure_directory = run_directory / STANDARD_FAILURE_DIRECTORY / artifact.name
         with tempfile.TemporaryDirectory(dir=run_directory) as temporary:
             rows, failed_attempts, runtime = evaluate_standard_model(
                 artifact,
@@ -986,16 +991,22 @@ def run_lineage_evaluation(
                 evaluation_rotation=evaluation_rotation,
                 limit=standard_limit,
                 progress_callback=None,
+                failure_directory=failure_directory,
             )
         details = standard_game_details(artifact, rows, entries)
         # Failed attempts that later recovered are fine; the final set must match.
         if not _standard_coverage_complete(details, entries):
             completed = sum(_result_completed(row) for row in details)
+            diagnostics = (
+                f" Failure records: {failure_directory}."
+                if any(failure_directory.glob("*/diagnostics.json"))
+                else ""
+            )
             raise RuntimeError(
                 f"Standard evaluation incomplete for {artifact.name}: "
                 f"{completed}/{len(entries)} completed fixture results, "
                 f"{failed_attempts} incomplete attempts; no summary was written for this model. "
-                f"Check the fixture coverage before resuming {run_directory}."
+                f"Check the fixture coverage before resuming {run_directory}.{diagnostics}"
             )
         summary_rows.append(summarize_standard(artifact, rows, runtime))
         game_details.extend(details)
@@ -1104,6 +1115,9 @@ def main(argv=None):
     print(f"Models evaluated: {ready}")
     for row in unavailable:
         print(f"Model {row['model']}: {row['status']} ({row['detail']})")
+    standard_failures = run_directory / STANDARD_FAILURE_DIRECTORY
+    if any(standard_failures.glob("*/*/diagnostics.json")):
+        print(f"Captured standard evaluation failure records: {standard_failures}")
     failures, skipped = captured_failed_attempts(run_directory / FAILURE_DIRECTORY)
     if failures:
         print("Captured failed head-to-head attempts (includes retries and resumed runs):")

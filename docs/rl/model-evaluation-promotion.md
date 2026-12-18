@@ -97,6 +97,12 @@ map/player-count combinations, v11 seed/save disjointness, and completed
 mirrors. This checks coverage of the registered manifest, not sample size,
 prior training exposure, or model promotion.
 
+With the lineage evaluator, failed attempts from the standard fixed evaluation
+are kept under `standard_failures/<model>/` in the run folder. Head-to-head
+attempts are kept separately. These records can include retries that later
+succeeded; an empty folder does not prove there were no failures. An unfinished
+standard game is not included in the model summary.
+
 [#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
 still needs a registered holdout run and independent baseline, rules-based
 placement and paired uncertainty reporting, per-seat/regression views,

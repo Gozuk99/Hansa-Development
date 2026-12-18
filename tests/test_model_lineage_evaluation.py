@@ -11,12 +11,14 @@ import torch
 
 from ai.ai_model import HansaNN
 from game.game_actions import InvalidActionError
+from game.persistence import load_game
 from tests.action_helpers import evaluation_state
 from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
     GAME_DETAIL_FIELDS,
     HEAD_TO_HEAD_FIELDS,
     RUN_CONFIG_FILENAME,
+    STANDARD_FAILURE_DIRECTORY,
     SUMMARY_FIELDS,
     FixedTierHeadToHeadTrainer,
     GreedyHeadToHeadTrainer,
@@ -36,7 +38,7 @@ from tools.evaluate_model_lineage import (
     summarize_head_to_head,
     summarize_standard,
 )
-from training.curriculum import ACTION_SEED_OFFSET
+from training.curriculum import ACTION_SEED_OFFSET, EVALUATION_RETRY_LIMIT, CurriculumRunner
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
 
 
@@ -637,6 +639,74 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 [row["selection_mode"] for row in rows],
                 [T0_SELECTION_MODE, T5_SELECTION_MODE],
             )
+
+    def test_standard_failure_artifacts_survive_retry_and_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            (entry,) = _write_test_evaluation_suite(suite)
+            entry["map_num"] = 1
+            (suite / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+            (suite / entry["save_file"]).write_bytes(STATE.read_bytes())
+            current = ModelArtifact("current", root / "current.pth", "hash")
+            game = load_game(STATE, restore_ai_model=False)
+
+            def stop_game(_path, *, failure_callback, **_options):
+                error = IncompleteGameError("test dead end")
+                failure_callback(game, (123,), (), error)
+                raise error
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models", return_value=((current,), ())
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage._load_model", return_value=torch.nn.Linear(1, 1)
+                ),
+                mock.patch.object(SelfPlayTrainer, "collect_game", side_effect=stop_game),
+            ):
+                output = root / "output"
+                with self.assertRaisesRegex(RuntimeError, "Failure records:"):
+                    run_lineage_evaluation(evaluation_suite=suite, output_directory=output)
+                (run,) = output.iterdir()
+                folder = run / STANDARD_FAILURE_DIRECTORY / "current"
+                records = sorted(folder.glob("*/diagnostics.json"))
+                self.assertEqual(len(records), EVALUATION_RETRY_LIMIT + 1)
+                for retry, record in enumerate(records):
+                    diagnostic = json.loads(record.read_text(encoding="utf-8"))
+                    self.assertEqual(diagnostic["failure_kind"], "engine_dead_end")
+                    self.assertEqual(diagnostic["action_seed"], 42 + ACTION_SEED_OFFSET + retry)
+                    self.assertEqual(diagnostic["retry_count"], retry)
+                    self.assertEqual(diagnostic["turn_number"], game.turn_number)
+                    self.assertTrue(record.with_name("latest_state.hansa").is_file())
+                    self.assertEqual(
+                        json.loads(record.with_name("action_trace.json").read_text()), [123]
+                    )
+                    self.assertFalse(Path(diagnostic["source_state"]).exists())
+                    self.assertTrue(record.with_name("source_state.hansa").is_file())
+                with (run / "model_summary.csv").open(encoding="utf-8") as source:
+                    self.assertEqual(list(csv.DictReader(source)), [])
+                before = {record: record.read_bytes() for record in records}
+                with self.assertRaisesRegex(RuntimeError, "Failure records:"):
+                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                self.assertEqual(len(list(folder.glob("*/diagnostics.json"))), len(records) * 2)
+                self.assertEqual({record: record.read_bytes() for record in records}, before)
+
+                # Losing the log must not replace the original failure, skip retries,
+                # or make an unfinished game appear in the summary.
+                retained = list(folder.glob("*/diagnostics.json"))
+                with (
+                    mock.patch.object(
+                        CurriculumRunner, "_save_failure", side_effect=OSError("disk full")
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError, f"{EVALUATION_RETRY_LIMIT + 1} incomplete attempts"
+                    ),
+                ):
+                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                self.assertCountEqual(folder.glob("*/diagnostics.json"), retained)
+                with (run / "model_summary.csv").open(encoding="utf-8") as source:
+                    self.assertEqual(list(csv.DictReader(source)), [])
 
     def test_exhausted_standard_fixture_has_no_official_summary_and_can_resume(self):
         with tempfile.TemporaryDirectory() as temporary:

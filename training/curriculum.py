@@ -986,16 +986,22 @@ class CurriculumRunner:
 
     def _failure_callback(self, stage, descriptor, retry_count, run_type):
         def capture(game, action_trace, seat_tiers, error):
-            directory = self._save_failure(
-                stage,
-                descriptor,
-                retry_count,
-                run_type,
-                error,
-                game=game,
-                action_trace=action_trace,
-                seat_tiers=seat_tiers,
-            )
+            try:
+                directory = self._save_failure(
+                    stage,
+                    descriptor,
+                    retry_count,
+                    run_type,
+                    error,
+                    game=game,
+                    action_trace=action_trace,
+                    seat_tiers=seat_tiers,
+                )
+            except OSError as log_error:
+                if run_type != "evaluation":
+                    raise
+                self._report(f"Could not save evaluation failure details: {log_error}")
+                return
             self._captured_errors.add(id(error))
             if isinstance(error, IncompleteGameError) and not isinstance(
                 error, ActionLimitExceeded
@@ -1038,7 +1044,11 @@ class CurriculumRunner:
             "run_type": run_type,
             "evaluation_set": None if descriptor is None else descriptor.evaluation_set,
             "state_seed": None if descriptor is None else descriptor.seed,
-            "action_seed": None if descriptor is None else descriptor.action_seed,
+            "action_seed": (
+                None
+                if descriptor is None
+                else descriptor.action_seed + (retry_count if run_type == "evaluation" else 0)
+            ),
             "map": None if descriptor is None else descriptor.map_num,
             "player_count": None if descriptor is None else descriptor.player_count,
             "tier_assignments": [tier.number for tier in seat_tiers],
