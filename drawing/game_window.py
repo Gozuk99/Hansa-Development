@@ -758,6 +758,7 @@ class GameWindow:
                     and self.save_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.save_current_game()
+                    page_changed = True  # Ignore queued gameplay clicks after the dialog.
                 elif (
                     self.game.game_end
                     and event.type == pygame.MOUSEBUTTONUP
