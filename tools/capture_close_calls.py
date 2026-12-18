@@ -31,7 +31,7 @@ from game.persistence import (  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
 from tools.review_evaluation import describe_choice, replay_record  # noqa: E402
-from training.evaluation_records import load_evaluation_record  # noqa: E402
+from training.evaluation_records import load_evaluation_record_with_digest  # noqa: E402
 
 
 def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
@@ -269,14 +269,11 @@ def run(args, model, model_sha256, *, source_evaluation=None):
 
 
 def _load_completed_evaluation(args):
-    source = args.evaluation_record
-    archive_sha = hashlib.sha256(source.read_bytes()).hexdigest()
-    expected_sha = getattr(args, "expected_archive_sha256", None)
-    if expected_sha is not None and archive_sha != expected_sha:
-        raise ValueError("Evaluation archive changed since selection")
     try:
-        record, game = load_evaluation_record(
-            source, restore_ai_model=False, expected_archive_sha256=archive_sha
+        archive_sha, record, game = load_evaluation_record_with_digest(
+            args.evaluation_record,
+            restore_ai_model=False,
+            expected_archive_sha256=getattr(args, "expected_archive_sha256", None),
         )
         completion_reason = record["completion_reason"]
         for field in ("action_trace", "scores", "winner_seats"):

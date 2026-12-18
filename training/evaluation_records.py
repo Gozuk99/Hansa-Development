@@ -63,13 +63,31 @@ def save_evaluation_record(directory, start, trajectory, row):
 
 def load_evaluation_record(path, *, restore_ai_model=True, expected_archive_sha256=None):
     """Read only trusted local archives: the starting save contains Python objects."""
+    _, record, game = _load_evaluation_record(
+        path, restore_ai_model, expected_archive_sha256, include_digest=False
+    )
+    return record, game
+
+
+def load_evaluation_record_with_digest(
+    path, *, restore_ai_model=True, expected_archive_sha256=None
+):
+    """Return the compressed archive hash and data from a single read."""
+    return _load_evaluation_record(
+        path, restore_ai_model, expected_archive_sha256, include_digest=True
+    )
+
+
+def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, include_digest):
     path = Path(path)
     archive = path.read_bytes()
-    if (
-        expected_archive_sha256 is not None
-        and hashlib.sha256(archive).hexdigest() != expected_archive_sha256
-    ):
-        raise ValueError("Evaluation archive changed during capture")
+    digest = (
+        hashlib.sha256(archive).hexdigest()
+        if include_digest or expected_archive_sha256 is not None
+        else None
+    )
+    if expected_archive_sha256 is not None and digest != expected_archive_sha256:
+        raise ValueError("Evaluation archive changed since selection")
     raw = gzip.decompress(archive)
     record = json.loads(raw)
     if record.get("format") != FORMAT:
@@ -90,4 +108,4 @@ def load_evaluation_record(path, *, restore_ai_model=True, expected_archive_sha2
         verified_start.write_bytes(snapshot)
         game = load_game(verified_start, restore_ai_model=restore_ai_model)
     game.set_interactive_errors(False)
-    return record, game
+    return digest, record, game
