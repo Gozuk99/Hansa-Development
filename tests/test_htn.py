@@ -2,7 +2,7 @@ import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from ai.ai_model import HansaNN
@@ -42,6 +42,21 @@ class HTNTests(unittest.TestCase):
         ):
             self.assertEqual(main(["-"]), 0)
         self.assertIn("Turn 1, active seat 3, actions, 1 action left for seat 3", output.getvalue())
+
+    def test_board_only_refuses_ranking_and_non_mission_games(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            main(["-", "--board-only", "--top", "2"])
+        self.assertEqual(error.exception.code, 2)
+
+        errors = io.StringIO()
+        with (
+            patch("sys.stdin", io.TextIOWrapper(io.BytesIO(HEADER.encode()))),
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as error,
+        ):
+            main(["-", "--board-only"])
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("Mission Cards enabled", errors.getvalue())
 
     def test_review_uses_record_seats_and_post_numbers(self):
         result = replay(parse(HEADER + "1. 3: Pt GOT-QUE.1 Pt GOT-QUE.2\n2. 1:"))
