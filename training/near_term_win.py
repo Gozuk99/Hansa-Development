@@ -1,4 +1,4 @@
-"""Standalone, fixed-seed proof of a two-paid-action 20-point win (issue #71)."""
+"""Standalone, fixed-seed proof of a two-paid-action win (issue #71)."""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ class NearTermWin:
     action_indices: tuple[int, ...]
 
 
-def _play_witness(game, route_slot, origins):
+def _play_witness(game, route_slot, origins, ending_condition):
     """Use only real legal actions on a copy; return the proof, not an objective."""
     clone = deepcopy(game)
     actor = clone.current_player
@@ -61,20 +61,38 @@ def _play_witness(game, route_slot, origins):
     ):
         return None
     if (
-        clone.game_end
-        and actor.paid_actions_spent_this_turn - start_paid == 2
-        and actor.score >= 20
-        and all(other.score < 20 for other in clone.players if other is not actor)
-        and not clone.bonus_pool_exhausted_during_claim
-        and clone.current_full_cities_count < clone.selected_map.max_full_cities
-        and clone.end_the_game() == [actor]
+        not clone.game_end
+        or actor.paid_actions_spent_this_turn - start_paid != 2
+        or clone.current_full_cities_count >= clone.selected_map.max_full_cities
+        or clone.end_the_game() != [actor]
     ):
-        return tuple(action_indices)
-    return None
+        return None
+    if ending_condition is EndingCondition.NEAR_BONUS_MARKERS:
+        expected_end = clone.bonus_pool_exhausted_during_claim and all(
+            player.score < 20 for player in clone.players
+        )
+    else:
+        expected_end = (
+            not clone.bonus_pool_exhausted_during_claim
+            and actor.score >= 20
+            and all(other.score < 20 for other in clone.players if other is not actor)
+        )
+    return tuple(action_indices) if expected_end else None
 
 
-def generate_near_term_win(seed, *, capacity=4, player_count=3, max_attempts=60):
-    """Build a tied 19-point Base-map witness with Income as a distractor."""
+def generate_near_term_win(
+    seed,
+    *,
+    capacity=4,
+    player_count=3,
+    max_attempts=60,
+    ending_condition=EndingCondition.NEAR_SCORE,
+):
+    """Build a close Base-map witness with Income as a distractor."""
+    ending_condition = EndingCondition(ending_condition)
+    if ending_condition not in (EndingCondition.NEAR_SCORE, EndingCondition.NEAR_BONUS_MARKERS):
+        raise ValueError("witness supports only score and bonus-marker endings")
+    marker_finish = ending_condition is EndingCondition.NEAR_BONUS_MARKERS
     if capacity not in (2, 3, 4, 5) or max_attempts < 1:
         raise ValueError("capacity must be 2–5 and max_attempts must be positive")
 
@@ -89,9 +107,9 @@ def generate_near_term_win(seed, *, capacity=4, player_count=3, max_attempts=60)
                     seed=attempt_seed,
                     map_num=1,
                     player_count=player_count,
-                    ending_condition=EndingCondition.NEAR_SCORE,
-                    score_range=(19, 19),
-                    bonus_markers_remaining=3,
+                    ending_condition=ending_condition,
+                    score_range=(17, 17) if marker_finish else (19, 19),
+                    bonus_markers_remaining=0 if marker_finish else 3,
                     prepare_ending_condition=False,
                     development_range=(4, 6),
                 ),
@@ -115,7 +133,7 @@ def generate_near_term_win(seed, *, capacity=4, player_count=3, max_attempts=60)
             for slot, route in enumerate(game.selected_map.routes)
             if 2 <= len(route.posts) <= capacity
             and all(post.owner is None for post in route.posts)
-            and route.bonus_marker is None
+            and (route.bonus_marker is not None) == marker_finish
             and not route.has_permanent_bm_type
             and actor in (controllers := [city.get_controller() for city in route.cities])
             and all(controller is None or controller is actor for controller in controllers)
@@ -139,13 +157,24 @@ def generate_near_term_win(seed, *, capacity=4, player_count=3, max_attempts=60)
             scores = candidate.projected_scores()
             if max(scores) - min(scores) > 3:
                 continue
+            if marker_finish:
+                actor_seat = candidate.current_player_index
+                rival_score = max(score for seat, score in enumerate(scores) if seat != actor_seat)
+                if scores[actor_seat] > rival_score or any(
+                    other.bonus_marker is not None
+                    and other.is_controlled_by(candidate.current_player)
+                    for other in candidate.selected_map.routes
+                ):
+                    continue
             slots = {post: index for index, (_, post) in enumerate(candidate._post_catalogue)}
-            proof = _play_witness(candidate, route_slot, [slots[post] for post in origins])
+            proof = _play_witness(
+                candidate, route_slot, [slots[post] for post in origins], ending_condition
+            )
             if proof is None:
                 continue
             validate_game(candidate)
             validate_loaded_game(candidate)
             return NearTermWin(candidate, route_slot, proof)
     raise StateGenerationError(
-        f"No two-paid-action score win for seed {seed} within {max_attempts} attempts"
+        f"No two-paid-action {ending_condition.value} win for seed {seed} within {max_attempts} attempts"
     )
