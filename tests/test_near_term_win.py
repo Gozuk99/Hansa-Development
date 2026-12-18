@@ -58,20 +58,29 @@ class NearTermWinTests(unittest.TestCase):
         self.assertLess(game.current_full_cities_count, game.selected_map.max_full_cities)
         self.assertEqual(game.end_the_game(), [actor])
 
-    def test_bounded_witnesses_vary_route_seat_capacity_and_player_count(self):
+    def test_bounded_witnesses_cover_every_map_and_player_count(self):
+        # Map, players, requested seed, actual setup seed, capacity, route, posts, winner.
         cases = (
-            (56, 3, 2, 6, 2, 1),
-            (11, 3, 3, 8, 3, 1),
-            (17, 4, 4, 27, 2, 3),
-            (20, 5, 4, 33, 3, 3),
+            (1, 3, 56, 2_000_062, 2, 6, 2, 1),
+            (1, 3, 11, 11, 3, 8, 3, 1),
+            (1, 4, 17, 1_000_020, 4, 27, 2, 3),
+            (1, 5, 20, 20, 4, 33, 3, 3),
+            (2, 3, 960_023_005, 960_023_005, 4, 12, 3, 1),
+            (2, 4, 960_024_000, 962_024_006, 4, 20, 3, 2),
+            (2, 5, 960_025_011, 962_025_017, 4, 20, 3, 2),
+            (3, 3, 960_033_010, 960_033_010, 4, 34, 3, 2),
+            (3, 4, 960_034_025, 961_034_028, 4, 10, 3, 3),
+            (3, 5, 960_035_116, 961_035_119, 4, 13, 3, 2),
         )
-        for seed, players, capacity, route_slot, pieces, seat in cases:
-            with self.subTest(seed=seed, players=players, capacity=capacity):
+        for map_num, players, seed, setup_seed, capacity, route_slot, pieces, seat in cases:
+            with self.subTest(map_num=map_num, players=players, requested_seed=seed):
                 witness = generate_near_term_win(
-                    seed, capacity=capacity, player_count=players, max_attempts=1
+                    seed, map_num=map_num, capacity=capacity, player_count=players, max_attempts=1
                 )
                 game = witness.game
+                self.assertEqual(game.map_num, map_num)
                 self.assertEqual(len(game.players), players)
+                self.assertEqual(game.seed, setup_seed)
                 self.assertEqual([player.score for player in game.players], [19] * players)
                 self.assertEqual(game.current_player_index + 1, seat)
                 self.assertEqual(game.current_player.book, capacity)
@@ -88,8 +97,13 @@ class NearTermWinTests(unittest.TestCase):
                     self.assertIn(action, replay.get_legal_actions())
                     replay.apply_structured_action(action)
                 self.assertTrue(replay.game_end)
-                self.assertEqual(replay.end_the_game(), [actor])
                 self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+                if (map_num, players) == (3, 5):
+                    # Seats 1 and 2 share the highest score, but only seat 2 wins.
+                    self.assertEqual(
+                        [player.final_score for player in replay.players], [31, 31, 28, 28, 30]
+                    )
+                self.assertEqual([winner.order for winner in replay.end_the_game()], [seat])
 
     def test_empty_marker_pile_win_from_behind_in_two_paid_actions(self):
         witness = generate_near_term_win(

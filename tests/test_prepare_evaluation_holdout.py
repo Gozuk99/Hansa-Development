@@ -54,11 +54,18 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "each of the nine"):
             validate_plan(plan, set())
 
-    def run_cli(self, directory, plan):
+    def run_cli(self, directory, plan, *options):
         input_file = directory / "synthetic-plan.json"
         input_file.write_text(json.dumps(plan), encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), str(input_file), str(directory / "output")],
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT),
+                str(input_file),
+                str(directory / "output"),
+                *options,
+            ],
             check=False,
             capture_output=True,
             text=True,
@@ -96,6 +103,58 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
             original = manifest.read_bytes()
             self.assertNotEqual(self.run_cli(root, sample_plan()).returncode, 0)
             self.assertEqual(manifest.read_bytes(), original)
+
+    def test_synthetic_endgame_cli_pins_a_distinct_setup_seed(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            plan = {
+                "engine_revision": "a" * 40,
+                "fixtures": [
+                    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5}
+                ],
+            }
+            result = self.run_cli(root, plan, "--synthetic-endgame")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            suite = root / "output"
+            entries = json.loads((suite / "manifest.json").read_text())
+            self.assertEqual(len(entries), 1)
+            entry = entries[0]
+            saved = load_game(suite / entry["save_file"], restore_ai_model=False)
+            self.assertEqual((saved.map_num, len(saved.players)), (3, 5))
+            self.assertEqual(entry["seed"], 960035116)
+            self.assertEqual(entry["setup_seed"], saved.seed)
+            self.assertEqual(saved.seed, 961035119)
+            self.assertEqual(entry["starting_seat"], saved.current_player.order)
+            self.assertEqual(entry["scenario"], "endgame")
+            metadata = json.loads((suite / entry["metadata_file"]).read_text())
+            self.assertEqual(metadata["policy"], "synthetic_two_action_score_witness")
+            fingerprint, _ = suite_fingerprint(suite, entries)
+            self.assertIn(f"Suite SHA-256: {fingerprint}", result.stdout)
+
+    def test_synthetic_endgame_preflights_every_witness_before_creating_output(self):
+        for excluded_seed, expected_error in (
+            (None, "No two-paid-action"),
+            (961035119, "Actual setup seed is repeated or excluded"),
+        ):
+            with self.subTest(excluded_seed=excluded_seed), TemporaryDirectory() as temp:
+                root = Path(temp)
+                plan = {
+                    "engine_revision": "a" * 40,
+                    "excluded_seeds": [excluded_seed] if excluded_seed else [],
+                    "fixtures": [
+                        {"name": "base-3p", "seed": 960000130, "map_num": 1, "player_count": 3},
+                        {
+                            "name": "britannia-5p",
+                            "seed": 960035116 if excluded_seed else 960035100,
+                            "map_num": 3,
+                            "player_count": 5,
+                        },
+                    ],
+                }
+                result = self.run_cli(root, plan, "--synthetic-endgame")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(expected_error, result.stderr)
+                self.assertFalse((root / "output").exists())
 
     def test_missing_round_does_not_publish_a_manifest(self):
         with TemporaryDirectory() as temp:

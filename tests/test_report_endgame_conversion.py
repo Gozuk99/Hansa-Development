@@ -13,6 +13,7 @@ from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
 from game.persistence import save_game
 from game.structured_actions import CityInteraction, RouteInteraction
 from tests.test_tactical_green_city import fixture as green_city_fixture
+from tools.evaluation_suite import suite_fingerprint
 from tools.report_endgame_conversion import batch_result, conversion_result, main
 from training.balanced_state_generator import EndingCondition
 from training.evaluation_records import save_evaluation_record
@@ -43,6 +44,110 @@ class ReportEndgameConversionTests(unittest.TestCase):
         for player in witness.game.players:
             player.messages_enabled = False
         return witness
+
+    def test_locked_batch_refuses_missing_duplicate_or_changed_starts(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "archive"
+            batch = archive / "batch-1"
+            entries = []
+            runs = []
+            for number, seed in enumerate((8, 10), 1):
+                ending = (EndingCondition.NEAR_COMPLETED_CITIES, EndingCondition.NEAR_BONUS_MARKERS)
+                witness = self.position(seed, ending[number - 1])
+                start = witness.game
+                start_path = save_game(start, root / f"position-{number}.hansa")
+                meta = root / f"position-{number}.json"
+                meta.write_text("{}", encoding="utf-8")
+                entries.append(
+                    {
+                        "name": start_path.stem,
+                        "save_file": start_path.name,
+                        "metadata_file": meta.name,
+                        "scenario": "endgame",
+                        "map_num": start.map_num,
+                        "player_count": len(start.players),
+                        "seed": start.seed + 100,
+                        "setup_seed": start.seed,
+                        "starting_seat": start.current_player.order,
+                    }
+                )
+                runs.append((start, start_path, witness.action_indices))
+
+            def publish(number, run, actions=None, *, wrong_seed=False, **overrides):
+                start, start_path, full_line = run
+                actions = full_line if actions is None else actions
+                record = record_from_actions(start, actions)
+                return save_evaluation_record(
+                    archive,
+                    start_path,
+                    SimpleNamespace(
+                        action_trace=actions,
+                        final_scores=record["scores"],
+                        winner_indices=[seat - 1 for seat in record["winner_seats"]],
+                        seat_tiers=[None] * len(start.players),
+                    ),
+                    {
+                        "batch#": 1,
+                        "game#": number,
+                        "run": "evaluation_mid_late_end",
+                        "scenario": "endgame",
+                        "map": start.map_num,
+                        "player_count": len(start.players),
+                        "evaluation_suite_version": 1,
+                        "state_seed": start.seed + 100 + int(wrong_seed),
+                        "action_seed": None,
+                        "retry_count": 0,
+                        "completion_reason": record["completion_reason"],
+                        **overrides,
+                    },
+                )
+
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            pinned = suite_fingerprint(root, entries)[0]
+            options = {"manifest": manifest, "suite_sha256": pinned}
+            publish(1, runs[0])
+            with self.assertRaisesRegex(ValueError, "found 1 of 2"):
+                batch_result(batch, **options)
+            first_second = publish(2, runs[1], wrong_seed=True)
+            with self.assertRaisesRegex(ValueError, "mismatched locked start"):
+                batch_result(batch, **options)
+            first_second.unlink()
+            for field, header, wrong_value in (
+                ("map_num", {"map": 3}, 3),
+                ("player_count", {"player_count": 4}, 4),
+                ("setup_seed", {}, -1),
+            ):
+                with self.subTest(field=field):
+                    original = entries[1][field]
+                    entries[1][field] = wrong_value
+                    manifest.write_text(json.dumps(entries), encoding="utf-8")
+                    wrong_pin = suite_fingerprint(root, entries)[0]
+                    mislabeled = publish(2, runs[1], **header)
+                    with self.assertRaisesRegex(ValueError, "mismatched locked start"):
+                        batch_result(batch, manifest=manifest, suite_sha256=wrong_pin)
+                    mislabeled.unlink()
+                    entries[1][field] = original
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            second = publish(2, runs[1])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                main(["--batch", str(batch), "--manifest", str(manifest), "--suite-sha256", pinned])
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["expected_starts"], 2)
+            self.assertIn("not a measure of model performance", report["diagnostic"])
+            self.assertEqual(report["conversion_rate_among_completed"], 1)
+            duplicate = publish(3, runs[0])
+            with self.assertRaisesRegex(ValueError, "duplicate or mismatched"):
+                batch_result(batch, **options)
+            duplicate.unlink()
+            second.unlink()
+            publish(2, runs[1], ())
+            self.assertIsNone(batch_result(batch, **options)["conversion_rate_among_completed"])
+            meta.write_text('{"changed":true}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
+                batch_result(batch, **options)
 
     def test_real_engine_finishes_are_three_distinct_conversions(self):
         cases = (
