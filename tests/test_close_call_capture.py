@@ -28,7 +28,7 @@ from tools.capture_close_calls import (
     main,
     run,
 )
-from training.evaluation_records import save_evaluation_record
+from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
 
 
@@ -823,6 +823,43 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(state_fingerprint(saved), state_fingerprint(start))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
+    def test_late_step_cli_reads_compressed_archive_once(self):
+        witness = generate_near_term_win(14_000_042, max_attempts=2)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = self._archive(Path(directory), witness.game, witness.action_indices)
+            original_read = Path.read_bytes
+            archive_reads = []
+            archive_bytes = original_read(archive)
+            original_hash = hashlib.sha256
+            archive_hashes = []
+
+            def count_archive_hashes(data=b""):
+                if data == archive_bytes:
+                    archive_hashes.append(data)
+                return original_hash(data)
+
+            def count_archive_reads(path):
+                if path == archive:
+                    archive_reads.append(path)
+                return original_read(path)
+
+            with (
+                patch.object(Path, "read_bytes", count_archive_reads),
+                patch.object(hashlib, "sha256", count_archive_hashes),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(
+                    main(["--evaluation-record", str(archive), "--list-late-steps"]), 0
+                )
+            self.assertTrue(json.loads(stdout.getvalue()))
+            self.assertEqual(archive_reads, [archive])
+            self.assertEqual(archive_hashes, [archive_bytes])
+
+            archive_hashes.clear()
+            with patch.object(hashlib, "sha256", count_archive_hashes):
+                load_evaluation_record(archive, restore_ai_model=False)
+            self.assertEqual(archive_hashes, [])
+
     def test_changed_archive_is_rejected_before_loading_archive(self):
         original_sha = hashlib.sha256(b"original archive").hexdigest()
         options = SimpleNamespace(
@@ -830,7 +867,7 @@ class CaptureCloseCallTests(unittest.TestCase):
         )
         with (
             patch.object(Path, "read_bytes", return_value=b"replacement archive"),
-            patch("tools.capture_close_calls.load_evaluation_record") as loader,
+            patch("training.evaluation_records.load_game") as loader,
             self.assertRaisesRegex(ValueError, "archive changed since selection"),
         ):
             _load_completed_evaluation(options)
@@ -840,7 +877,10 @@ class CaptureCloseCallTests(unittest.TestCase):
         options = ["--evaluation-record", "unused.json.gz", "--list-late-steps"]
         with (
             patch.object(Path, "read_bytes", return_value=b"fixture"),
-            patch("tools.capture_close_calls.load_evaluation_record", return_value=({}, None)),
+            patch(
+                "tools.capture_close_calls.load_evaluation_record_with_digest",
+                return_value=("a" * 64, {}, None),
+            ),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()) as errors,
             self.assertRaises(SystemExit) as exit_status,
