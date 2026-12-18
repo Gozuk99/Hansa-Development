@@ -821,6 +821,70 @@ class CaptureCloseCallTests(unittest.TestCase):
         }
         return save_evaluation_record(root / "archive", start, trajectory, row)
 
+    def test_show_capture_uses_saved_choices_without_a_model(self):
+        game = Game(1, 3, seed=8)
+        game.players[0].score = GAME_END_SCORE - 1
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = save_game(game, root / "first.hansa")
+            output = root / "captures"
+            model = FrozenQ(game)
+            chosen = candidate_record(game, model, top=3, max_q_gap=2, min_best_q=None)
+            played = chosen["candidates"][1]["actions"][0]["index"]
+            archive_sha = hashlib.sha256(b"synthetic archive").hexdigest()
+            result = run(
+                self.args(output, [source]),
+                model,
+                "b" * 64,
+                source_evaluation={
+                    "archive_sha256": archive_sha,
+                    "recorded_action_index": played,
+                },
+            )
+            self.assertEqual(result["saved"], 1)
+            (folder,) = output.iterdir()
+            before = {path.name: path.read_bytes() for path in folder.iterdir()}
+            with patch("ai.ai_model.HansaNN") as loader, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(main(["--show-capture", str(folder)]), 0)
+            loader.assert_not_called()
+            saved_position_sha = json.loads(before["capture.json"])["state_payload_sha256"]
+            self.assertIn(f"Saved position SHA-256: {saved_position_sha}", stdout.getvalue())
+            self.assertIn(
+                f"Recorded archive SHA-256 (from capture): {archive_sha}", stdout.getvalue()
+            )
+            self.assertIn(f"Recorded action index: {played}", stdout.getvalue().splitlines())
+            self.assertIn("Map 1, 3 players", stdout.getvalue())
+            self.assertIn("near the score limit", stdout.getvalue())
+            self.assertIn("Gap across top 3 choices: 2.000 raw Q", stdout.getvalue())
+            self.assertIn(
+                "Move actually played: Place trader Emden-Osnabruck.1",
+                stdout.getvalue().splitlines(),
+            )
+            self.assertEqual(before, {path.name: path.read_bytes() for path in folder.iterdir()})
+
+            # A valid save from another position must not be mislabeled.
+            game.players[0].score -= 1
+            position = save_game(game, folder / "position.hansa")
+            foreign = position.read_bytes()
+            for contents, message in (
+                (foreign, "does not match the expected position"),
+                (b"{not valid JSON", "Could not read saved game"),
+            ):
+                with self.subTest(message=message):
+                    position.write_bytes(contents)
+                    with (
+                        patch("ai.ai_model.HansaNN") as loader,
+                        redirect_stdout(io.StringIO()) as stdout,
+                        redirect_stderr(io.StringIO()) as errors,
+                        self.assertRaises(SystemExit) as rejected,
+                    ):
+                        main(["--show-capture", str(folder)])
+                    loader.assert_not_called()
+                    self.assertEqual(rejected.exception.code, 1)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn(message, errors.getvalue())
+                    self.assertEqual(position.read_bytes(), contents)
+
     def test_invalid_state_writes_no_record_and_missing_mature_model_gate_stops(self):
         game = Game(1, 4, seed=5)
         with tempfile.TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
