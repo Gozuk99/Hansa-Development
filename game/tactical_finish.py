@@ -134,10 +134,11 @@ def _stock_line(actor, legal, route_slot, empty):
 def _lines(game, stopped):
     routes = game.selected_map.routes
     legal = game.get_legal_actions()
+    empty_marker_pool = not game.selected_map.bonus_marker_pool
     for action in legal:
         if isinstance(action, RouteInteraction):
             route = routes[action.route_slot]
-            if route.bonus_marker is None and (
+            if (route.bonus_marker is None or empty_marker_pool) and (
                 not route.has_permanent_bm_type
                 or (
                     route.has_permanent_bm_type == "ClaimGreenCity"
@@ -166,13 +167,17 @@ def _lines(game, stopped):
     ]
     targets = sorted(
         enumerate(routes),
-        key=lambda pair: -sum(city.determine_controller() is actor for city in pair[1].cities),
+        # With no replacement left, collecting a marker is itself an end condition.
+        key=lambda pair: (
+            not (empty_marker_pool and pair[1].bonus_marker is not None),
+            -sum(city.determine_controller() is actor for city in pair[1].cities),
+        ),
     )
     stock_lines = []
     for route_slot, route in targets:
         if stopped():
             return
-        if route.bonus_marker is not None or route.has_permanent_bm_type:
+        if route.has_permanent_bm_type or (route.bonus_marker and not empty_marker_pool):
             continue
         if any(post.owner is not None and post.owner is not actor for post in route.posts):
             continue
