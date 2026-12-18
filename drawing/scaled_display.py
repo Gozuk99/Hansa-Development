@@ -90,7 +90,9 @@ class ScaledDisplay:
 
     def present(self) -> None:
         target = self.presentation_rect()
-        frame = pygame.transform.smoothscale(self.canvas, target.size)
+        frame = self.canvas
+        if target.size != self.logical_size:
+            frame = pygame.transform.smoothscale(frame, target.size)
         self.window.fill((20, 20, 20))
         self.window.blit(frame, target)
         pygame.display.flip()

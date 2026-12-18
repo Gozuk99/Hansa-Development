@@ -8,6 +8,7 @@ from secrets import randbits
 
 import pygame
 
+from drawing import game_questions
 from drawing.save_dialogs import choose_load_file
 from drawing.scaled_display import ScaledDisplay
 from game.game_config import (
@@ -335,12 +336,10 @@ class NewGameMenu:
             self.running = False
 
     def _ask_about_games(self):
-        from drawing.game_questions import start_question
-
         if self.game_question is not None:
             return
         try:
-            self.game_question = start_question()
+            self.game_question = game_questions.start_question()
         except Exception as error:
             self.error = str(error)
         else:
@@ -348,8 +347,6 @@ class NewGameMenu:
                 self.error = "Reading local HTN records. You can still use this menu."
 
     def _show_game_answer(self):
-        from drawing.game_questions import show_answer
-
         if self.game_question is None:
             return
         try:
@@ -359,7 +356,7 @@ class NewGameMenu:
         self.game_question = None
         self.error = ""
         try:
-            show_answer(*answer)
+            game_questions.show_answer(*answer)
         except Exception as error:
             self.error = f"Game questions unavailable: {error}"
 
