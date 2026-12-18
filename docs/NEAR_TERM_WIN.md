@@ -1,10 +1,11 @@
 # Two-action winning witness (#71 pilot)
 
 `training.near_term_win.generate_near_term_win(seed, capacity=4, player_count=3)`
-builds one standalone Base-map position for three to five players. In the
-default score mode, they start tied at 19 points. Three players remains the default. It uses the
-balanced generator, ordinary stock and movement setup, and a bounded seeded
-search. The input seed is reproducible; some seeds or capacity choices can
+builds one standalone position for three to five players. It defaults to the
+Base map; pass `map_num=2` for Eastern Hanseatic League or `map_num=3` for
+Britannia. In score mode, players start tied at 19 points. Three players is the
+default. The function uses the balanced generator, ordinary stock and movement
+setup, and a bounded seeded search. The input seed is reproducible; some seeds or capacity choices can
 exhaust the search and report `StateGenerationError`. A short known fixture is
 `generate_near_term_win(14_000_042, max_attempts=2)`.
 
@@ -19,7 +20,7 @@ pieces even though capacity is four. The fixture game can be saved with
 The proof is a generator acceptance check, **not a training label, reward, or
 requirement to follow the same route**. This pilot does not modify the trainer,
 existing curriculum, fixed evaluation suites, or any model. It does not claim
-other maps, a shortest possible win, or exhaustive coverage.
+a shortest possible win or exhaustive coverage.
 Leave it outside live training until movement readiness has been checked against
 the latest trusted checkpoint.
 
@@ -55,6 +56,44 @@ Taking only points on the same route does not end the game. No player reaches
 20 on the board and the bonus-marker pile is not the trigger. This is a
 development practice position, not part of training or a holdout evaluation.
 
+The following examples use three players, Move4, and `max_attempts=1`:
+
+| Map | Ending | Seed | Route |
+|---|---|---:|---|
+| Eastern Hanseatic League | Score | 20 | Kulm–Elbing |
+| Eastern Hanseatic League | Bonus markers | 0 | Braunsberg–Allenstein |
+| Eastern Hanseatic League | Full cities | 5 | Brandenburg–Berlin-Cölln |
+| Britannia | Score | 2 | Conway–Montgomery (Wales) |
+| Britannia | Full cities | 30 | Coventry–Cardiff |
+
+These are verified examples, not a guarantee for every seed. There is no
+verified Britannia bonus-marker example yet.
+
+### Positions the existing training rules allow
+
+These score-finish starts also work with the default self-play Move filter
+and scaffold. Use the given player count and Move capacity with
+`max_attempts=1`:
+
+| Map | Seed | Players | Move capacity |
+|---|---:|---:|---:|
+| Base | 11 | 3 | 3 |
+| Eastern Hanseatic League | 8,000,098 | 4 | 4 |
+| Britannia | 9,000,106 | 3 | 4 |
+
+The trainer test supplies the known line to check that its normal move choices
+allow it and its normal scoring credits only the winner. This is not evidence
+that a model can find the line. Other examples above prove game legality only;
+the training Move filter can hide the first pickup when stock is high.
+
+For a separate practice run after movement is ready, save only the starting
+board with `save_game(witness.game, path)` and pass those trusted starts to
+`SelfPlayTrainer.train(starting_states, episodes=...)`. Do not pass the proof
+actions to a training policy. This path is opt-in, does not add anything to the
+regular curriculum or holdout, and rejects an unfinished game. A resumed
+trainer requires its recorded training sources, so use an explicitly prepared
+practice run rather than changing the source list of an existing run.
+
 ## Review a saved game
 
 Run this from the project folder with a trusted evaluation replay:
@@ -83,3 +122,7 @@ convert, and unfinished games separate. Its rate is conversions divided by
 completed archived games. If none completed, there is no rate. The report does
 not count games for which no replay was saved, or establish that every starting
 position offered a two-action win.
+
+The test suite also checks two cases around a close finish. A route claim can
+give a rival a point and still win on the game’s tiebreak. A green-city follow-up
+is free but must resolve before a game can be counted as finished.
