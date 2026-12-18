@@ -15,6 +15,7 @@ from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import unmasked_action_groups
 from game.game_config import (
     AI_DIFFICULTY_TOP_K,
     EMPERORS_FAVOUR_TILES,
@@ -24,6 +25,7 @@ from game.game_config import (
 )
 from game.structured_actions import RouteInteraction
 from game.invariants import validate_game
+from game.persistence import load_game, save_game
 from map_data.constants import MAX_POSTS
 from map_data.map_attributes import Map
 
@@ -235,7 +237,7 @@ class GameConfigurationTests(unittest.TestCase):
             controls,
         )
         self.assertIsNone(game.players[0].ai_top_k)
-        self.assertEqual(game.players[1].ai_top_k, 15)
+        self.assertEqual(game.players[1].ai_top_k, 6)
         self.assertEqual(game.players[2].ai_top_k, 1)
         marker_pool = game.selected_map.bonus_marker_pool
         self.assertEqual(len(marker_pool), 12)
@@ -308,14 +310,65 @@ class GameConfigurationTests(unittest.TestCase):
     def test_ranked_ties_keep_input_order_and_use_shared_weights(self):
         ranked = [(9, 8.0), (2, 8.0), (7, 0.0)]
         rng = mock.Mock()
-        rng.choices.return_value = [2]
+        rng.choices.return_value = [1]
         self.assertEqual(choose_ranked_ai_action(ranked, PlayerControl.HARD, rng), 2)
-        rng.choices.assert_called_once_with([9, 2, 7], weights=normalized_rank_weights(3), k=1)
+        rng.choices.assert_called_once_with((0, 1), weights=normalized_rank_weights(2), k=1)
         self.assertEqual(choose_ranked_ai_action(ranked, PlayerControl.MAGNUS, rng), 9)
         self.assertEqual(rng.choices.call_count, 1)
 
+    def test_new_desktop_difficulties_match_training_shortlist_sizes(self):
+        config = GameConfiguration()
+        self.assertEqual(
+            tuple(
+                config.top_k_for(control)
+                for control in (
+                    PlayerControl.MAGNUS,
+                    PlayerControl.HARD,
+                    PlayerControl.MEDIUM,
+                    PlayerControl.EASY,
+                )
+            ),
+            (1, 2, 4, 6),
+        )
+
+    def test_saved_old_and_custom_sizes_are_not_replaced(self):
+        controls = (
+            PlayerControl.EASY,
+            PlayerControl.MEDIUM,
+            PlayerControl.HARD,
+            PlayerControl.MAGNUS,
+        )
+        for sizes in ((15, 10, 5, 1), (9, 7, 3, 1)):
+            config = GameConfiguration(difficulty_top_k=tuple(zip(controls, sizes, strict=True)))
+            rng_state = random.Random(124).getstate()
+            with self.subTest(sizes=sizes), tempfile.TemporaryDirectory() as directory:
+                path = save_game(
+                    config.create_game(),
+                    Path(directory) / "older-game.hansa",
+                    controller_rng_state=rng_state,
+                )
+                loaded = load_game(path, restore_ai_model=False)
+                self.assertEqual(loaded.configuration.difficulty_top_k, config.difficulty_top_k)
+                self.assertEqual(loaded._saved_controller_rng_state, rng_state)
+
+    def test_groups_average_scores_then_choose_one_legal_member(self):
+        ranked = [(10, 100.0), (11, -100.0), (12, 9.0), (13, 7.0), (14, 4.0)]
+        groups = ((10, 11), (12, 13), (14,))
+        rng = mock.Mock()
+        rng.choices.return_value = [1]
+        rng.randrange.return_value = 1
+        self.assertEqual(
+            choose_ranked_ai_action(ranked, PlayerControl.HARD, rng, groups=groups), 13
+        )
+        rng.choices.assert_called_once_with((1, 2), weights=normalized_rank_weights(2), k=1)
+        rng.randrange.assert_called_once_with(2)
+        self.assertEqual(
+            choose_ranked_ai_action(ranked, PlayerControl.MAGNUS, rng, groups=groups), 10
+        )
+        self.assertEqual((rng.choices.call_count, rng.randrange.call_count), (1, 1))
+
     @mock.patch.object(GameConfiguration, "_load_ai_model", return_value=object())
-    def test_desktop_ai_applies_a_legal_top_five_action(self, _):
+    def test_desktop_ai_applies_a_legal_top_two_choice(self, _):
         game = GameConfiguration(
             map_num=2,
             player_count=4,
@@ -330,7 +383,11 @@ class GameConfigurationTests(unittest.TestCase):
             return_value=[(action, float(-rank)) for rank, action in enumerate(legal)]
         )
         chosen = window.choose_ai_action(legal)
-        self.assertIn(chosen, legal[:5])
+        positions = {action: rank for rank, action in enumerate(legal)}
+        groups = unmasked_action_groups(game, legal)
+        self.assertEqual(len([index for group in groups for index in group]), len(legal))
+        ranked = sorted(groups, key=lambda group: sum(positions[i] for i in group) / len(group))
+        self.assertIn(chosen, ranked[0] + ranked[1])
         actor = game.current_player
         game.apply_ai_action(chosen)
         validate_game(game)
