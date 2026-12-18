@@ -45,3 +45,29 @@ player reaching 20 and no completed-city ending. Seed 10, three players, Move4 a
 Removing that route’s marker prevents the ending even if the same Move and Claim
 are made. This witness remains separate from both training and the fixed evaluation
 and holdout suites.
+
+For the full-city ending, pass
+`ending_condition=EndingCondition.NEAR_COMPLETED_CITIES`. With seed 8, three
+players, Move4, and `max_attempts=1`, seat 3 starts tied for the projected lead
+at 27 points. Move three squares onto Minden–Paderborn, then claim the last
+office in Minden. The tenth full city ends the game and seat 3 wins 29–26–25.
+Taking only points on the same route does not end the game. No player reaches
+20 on the board and the bonus-marker pile is not the trigger. This is a
+development practice position, not part of training or a holdout evaluation.
+
+## Review a saved game
+
+Run this from the project folder with a trusted evaluation replay:
+
+```sh
+python tools/report_endgame_conversion.py PATH_TO_TRUSTED_GAME.json.gz
+```
+
+The report says whether the starting player won outright on that turn within
+two paid actions. It counts from the saved position, not from the beginning of
+the turn. If the turn changed, the paid-action count is unavailable. An
+unfinished game never counts as a win. This reads an existing replay without
+loading a model, training, or starting another game.
+
+To check how a model ranks pickups versus placements, see the
+[move readiness check](MOVE_READINESS_CHECK.md).
