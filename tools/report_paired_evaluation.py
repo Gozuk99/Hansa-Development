@@ -7,8 +7,9 @@ Only complete mirrored pairs count toward performance metrics, including game
 length. Timeout lengths are reported separately. Lengths are engine interactions,
 not turns or paid actions. The report separates scores by map and player count.
 Use --holdout-manifest to verify planned coverage,
-bind results to the lineage suite fingerprint, and suppress metrics for an
-incomplete holdout. This checks disjointness from v11 monitoring, not exposure
+bind results to the lineage suite fingerprint, check the writer's seat and retry
+seeds, and suppress metrics for an incomplete holdout. This checks disjointness
+from v11 monitoring, not exposure
 to training or prior tuning; lock the suite before selecting the candidate.
 
 Example:
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.evaluation_suite import suite_fingerprint  # noqa: E402
+from tools.evaluation_suite import matches_lineage_mirrors, suite_fingerprint  # noqa: E402
 
 
 def _suite_identity(manifest):
@@ -113,17 +114,12 @@ def report(rows, archive, mode, *, expected=None):
         if expected is not None:
             if state not in expected:
                 raise ValueError(f"{state}: not in the holdout manifest")
-            entry = expected[state]
-            fields = (
-                ("state_seed", entry["seed"]),
-                ("map", entry["map_num"]),
-                ("player_count", entry["player_count"]),
-                ("evaluation_set", entry.get("evaluation_set", "mid_late_end")),
-            )
-            if any(str(row[field]) != str(value) for row in pair for field, value in fields) or any(
-                (row.get("scenario") or "") != (entry.get("scenario") or "") for row in pair
+            if not matches_lineage_mirrors(
+                pair, expected[state], pair[0]["current_model"], archive
             ):
-                raise ValueError(f"{state}: result does not match its holdout fixture")
+                raise ValueError(
+                    f"{state}: result does not match its holdout fixture and writer's seat/retry seeds"
+                )
         key = (int(pair[0]["map"]), int(pair[0]["player_count"]))
         group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
         group["recorded"] += 1

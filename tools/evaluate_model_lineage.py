@@ -27,12 +27,17 @@ if str(ROOT) not in sys.path:
 
 from ai.ai_model import SHARED_MODEL_FILE, HansaNN  # noqa: E402
 from game.persistence import save_game  # noqa: E402
-from tools.evaluation_suite import suite_fingerprint  # noqa: E402
+from tools.evaluation_suite import (  # noqa: E402
+    ACTION_SEED_OFFSET as ACTION_SEED_OFFSET,
+    EVALUATION_RETRY_LIMIT,
+    lineage_action_seed,
+    matches_lineage_mirrors,
+    mirrored_seat_ownership as mirrored_seat_ownership,
+    suite_fingerprint,
+)
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
-    ACTION_SEED_OFFSET,
     ACTIVE_EVALUATION_SETS,
-    EVALUATION_RETRY_LIMIT,
     CurriculumConfig,
 )
 from training.self_play import (  # noqa: E402
@@ -402,14 +407,6 @@ HEAD_TO_HEAD_SELECTION_CONFIGURATIONS = {
 }
 
 
-def mirrored_seat_ownership(player_count, current_name="current", archived_name="archive"):
-    first = tuple(
-        current_name if index % 2 == 0 else archived_name for index in range(player_count)
-    )
-    second = tuple(archived_name if owner == current_name else current_name for owner in first)
-    return first, second
-
-
 def _save_head_to_head_failure(directory, context, game, trace, error):
     directory.mkdir(parents=True, exist_ok=True)
     attempt = Path(tempfile.mkdtemp(prefix="attempt-", dir=directory))
@@ -535,7 +532,7 @@ def evaluate_head_to_head_pair(
         failure_detail = ""
         retry_count = 0
         for retry_count in range(EVALUATION_RETRY_LIMIT + 1):
-            action_seed = int(entry["seed"]) + ACTION_SEED_OFFSET + retry_count
+            action_seed = lineage_action_seed(entry["seed"], retry_count)
             pair = []
             for mirror_index, ownership in enumerate(ownership_pairs, start=1):
                 trainer.rng.seed(action_seed)
@@ -863,34 +860,9 @@ def _completed_head_to_head_states(details, expected_entries, current_name, arch
             )
         pairs.setdefault(state, []).append(row)
     for state, rows in pairs.items():
-        entry = expected_entries[state]
-        expected_ownership = set(
-            mirrored_seat_ownership(entry["player_count"], current_name, archived_name)
-        )
-        try:
-            ownership = {_json_values(row["seat_ownership"]) for row in rows}
-            state_seeds = {int(row["state_seed"]) for row in rows}
-            action_seeds = {int(row["action_seed"]) for row in rows}
-            retries = {int(row["retry_count"]) for row in rows}
-            valid = (
-                len(rows) == 2
-                and ownership == expected_ownership
-                and state_seeds == {entry["seed"]}
-                and all(
-                    int(row["map"]) == entry["map_num"]
-                    and int(row["player_count"]) == entry["player_count"]
-                    and row["evaluation_set"] == entry.get("evaluation_set", "mid_late_end")
-                    and (row["scenario"] or "") == (entry.get("scenario") or "")
-                    for row in rows
-                )
-                and len(retries) == 1
-                and all(0 <= retry <= EVALUATION_RETRY_LIMIT for retry in retries)
-                and action_seeds
-                == {entry["seed"] + ACTION_SEED_OFFSET + retry for retry in retries}
-            )
-        except (TypeError, KeyError, ValueError):
-            valid = False
-        if not valid:
+        if len(rows) != 2 or not matches_lineage_mirrors(
+            rows, expected_entries[state], current_name, archived_name
+        ):
             raise RuntimeError(
                 f"Cannot resume: state {state!r} must contain both mirrors with matching fixture and seeds"
             )

@@ -1,4 +1,4 @@
-"""Lightweight fingerprint shared by the lineage writer and paired report."""
+"""Lightweight evaluation identity and protocol shared by writer and reports."""
 
 import hashlib
 import json
@@ -21,3 +21,49 @@ def suite_fingerprint(directory, entries):
             if field == "save_file":
                 save_hashes.add(artifact_hash)
     return digest.hexdigest(), save_hashes
+
+
+ACTION_SEED_OFFSET = 1_000_000_007
+EVALUATION_RETRY_LIMIT = 2
+
+
+def lineage_action_seed(state_seed, retry_count):
+    return int(state_seed) + ACTION_SEED_OFFSET + retry_count
+
+
+def mirrored_seat_ownership(player_count, current_name="current", archived_name="archive"):
+    first = tuple(
+        current_name if index % 2 == 0 else archived_name for index in range(player_count)
+    )
+    second = tuple(archived_name if owner == current_name else current_name for owner in first)
+    return first, second
+
+
+def matches_lineage_mirrors(rows, fixture, current, archive):
+    """Check saved mirrors against the same configuration and seeds the writer uses."""
+    try:
+        planned = set(mirrored_seat_ownership(fixture["player_count"], current, archive))
+        decoded = [json.loads(row["seat_ownership"]) for row in rows]
+        if not all(isinstance(owners, list) for owners in decoded):
+            return False
+        ownership = {tuple(owners) for owners in decoded}
+        retries = {int(row["retry_count"]) for row in rows}
+        return (
+            current != archive
+            and 1 <= len(rows) == len(ownership) <= 2
+            and ownership <= planned
+            and len(retries) == 1
+            and all(0 <= retry <= EVALUATION_RETRY_LIMIT for retry in retries)
+            and all(
+                int(row["state_seed"]) == fixture["seed"]
+                and int(row["map"]) == fixture["map_num"]
+                and int(row["player_count"]) == fixture["player_count"]
+                and row["evaluation_set"] == fixture.get("evaluation_set", "mid_late_end")
+                and (row["scenario"] or "") == (fixture.get("scenario") or "")
+                and int(row["action_seed"])
+                == lineage_action_seed(fixture["seed"], int(row["retry_count"]))
+                for row in rows
+            )
+        )
+    except (TypeError, KeyError, ValueError):
+        return False
