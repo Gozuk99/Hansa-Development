@@ -6,6 +6,7 @@ import argparse
 import ctypes
 from dataclasses import replace
 from datetime import datetime
+from itertools import combinations
 from pathlib import Path
 import sys
 
@@ -133,6 +134,15 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _same_output(left, right):
+    if left == right:
+        return True
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+
+
 def main(argv=None):
     args = parse_args(argv)
     checkpoint = args.checkpoint.resolve()
@@ -156,21 +166,22 @@ def main(argv=None):
         evaluation_records = run_directory / "evaluation_records"
         shadow_log = run_directory / "filter_shadow.csv"
 
-    outputs = {checkpoint, args.playable_model.resolve(), args.csv.resolve(), shadow_log.resolve()}
-    if len(outputs) != 4:
+    outputs = (checkpoint, args.playable_model.resolve(), args.csv.resolve(), shadow_log.resolve())
+    if any(_same_output(left, right) for left, right in combinations(outputs, 2)):
         raise SystemExit(
             "Checkpoint, playable model, results, and shadow log must use distinct paths."
         )
-    if not default_run and outputs.intersection(
-        path.resolve()
-        for path in (
-            DEFAULT_CHECKPOINT,
-            DEFAULT_PLAYABLE_MODEL,
-            DEFAULT_CSV,
-            DEFAULT_CSV.with_name("filter_shadow.csv"),
+    if not default_run:
+        protected_outputs = (
+            DEFAULT_CHECKPOINT.resolve(),
+            DEFAULT_PLAYABLE_MODEL.resolve(),
+            DEFAULT_CSV.resolve(),
+            DEFAULT_CSV.with_name("filter_shadow.csv").resolve(),
         )
-    ):
-        raise SystemExit("A custom run cannot use a protected default training output.")
+        if any(
+            _same_output(output, protected) for output in outputs for protected in protected_outputs
+        ):
+            raise SystemExit("A custom run cannot use a protected default training output.")
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         trainer.config = replace(

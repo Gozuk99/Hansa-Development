@@ -964,21 +964,23 @@ def run_lineage_evaluation(
     summaries_by_model = {row["model"]: row for row in summary_rows}
     for artifact in artifacts:
         existing_summary = summaries_by_model.get(artifact.name)
-        if existing_summary is not None:
-            existing_details = [
-                row
-                for row in game_details
-                if row["comparison"] == "standard" and row["model"] == artifact.name
-            ]
-            if (
+        existing_details = [
+            row
+            for row in game_details
+            if row["comparison"] == "standard" and row.get("model") == artifact.name
+        ]
+        if (
+            existing_summary is not None
+            and (
                 int(existing_summary["standard_evaluation_games"]) != len(entries)
-                or not _standard_coverage_complete(existing_details, entries)
                 or existing_summary["model_hash"] != artifact.sha256
-            ):
-                raise RuntimeError(
-                    f"Cannot resume: incomplete or incompatible standard results for {artifact.name}. "
-                    "Start a new run; the existing reports were left unchanged."
-                )
+            )
+        ) or (existing_details and not _standard_coverage_complete(existing_details, entries)):
+            raise RuntimeError(
+                f"Cannot resume: incomplete or incompatible standard results for {artifact.name}. "
+                "Start a new run; the existing reports were left unchanged."
+            )
+        if existing_summary is not None and existing_details:
             if progress_callback is not None:
                 progress_callback(
                     f"Resume: standard fixed evaluation already complete: {artifact.name}"
@@ -1012,10 +1014,23 @@ def run_lineage_evaluation(
                 f"{failed_attempts} incomplete attempts; no summary was written for this model. "
                 f"Check the fixture coverage before resuming {run_directory}.{diagnostics}"
             )
-        summary_rows.append(summarize_standard(artifact, rows, runtime))
+        # A stopped writer can leave only the details (or a summary from an older
+        # writer). Re-run this model and replace its orphan output after validation.
+        new_summary = summarize_standard(artifact, rows, runtime)
+        summary_rows = [row for row in summary_rows if row["model"] != artifact.name]
+        if existing_summary is not None:
+            # Clear the old marker before replacing its details. If interrupted
+            # again, resume sees only orphan details, not a mismatched pair.
+            _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summary_rows)
+        summary_rows.append(new_summary)
+        game_details = [
+            row
+            for row in game_details
+            if row["comparison"] != "standard" or row.get("model") != artifact.name
+        ]
         game_details.extend(details)
-        _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summary_rows)
         _write_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS, game_details)
+        _write_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS, summary_rows)
 
     head_to_head_entries = all_entries[:head_to_head_limit]
     expected_head_to_head_entries = {entry["name"]: entry for entry in head_to_head_entries}
