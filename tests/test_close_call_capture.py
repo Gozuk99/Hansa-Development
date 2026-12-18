@@ -12,11 +12,12 @@ from unittest.mock import Mock, patch
 import torch
 
 from ai.ai_model import HansaNN
+from ai.observation_encoder import ObservationEncoder
 from game.action_validation import state_fingerprint
 from game.game_config import GameConfiguration, PlayerControl
 from game.game_info import GAME_END_SCORE, Game
 from game.persistence import load_game, save_game
-from notation.review import suggestions
+from notation.review import ranked_action_values, suggestions
 from tools.capture_close_calls import (
     candidate_record,
     capture_evaluation_step,
@@ -91,6 +92,55 @@ class CaptureCloseCallTests(unittest.TestCase):
             model.output[0, indices[0]] = torch.nan
             with self.assertRaisesRegex(ValueError, "non-finite"):
                 candidate_record(game, model, top=2, max_q_gap=2, min_best_q=None)
+
+    def test_ranked_values_reuse_only_matching_board_templates(self):
+        first = Game(1, 3, seed=5)
+        second = Game(3, 4, seed=7)
+        encoder = ObservationEncoder()
+
+        class FeatureQ:
+            def forward_q(self, features):
+                return features[:, :768]
+
+        model = FeatureQ()
+
+        def assert_same(game):
+            self.assertEqual(
+                ranked_action_values(game, model, observation=encoder.build(game)),
+                ranked_action_values(game, model),
+            )
+
+        with patch.object(
+            encoder, "_structural_signature", wraps=encoder._structural_signature
+        ) as build:
+            assert_same(first)
+            assert_same(second)
+            self.assertEqual(build.call_count, 2)
+
+            # Changed owner/phase features are rebuilt even when the board template isn't.
+            before = ranked_action_values(first, model, observation=encoder.build(first))
+            first.apply_ai_action(
+                next(i for i, enabled in enumerate(first.ai_action_mask()) if enabled)
+            )
+            assert_same(first)
+            self.assertNotEqual(
+                before, ranked_action_values(first, model, observation=encoder.build(first))
+            )
+            self.assertEqual(build.call_count, 2)
+
+            first.selected_map.max_full_cities -= 1
+            first.mark_observation_structure_changed()
+            assert_same(first)
+            assert_same(second)
+            self.assertEqual(build.call_count, 3)
+
+    def test_candidate_builds_legal_mask_once(self):
+        game = Game(1, 3, seed=5)
+        model = FrozenQ(game)
+        with patch.object(game, "ai_action_mask", wraps=game.ai_action_mask) as mask:
+            result = candidate_record(game, model, top=3, max_q_gap=2, min_best_q=22)
+        self.assertEqual(result["top_q_gap"], 2)
+        mask.assert_called_once_with()
 
     def test_exact_bytes_dedup_header_changes_and_dataset_cap(self):
         game = Game(2, 4, seed=5)

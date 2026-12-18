@@ -43,10 +43,18 @@ def late_game_reasons(game, *, score_gap, city_gap, markers_remaining):
     return reasons
 
 
-def candidate_record(game, model, *, top, max_q_gap, min_best_q):
+def candidate_record(game, model, *, top, max_q_gap, min_best_q, encoder=None):
     # Same legal alias grouping and raw mean-Q ranking as the replay reviewer.
-    legal = {i for i, enabled in enumerate(game.ai_action_mask()) if enabled}
-    ranked, raw_q = ranked_action_values(game, model)
+    if game.game_end:
+        return None
+
+    if encoder is None:
+        from ai.observation_encoder import ObservationEncoder
+
+        encoder = ObservationEncoder()
+    observation = encoder.build(game)
+    legal = set(observation.legal_action_mask.nonzero().flatten().tolist())
+    ranked, raw_q = ranked_action_values(game, model, observation=observation)
     indices = [index for group, _ in ranked for index in group]
     if len(indices) != len(legal) or set(indices) != legal:
         raise ValueError("Candidate groups do not cover legal actions exactly once")
@@ -241,6 +249,9 @@ def list_evaluation_steps(args):
 
 def scan_evaluations(args, model):
     """Score only verified replays, with a separate position budget for each."""
+    from ai.observation_encoder import ObservationEncoder
+
+    encoder = ObservationEncoder()
     summary = dict(archives_checked=0, archives_rejected=0, positions_scored=0, close_calls=0)
     archives = []
     for path in dict.fromkeys(path.resolve() for path in args.evaluation_record):
@@ -269,7 +280,12 @@ def scan_evaluations(args, model):
                 return
             row["positions_scored"] += 1
             close = candidate_record(
-                state, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
+                state,
+                model,
+                top=args.top,
+                max_q_gap=args.max_q_gap,
+                min_best_q=args.min_best_q,
+                encoder=encoder,
             )
             if close is not None:
                 row["close_calls"].append(
