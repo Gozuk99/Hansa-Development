@@ -1,7 +1,7 @@
 """Find active saved positions by folder and by their recorded game settings."""
 
-from pathlib import Path
 import re
+from pathlib import Path
 
 from training.practice_positions import (
     PRACTICE_ROOT,
@@ -11,7 +11,7 @@ from training.practice_positions import (
     practice_position_metadata,
 )
 
-PRACTICE_POOLS = ("manual", "close_calls", "all")
+PRACTICE_POOLS = ("manual", "close_calls", "upgrade_claims", "all")
 PRACTICE_SETTINGS = ("tiles", "promo_markers", "mission_cards")
 _MAX_VERIFICATIONS = 1000
 _MANAGED_NAME = re.compile(r"(fresh|early|mid|late|end)-[0-9a-f]{64}\.hansa")
@@ -22,7 +22,7 @@ def select_practice_positions(
 ):
     """Return verified and distinct (path, game) pairs from the managed folders."""
     if pool not in PRACTICE_POOLS:
-        raise ValueError("Choose manual, close_calls, or all for the practice pool")
+        raise ValueError("Choose manual, close_calls, upgrade_claims, or all for the practice pool")
     if map_num is not None and map_num not in (1, 2, 3):
         raise ValueError("Practice map must be 1, 2, or 3")
     if players is not None and players not in (3, 4, 5):
@@ -38,7 +38,7 @@ def select_practice_positions(
         raise ValueError("Filter tiles, promo_markers, or mission_cards with true or false")
 
     root = Path(PRACTICE_ROOT if root is None else root)
-    sources = PRACTICE_POOLS[:2] if pool == "all" else (pool,)
+    sources = ("manual", "close_calls") if pool == "all" else (pool,)
     maps = (1, 2, 3) if map_num is None else (map_num,)
     counts = (3, 4, 5) if players is None else (players,)
     seen = set()

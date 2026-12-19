@@ -1,13 +1,13 @@
 """Trusted local practice snapshots, separate from regular saves and evaluation."""
 
+import json
+import os
+import re
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 
 from game.persistence import _serialize_snapshot, load_game, save_game
@@ -16,7 +16,7 @@ from game.turn_state import TurnPhase
 _GENERATED = Path(__file__).resolve().parents[1] / "training_data" / "generated"
 PRACTICE_ROOT = _GENERATED / "training"
 PRACTICE_STAGES = ("fresh", "early", "mid", "late", "end")
-_SOURCES = ("manual", "close_calls")
+_SOURCES = ("manual", "close_calls", "upgrade_claims")
 _FORMAT = "hansa-practice-v1"
 
 
@@ -131,6 +131,21 @@ def _publish(document, game, *, source, stage, root, discovery=None):
 
 def save_practice_position(game, *, stage, root=None, controller_rng_state=None):
     """Capture a manually selected exact board without moving its ordinary save."""
+    return _save_practice_snapshot(
+        game, source="manual", stage=stage, root=root, controller_rng_state=controller_rng_state
+    )
+
+
+def save_upgrade_practice_position(game, *, claim, root=None):
+    """Save a generated upgrade-claim example outside existing practice pools."""
+    return _save_practice_snapshot(
+        game, source="upgrade_claims", stage="mid", root=root, discovery=claim
+    )
+
+
+def _save_practice_snapshot(
+    game, *, source, stage, root, controller_rng_state=None, discovery=None
+):
     _require_playable(game)
     if stage not in PRACTICE_STAGES:
         raise ValueError("Choose a practice stage: fresh, early, mid, late, or end")
@@ -139,7 +154,12 @@ def save_practice_position(game, *, stage, root=None, controller_rng_state=None)
             game, Path(directory) / "position.hansa", controller_rng_state=controller_rng_state
         )
         target, _ = _publish(
-            _document(snapshot), game, source="manual", stage=stage, root=_root(root)
+            _document(snapshot),
+            game,
+            source=source,
+            stage=stage,
+            root=_root(root),
+            discovery=discovery,
         )
         return target
 

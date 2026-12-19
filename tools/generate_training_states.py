@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import redirect_stdout
-from copy import deepcopy
 import hashlib
-from io import StringIO
 import json
 import sys
+from contextlib import redirect_stdout
+from copy import deepcopy
 from dataclasses import asdict, dataclass
+from io import StringIO
 from pathlib import Path
 from random import Random
 
@@ -37,6 +37,7 @@ from training.balanced_state_generator import (  # noqa: E402
     save_balanced_state,
     starting_bonus_marker_routes,
 )
+from training.practice_positions import save_upgrade_practice_position  # noqa: E402
 from training.targeted_state_generator import (  # noqa: E402
     DEFAULT_OUTPUT_DIRECTORY,
     EndGameScenario,
@@ -44,6 +45,7 @@ from training.targeted_state_generator import (  # noqa: E402
     generate_state,
     save_generated_state,
 )
+from training.upgrade_practice import upgrade_practice_positions  # noqa: E402
 
 
 def _optional_bool(value):
@@ -334,6 +336,11 @@ def _write_map2_opening_practice(output):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=1)
+    parser.add_argument(
+        "--upgrade-claim-practice",
+        action="store_true",
+        help="save practice boards with a full route ready to claim for an upgrade",
+    )
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIRECTORY)
     parser.add_argument(
@@ -542,8 +549,40 @@ def _append_fresh_evaluation_suite(args):
     print(f"Appended {len(fresh_specs)} Fresh states; suite now contains {len(manifest)} states")
 
 
+def _write_upgrade_claim_practice(args):
+    maps = (1, 2, 3) if args.map_num == "random" else (int(args.map_num),)
+    counts = (3, 4, 5) if args.players == "random" else (int(args.players),)
+    if not 1 <= args.count <= 5:
+        raise ValueError("Choose 1 to 5 upgrade practice positions per map and player count")
+    with redirect_stdout(StringIO()):
+        positions = [
+            position
+            for map_num in maps
+            for players in counts
+            for position in upgrade_practice_positions(
+                map_num, players, seed=args.seed, count=args.count
+            )
+        ]
+    for claim, game in positions:
+        path = save_upgrade_practice_position(game, claim=claim, root=args.output / "training")
+        print(f"Seat {claim['seat']}: {' to '.join(claim['route'])} for {claim['upgrade']}: {path}")
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.upgrade_claim_practice:
+        if args.eval or args.fresh_eval or args.map2_opening_practice:
+            raise SystemExit("Upgrade practice cannot be combined with other generation modes")
+        if any(
+            value not in ("auto", "off")
+            for value in (args.mission_cards, args.emperors_favour, args.promo_markers)
+        ):
+            raise SystemExit("Upgrade practice uses standard rules without optional modules")
+        try:
+            _write_upgrade_claim_practice(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Could not create upgrade claim practice: {error}") from error
+        return
     if args.map2_opening_practice:
         if args.eval or args.fresh_eval:
             raise SystemExit("Opening practice cannot be combined with evaluation generation")
