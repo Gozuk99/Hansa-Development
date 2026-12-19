@@ -11,11 +11,13 @@ from unittest import mock
 import hansa_game
 from ai.rank_weights import normalized_rank_weights
 from drawing.action_ui import action_label
+from drawing.drawing_utils import post_covers_pixel
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import unmasked_action_groups
+from game.action_schema import ROUTE_COMPLETE_SLOT, ROUTE_OFFICE_SLOT_START
 from game.game_config import (
     AI_DIFFICULTY_TOP_K,
     EMPERORS_FAVOUR_TILES,
@@ -651,6 +653,46 @@ class GameConfigurationTests(unittest.TestCase):
         game.apply_action(claim)
         self.assertIs(city.offices[0].controller, player)
         self.assertTrue(nearer.is_controlled_by(player))
+
+    def test_city_click_beats_only_the_invisible_margin_of_a_nearby_post(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        routes = game.selected_map.routes
+        controlled_route = routes[8]
+        nearby_route = next(
+            route
+            for route in routes
+            if {city.name for city in route.cities} == {"Minden", "Hannover"}
+        )
+        city = next(city for city in controlled_route.cities if city.name == "Minden")
+        point = (903, 623)  # Inside Minden, just outside the drawn post.
+        nearby_post = min(
+            nearby_route.posts,
+            key=lambda post: (post.pos[0] - point[0]) ** 2 + (post.pos[1] - point[1]) ** 2,
+        )
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        self.assertFalse(post_covers_pixel(nearby_post, point))
+        for button in (1, 3):
+            with self.subTest(button=button):
+                actions = window.legal_actions()
+                action = window.action_for_click(nearby_post.pos, button, actions)
+                self.assertIsNotNone(action)
+                self.assertEqual(window.action_for_click(point, button, actions), action)
+
+        for post in controlled_route.posts:
+            post.claim(game.current_player, "square")
+        office = DEFAULT_ACTION_CODEC.encode(
+            RouteInteraction(8, ROUTE_OFFICE_SLOT_START + controlled_route.cities.index(city))
+        )
+        points = DEFAULT_ACTION_CODEC.encode(RouteInteraction(8, ROUTE_COMPLETE_SLOT))
+        actions = window.legal_actions()
+        for button, expected in ((1, office), (3, points)):
+            with self.subTest(button=button):
+                self.assertIn(expected, actions)
+                self.assertEqual(window.action_for_click(point, button, actions), expected)
+                self.assertNotEqual(
+                    window.action_for_click(nearby_post.pos, button, actions), expected
+                )
 
     def test_game_window_labels_and_maps_bonus_marker_replacement_route(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
