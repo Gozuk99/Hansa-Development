@@ -23,9 +23,9 @@ from training.balanced_state_generator import (
 )
 from training.curriculum import CurriculumRunner, StateDescriptor
 
-CONFIGURATIONS = tuple(
-    (map_num, player_count) for map_num in (1, 2, 3) for player_count in (3, 4, 5)
-)
+from training.training_balance import CONFIGURATIONS as CONFIGURATIONS
+from training.training_balance import configuration_at
+
 ENDING_CONDITIONS = tuple(EndingCondition)
 MOVE_CONTINUATION_NON_FRESH_FRACTION = 0.16
 MOVE_CONTINUATION_SCENARIOS = tuple(MoveContinuationScenario)
@@ -171,10 +171,7 @@ class BalancedCurriculumRunner(CurriculumRunner):
         self.training_generation_number += 1
 
     def _configuration_for_game(self):
-        block, index = divmod(self.training_generation_number, len(CONFIGURATIONS))
-        configurations = list(CONFIGURATIONS)
-        random.Random(self.config.seed + block * 1_000_003).shuffle(configurations)
-        return configurations[index]
+        return configuration_at(self.config.seed, self.training_generation_number)
 
     def _maturity_for_game(self, generation_number=None):
         generation_number = (
@@ -220,7 +217,9 @@ class BalancedCurriculumRunner(CurriculumRunner):
         maturity = (descriptor.scenario or stage.name).partition("+")[0]
         return 15_000 if maturity == "early" else self._stage_action_limit(stage)
 
-    def _generate_state(self, _stage, seed, directory, *, map_num=None, player_count=None):
+    def _generate_state(
+        self, _stage, seed, directory, *, map_num=None, player_count=None, fresh_only=False
+    ):
         rng = random.Random(seed)
         is_training_generation = map_num is None and player_count is None
         if is_training_generation:
@@ -233,11 +232,12 @@ class BalancedCurriculumRunner(CurriculumRunner):
             directory / f"pending-{seed}.hansa", None, map_num, player_count, seed
         )
         self._latest_descriptor = pending
-        maturity = (
-            self._maturity_for_game(self.game_number)
-            if is_training_generation
-            else self._evaluation_maturity_for_seed(seed)
-        )
+        if fresh_only:
+            maturity = _PROFILE_BY_NAME["fresh"]
+        elif is_training_generation:
+            maturity = self._maturity_for_game(self.game_number)
+        else:
+            maturity = self._evaluation_maturity_for_seed(seed)
         if maturity.fresh:
             use_missions, use_favour, marker_setup = _select_fresh_optional_modules(rng, map_num)
             use_promos, promo_mode, promo_markers = bonus_marker_configuration(marker_setup, seed)
