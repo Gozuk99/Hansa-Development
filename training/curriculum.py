@@ -399,6 +399,7 @@ class CurriculumConfig:
     zero_epsilon_training_fractions: tuple[tuple[str, float], ...] = (
         DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS
     )
+    opening_upgrade_bonus: int = 0
     stages: tuple[CurriculumStage, ...] = DEFAULT_STAGES
     promotion: PromotionCriteria = field(default_factory=PromotionCriteria)
 
@@ -1555,6 +1556,11 @@ class CurriculumRunner:
                         ),
                         zero_epsilon=(training_exploration_mode == ZERO_EPSILON_EXPLORATION_MODE),
                         restrict_fresh_opening=descriptor.scenario == "fresh",
+                        **(
+                            {"opening_upgrade_bonus": self.config.opening_upgrade_bonus}
+                            if self.config.opening_upgrade_bonus and descriptor.scenario == "fresh"
+                            else {}
+                        ),
                     )
                 except IncompleteGameError as error:
                     unfinished += 1
@@ -1625,6 +1631,16 @@ class CurriculumRunner:
                     f"{trajectory.spent_action_count} paid actions; "
                     f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
                 )
+                if self.config.opening_upgrade_bonus and descriptor.scenario == "fresh":
+                    events = trajectory.credited_opening_upgrades
+                    details = "; ".join(
+                        f"seat {event.seat + 1}, round {event.round}, {event.ability} at {event.route}"
+                        for event in events
+                    )
+                    self._report(
+                        f"Opening upgrade credit: {len(events)}"
+                        + (f" ({details})" if details else "")
+                    )
                 pending_game_numbers.append(game_index + 1)
                 self._record_completed_training_game()
                 row = self._trajectory_row(

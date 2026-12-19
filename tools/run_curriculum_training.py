@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import sys
 from dataclasses import replace
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -17,12 +17,12 @@ if str(ROOT) not in sys.path:
 from ai.ai_model import HansaNN  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
-    CurriculumConfig,
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
+    CurriculumConfig,
     PromotionCriteria,
 )
+from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
-
 
 DEFAULT_DIRECTORY = ROOT / "training_output/curriculum"
 DEFAULT_CHECKPOINT = DEFAULT_DIRECTORY / "training_checkpoint.pth"
@@ -78,6 +78,14 @@ def parse_args(argv=None):
     )
     parser.add_argument("--retry-limit", type=int, default=5)
     parser.add_argument("--seed", type=int, default=124)
+    parser.add_argument(
+        "--opening-upgrade-bonus",
+        type=int,
+        choices=range(MAX_OPENING_UPGRADE_BONUS + 1),
+        default=0,
+        metavar="0–25",
+        help="Extra winner-only credit for a first early route upgrade (default 0)",
+    )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
         "--playable-model",
@@ -147,6 +155,8 @@ def main(argv=None):
     args = parse_args(argv)
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
+    if args.opening_upgrade_bonus and (default_run or not checkpoint.is_file()):
+        raise SystemExit("Opening upgrade experiments require a separate existing checkpoint copy.")
     model_path_omitted = args.playable_model is None
     if default_run:
         args.playable_model = args.playable_model or DEFAULT_PLAYABLE_MODEL
@@ -230,6 +240,7 @@ def main(argv=None):
         evaluation_games_per_batch=1,
         update_batch_size=args.batch_size,
         retry_limit=args.retry_limit,
+        opening_upgrade_bonus=args.opening_upgrade_bonus,
         seed=args.seed,
         zero_epsilon_training_fractions=zero_epsilon_fractions,
         promotion=PromotionCriteria(
