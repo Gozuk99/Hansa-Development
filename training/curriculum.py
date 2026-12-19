@@ -21,7 +21,12 @@ import torch
 
 from ai.ai_model import MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
 from game.persistence import save_game
-from tools.evaluation_suite import ACTION_SEED_OFFSET, EVALUATION_RETRY_LIMIT
+from tools.evaluation_suite import (
+    ACTION_SEED_OFFSET,
+    ACTIVE_EVALUATION_SETS as ACTIVE_EVALUATION_SETS,
+    EVALUATION_RETRY_LIMIT,
+    EVALUATION_STRATA,
+)
 from training.evaluation_records import save_evaluation_record
 from training.results_schema import (
     TRAINING_MATURITIES,
@@ -47,10 +52,7 @@ from training.self_play import (
 )
 from training.targeted_state_generator import StateGenerationError
 
-ACTIVE_EVALUATION_SETS = frozenset(("mid_late_end", "fresh"))
-EVALUATION_CONFIGURATIONS = tuple(
-    (map_num, player_count) for map_num in (1, 2, 3) for player_count in (3, 4, 5)
-)
+EVALUATION_CONFIGURATIONS = EVALUATION_STRATA
 TRAINING_EXPLORATION_SEED_OFFSET = 2_000_000_033
 ROLLING_BACKUP_INTERVAL = 100
 ROLLING_BACKUP_RETENTION = 10
