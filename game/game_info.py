@@ -1,3 +1,4 @@
+from collections import Counter
 import random
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
@@ -676,19 +677,18 @@ class Game:
         }
         awards = (7, 4, 2)
         for region in regions:
-            standings = []
-            for player in self.players:
-                cities = [
-                    city
-                    for city in self.selected_map.cities
-                    if city.name in city_names_by_region[region]
-                ]
-                controlled = sum(city.determine_controller() == player for city in cities)
-                offices = sum(
-                    office.controller == player for city in cities for office in city.offices
-                )
-                if offices:
-                    standings.append((player, controlled, offices))
+            cities = [
+                city
+                for city in self.selected_map.cities
+                if city.name in city_names_by_region[region]
+            ]
+            controlled = Counter(city.determine_controller() for city in cities)
+            offices = Counter(office.controller for city in cities for office in city.offices)
+            standings = [
+                (player, controlled[player], offices[player])
+                for player in self.players
+                if offices[player]
+            ]
             standings.sort(key=lambda item: (item[1], item[2]), reverse=True)
 
             position = 0

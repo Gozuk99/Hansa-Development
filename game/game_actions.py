@@ -533,9 +533,7 @@ def displace_claim(game, post, desired_shape):
     displaced_player.use_optional_displaced_shape = False
 
     if game.displaced_player.all_pieces_placed():
-        for post in game.all_empty_posts:
-            post.reset_post()
-        game.all_empty_posts.clear()
+        game.reset_valid_posts()
         game.original_route_of_displacement = None
         game.displaced_player.reset_displaced_player()
         game.waiting_for_displaced_player = False
@@ -555,9 +553,7 @@ def finish_displacement(game):
     if displaced.player.holding_pieces:
         raise RuntimeError("Held pieces must be placed before finishing displacement")
 
-    for candidate in game.all_empty_posts:
-        candidate.reset_post()
-    game.all_empty_posts.clear()
+    game.reset_valid_posts()
     game.original_route_of_displacement = None
     displaced.reset_displaced_player()
     game.waiting_for_displaced_player = False
