@@ -215,9 +215,12 @@ def draw_bonus_markers(win, selected_map):
                 )
 
 
-def draw_board_bonus_markers(screen, bonus_marker, position, color=BLACK):
-    pygame.draw.circle(screen, color, position, 30)
-    text = FONT_MARKER.render(bonus_marker.type, True, WHITE)
+def draw_board_bonus_markers(
+    screen, bonus_marker, position, color=BLACK, *, radius=30, compact=False
+):
+    pygame.draw.circle(screen, color, position, radius)
+    label = fit_text(FONT_MARKER, bonus_marker.type, radius * 2) if compact else bonus_marker.type
+    text = FONT_MARKER.render(label, True, WHITE)
     screen.blit(text, text.get_rect(center=position))
 
 
@@ -680,9 +683,19 @@ def draw_privilegium_section(window, board):
 def draw_bonus_markers_section(window, board):
     bm_start_y = board.y + board.height - CIRCLE_RADIUS * 2
 
-    for i, bm in enumerate(board.player.bonus_markers):
-        bm_x = board.x + 20 + CIRCLE_RADIUS + (i * (CIRCLE_RADIUS * 2 + 30))
-        draw_board_bonus_markers(window, bm, (bm_x, bm_start_y))
+    markers = board.player.bonus_markers
+    pitch = CIRCLE_RADIUS * 2 + 30
+    first_x = 20 + CIRCLE_RADIUS
+    radius = 30
+    compact = first_x + (len(markers) - 1) * pitch + radius > board.width
+    if compact:
+        margin = 8
+        pitch = (board.width - 2 * margin) // len(markers)
+        first_x = margin + pitch // 2
+        radius = min(radius, (pitch - 4) // 2)
+    for i, marker in enumerate(markers):
+        x = board.x + first_x + i * pitch
+        draw_board_bonus_markers(window, marker, (x, bm_start_y), radius=radius, compact=compact)
 
 
 def draw_liber_sophiae_section(window, board):
