@@ -1,5 +1,5 @@
-from collections import Counter
 import random
+from collections import Counter
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
 from game.action_execution import execute_action
@@ -7,6 +7,7 @@ from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
 from game.legal_actions import get_legal_actions
 from game.setup import validate_game_configuration
+from game.structured_actions import IncomeInteraction
 from game.turn_state import TurnPhase, TurnStateError
 from map_data.constants import (
     BLUE,
@@ -21,7 +22,6 @@ from map_data.map1 import Map1
 from map_data.map2 import Map2
 from map_data.map3 import Map3
 from player_info.player_attributes import DisplacedPlayer, Player
-
 
 GAME_END_SCORE = 20
 
@@ -351,6 +351,45 @@ class Game:
                 f"Prevalidated AI action is not enabled in its legal mask: {action_index}"
             )
         execute_action(self, action)
+
+    def ordinary_income_choices(self):
+        """Return exact (trader, merchant) quantities for one paid normal Income."""
+        player = self.current_player
+        if (
+            self.game_end
+            or self.turn_phase is not TurnPhase.ACTIONS
+            or player.actions_remaining <= 0
+        ):
+            return ()
+        return tuple(
+            (traders, merchants)
+            for merchants in range(min(player.general_stock_circles, player.bank) + 1)
+            for traders in range(min(player.general_stock_squares, player.bank - merchants) + 1)
+            if traders or merchants
+        )
+
+    def ordinary_income_action_index(self, traders, merchants):
+        """Keep the existing indexed action when it records exactly this amount."""
+        if (traders, merchants) not in self.ordinary_income_choices() or merchants > 4:
+            return None
+        player = self.current_player
+        if traders == min(player.general_stock_squares, player.bank - merchants):
+            return DEFAULT_ACTION_CODEC.encode(IncomeInteraction(merchants))
+        return None
+
+    def apply_exact_income(self, traders, merchants):
+        """Do one ordinary Income without changing the AI's fixed action space."""
+        if (
+            type(traders) is not int
+            or type(merchants) is not int
+            or (traders, merchants) not in self.ordinary_income_choices()
+        ):
+            raise InvalidActionError("This Income quantity is not available now")
+        player = self.current_player
+        player.income_action(traders, merchants)
+        self.begin_income_favour_response(player)
+        self.complete_deferred_game_end_if_ready()
+        self.switch_player_if_needed()
 
     def apply_action(self, action_index):
         """Apply one codec-backed action for GUI and manual callers."""

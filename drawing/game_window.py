@@ -13,18 +13,19 @@ from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, post_covers_pixel, redraw_window
+from drawing.income_picker import IncomePicker
 from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
 from drawing.save_dialogs import choose_htn_file, choose_practice_stage, choose_save_file
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.action_schema import (
     ROUTE_COMPLETE_SLOT,
     ROUTE_OFFICE_SLOT_START,
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
 )
-from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
@@ -32,11 +33,11 @@ from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
     CityInteraction,
-    PlayerInteraction,
-    SupplyInteraction,
     PieceShape,
+    PlayerInteraction,
     PostInteraction,
     RouteInteraction,
+    SupplyInteraction,
     TileInteraction,
 )
 from game.turn_state import TurnPhase
@@ -89,6 +90,7 @@ class GameWindow:
         self.context_page = 0
         self.choice_rects: dict[int, pygame.Rect] = {}
         self.page_rects: dict[int, pygame.Rect] = {}
+        self.income_picker = IncomePicker()
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
         self.practice_rect = pygame.Rect(0, 0, 0, 0)
@@ -106,10 +108,13 @@ class GameWindow:
 
     def _apply_action(self, index):
         self.game.apply_action(index)
+        self._record_action(index)
+
+    def _record_action(self, event):
         self.opening_odds = False
         self.live_rollouts.changed()
         if self._htn_actions is not None:
-            self._htn_actions.append(index)
+            self._htn_actions.append(event)
 
     def map_position(self, position):
         x, y = self.display.to_logical(position)
@@ -205,7 +210,16 @@ class GameWindow:
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
             )
 
-        self.draw_context_choices(panel, actions if control.is_human else ())
+        self.income_picker.draw(
+            self.screen,
+            self.font,
+            panel,
+            self.game.ordinary_income_choices() if control.is_human else (),
+            self.draw_choice_button,
+        )
+        self.draw_context_choices(
+            panel, actions if control.is_human and not self.income_picker.is_open else ()
+        )
 
     def draw_context_choices(self, panel, actions):
         self.choice_rects.clear()
@@ -791,6 +805,20 @@ class GameWindow:
                 ):
                     position = self.map_position(event.pos)
                     if position[0] < 0:
+                        continue
+                    consumed, income = self.income_picker.click(position, event.button)
+                    if consumed:
+                        if income is None:
+                            page_changed = True
+                        else:
+                            traders, merchants = income
+                            legacy = self.game.ordinary_income_action_index(traders, merchants)
+                            if legacy is not None:
+                                self._apply_action(legacy)
+                            else:
+                                self.game.apply_exact_income(traders, merchants)
+                                self._record_action(("income", traders, merchants))
+                            action_applied = True
                         continue
                     if event.button == 1 and self.practice_rect.collidepoint(position):
                         self.save_practice_position()

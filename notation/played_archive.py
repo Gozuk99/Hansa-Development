@@ -1,11 +1,12 @@
 """Archive an already verified desktop export and its local seat provenance."""
 
-from hashlib import sha256
 import json
+from hashlib import sha256
 from pathlib import Path
 
-from game.action_schema import ACTION_SPACE_SIZE, TILE_TYPES, action_schema_metadata
+from game.action_schema import TILE_TYPES, action_schema_metadata
 from notation.export_file import write_htn
+from notation.recorded_action import valid_recorded_action
 from training.practice_positions import PRACTICE_ROOT
 
 
@@ -51,9 +52,7 @@ def save_played_game(
     if (
         not isinstance(action_trace, tuple)
         or not action_trace
-        or any(
-            type(index) is not int or not 0 <= index < ACTION_SPACE_SIZE for index in action_trace
-        )
+        or any(not valid_recorded_action(event, allow_exact=True) for event in action_trace)
     ):
         raise ValueError("The learning archive needs a valid recorded action trace")
     if initial_favours is not None and (
@@ -79,7 +78,11 @@ def save_played_game(
     if any(item.is_symlink() for item in (path, folder, *folder.parents)):
         raise ValueError("The learning archive cannot use linked paths")
     provenance = {
-        "format": "hansa-played-game-v1",
+        "format": (
+            "hansa-played-game-v1"
+            if all(type(event) is int for event in action_trace)
+            else "hansa-played-game-v2"
+        ),
         "archive_id": identity,
         "htn_sha256": digest,
         "map_num": map_num,

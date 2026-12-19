@@ -85,6 +85,7 @@ checkpoint.
 
 ### Game Controls
 
+- **Custom Income**: choose how many Traders and Merchants to take, then click **Take Income**. The usual Income buttons still work.
 - Route post: left-click to place/displace with a Trader (square); right-click
   for a Merchant (circle).
 - Controlled-route city: left-click to claim an office; right-click to complete

@@ -1,9 +1,8 @@
 """Translate HTN choices into validated interactions on a private analysis game."""
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
-from game.game_info import Game
 from game.action_schema import (
     BONUS_MARKER_PAYMENT_TYPES,
     GREEN_CITY_SLOT_START,
@@ -12,6 +11,7 @@ from game.action_schema import (
     green_city_catalogue,
 )
 from game.game_actions import InvalidActionError
+from game.game_info import Game
 from game.invariants import GameInvariantError, validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import (
@@ -29,7 +29,6 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 from notation.htn import HTNError, Record
 from notation.setup import MARKERS, TILES, city_code, setup
-
 
 _SHAPE = {"t": "square", "m": "circle"}
 _PIECE = {"square": PieceShape.TRADER, "circle": PieceShape.MERCHANT}
@@ -411,10 +410,7 @@ class _Translator:
             if traders == min(player.general_stock_squares, player.bank - merchants):
                 self.apply(IncomeInteraction(merchants))
             else:
-                player.income_action(traders, merchants)
-                game.begin_income_favour_response(player)
-                game.complete_deferred_game_end_if_ready()
-                game.switch_player_if_needed()
+                game.apply_exact_income(traders, merchants)
         elif text[0] in "PD":
             self.place(parts)
         elif text.startswith("M "):

@@ -200,6 +200,10 @@ From the repo root, run this with an actual finished game saved with
 python tools/audit_played_archive.py "training_data/generated/training/played_games/map2/3p/YOUR-GAME.htn"
 ```
 
+A custom human Income amount is replayed so later positions stay exact. It
+does not create an AI-action example when the model has no matching action ID.
+
+
 Choose up to 20 specific HTN files. Each needs the matching JSON file beside
 it. The command verifies the original moves in completed standard games, with
 or without Emperor's Favour, and counts choices made by human seats that
