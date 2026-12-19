@@ -120,6 +120,24 @@ the file changed since you selected it. For example, if game 1 lists offset 7:
 python tools/capture_close_calls.py --evaluation-record game-1.json.gz --after-interactions 7 --expected-archive-sha256 ARCHIVE_SHA256_FROM_LIST --trusted-mature-model mature.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --top 3 --output review-only-close-calls
 ```
 
+To save several close calls for review in one pass, use completed
+evaluation archives with:
+
+```text
+python tools/capture_close_calls.py --save-close-steps --evaluation-record game-1.json.gz --evaluation-record game-2.json.gz --trusted-mature-model mature.pth --engine-revision YOUR_FULL_GIT_SHA --max-q-gap 2 --max-archives 2 --max-inputs 10 --max-states 6
+```
+
+This checks up to two archives and scores up to ten eligible positions per
+archive, keeping at most six total captures, including those already in
+`training_output/review_only_close_calls`. Captures are kept in archive and
+replay order. The report separates positions saved, repeats, invalid saves
+and close calls skipped because storage was full. Once full, scanning
+continues within the scoring limit and repeats can still update counts.
+Each saved position keeps the source archive and action, with no second
+model evaluation. This mode cannot write to the training or evaluation
+datasets, and its source metadata blocks import into managed practice.
+It takes completed evaluation archives, not HTN files.
+
 Duplicate positions keep the source and move from their first capture. Use a
 fresh output directory to save the original move from a specific replay.
 
