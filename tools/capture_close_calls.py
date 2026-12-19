@@ -1,7 +1,7 @@
 """Capture close late-game decisions from trusted saves or a selected replay step."""
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -328,7 +328,7 @@ def list_evaluation_steps(args):
     return steps
 
 
-def scan_evaluations(args, model, *, keep=None):
+def scan_evaluations(args, model, *, keep=None, prefer_closest=False):
     """Score only verified replays, with a separate position budget for each."""
     from ai.observation_encoder import ObservationEncoder
 
@@ -351,21 +351,43 @@ def scan_evaluations(args, model, *, keep=None):
         }
         archives.append(row)
         options = argparse.Namespace(**(vars(args) | {"evaluation_record": path}))
-        try:
-            digest, record, game = _load_completed_evaluation(options)
-            replay_record(record, deepcopy(game), emit=None)
-        except (OSError, ValueError, RuntimeError, EOFError) as error:
-            summary["archives_rejected"] += 1
-            row["error"] = str(error)
-            continue
 
-        def inspect(step, state):
-            reasons = late_game_reasons(
+        def reasons_at(state):
+            return late_game_reasons(
                 state,
                 score_gap=args.score_gap,
                 city_gap=args.city_gap,
                 markers_remaining=args.markers_remaining,
             )
+
+        latest_steps = deque(maxlen=args.max_inputs) if prefer_closest else None
+        eligible_count = 0
+
+        def remember_late_step(step, state):
+            nonlocal eligible_count
+            if reasons_at(state):
+                eligible_count += 1
+                latest_steps.append(step)
+
+        try:
+            digest, record, game = _load_completed_evaluation(options)
+            if prefer_closest:
+                replay_record(
+                    record, deepcopy(game), emit=None, before_interaction=remember_late_step
+                )
+            else:
+                replay_record(record, deepcopy(game), emit=None)
+        except (OSError, ValueError, RuntimeError, EOFError) as error:
+            summary["archives_rejected"] += 1
+            row["error"] = str(error)
+            continue
+
+        chosen_steps = set(latest_steps) if prefer_closest else None
+
+        def inspect(step, state):
+            if chosen_steps is not None and step not in chosen_steps:
+                return
+            reasons = reasons_at(state)
             if not reasons:
                 return
             if row["positions_scored"] >= args.max_inputs:
@@ -412,6 +434,8 @@ def scan_evaluations(args, model, *, keep=None):
             "winner_seats": record["winner_seats"],
         }
         replay_record(record, game, emit=None, before_interaction=inspect)
+        if prefer_closest:
+            row["positions_skipped_at_limit"] = eligible_count - row["positions_scored"]
         summary["positions_scored"] += row["positions_scored"]
         summary["positions_skipped_at_limit"] += row["positions_skipped_at_limit"]
         summary["close_calls"] += len(row["close_calls"])
@@ -425,11 +449,12 @@ def save_evaluation_close_calls(args, model, model_sha256):
         raise ValueError("Review-only output must not redirect to another directory")
     counters = Counter(saved=0, duplicate=0, invalid=0, cap_skipped=0)
     known_positions = {}
+    prefer_closest = getattr(args, "prefer_closest", False)
+    staged = []
     with TemporaryDirectory(prefix="hansa-capture-") as directory:
 
-        def keep(path, digest, record, step, state, ranked):
+        def publish(position, source, ranked):
             try:
-                position = save_game(state, Path(directory) / f"{path.name}-step-{step}.hansa")
                 options = argparse.Namespace(
                     **(vars(args) | {"saves": [position], "output": output})
                 )
@@ -437,24 +462,48 @@ def save_evaluation_close_calls(args, model, model_sha256):
                     options,
                     model,
                     model_sha256,
-                    source_evaluation={
-                        "record": path.name,
-                        "archive_sha256": digest,
-                        "start_sha256": record["start_sha256"],
-                        "after_interactions": step,
-                        "recorded_action_index": record["action_trace"][step],
-                    },
+                    source_evaluation=source,
                     ranked=ranked,
                     known_positions=known_positions,
                 )
             except (OSError, ValueError, RuntimeError) as error:
-                print(f"{path.name} step {step}: {error}", file=sys.stderr)
+                print(
+                    f"{source['record']} step {source['after_interactions']}: {error}",
+                    file=sys.stderr,
+                )
                 counters["invalid"] += 1
                 return
             for key in counters:
                 counters[key] += result[key]
 
-        report = scan_evaluations(args, model, keep=keep)
+        def keep(path, digest, record, step, state, ranked):
+            source = {
+                "record": path.name,
+                "archive_sha256": digest,
+                "start_sha256": record["start_sha256"],
+                "after_interactions": step,
+                "recorded_action_index": record["action_trace"][step],
+            }
+            try:
+                folder = Path(directory)
+                if prefer_closest:
+                    folder = folder / str(len(staged))
+                    folder.mkdir(exist_ok=True)
+                position = save_game(state, folder / f"{path.name}-step-{step}.hansa")
+            except (OSError, ValueError, RuntimeError) as error:
+                print(f"{path.name} step {step}: {error}", file=sys.stderr)
+                counters["invalid"] += 1
+                return
+            if prefer_closest:
+                first, second = ranked["candidates"][:2]
+                gap = first["mean_member_q"] - second["mean_member_q"]
+                staged.append((gap, -step, position, source, ranked))
+            else:
+                publish(position, source, ranked)
+
+        report = scan_evaluations(args, model, keep=keep, prefer_closest=prefer_closest)
+        for _gap, _offset, position, source, ranked in sorted(staged, key=lambda hit: hit[:2]):
+            publish(position, source, ranked)
     report["storage"] = {"directory": str(output), **counters}
     return report
 
@@ -614,6 +663,11 @@ def main(argv=None):
     listing.add_argument("--list-late-steps", action="store_true")
     listing.add_argument("--list-close-steps", action="store_true")
     listing.add_argument("--save-close-steps", action="store_true")
+    parser.add_argument(
+        "--prefer-closest",
+        action="store_true",
+        help="Score the latest eligible steps first and save the smallest top-two gaps",
+    )
     listing.add_argument("--show-capture", type=Path, help="Read one trusted saved capture folder")
     listing.add_argument("--retire-practice", type=Path, help="Retire one active practice save")
     parser.add_argument(
@@ -650,6 +704,8 @@ def main(argv=None):
         help="Max captures in the output directory, or max new practice positions",
     )
     args = parser.parse_args(argv)
+    if args.prefer_closest and not args.save_close_steps:
+        parser.error("--prefer-closest requires --save-close-steps")
     if args.retire_practice is not None:
         if (
             args.saves
