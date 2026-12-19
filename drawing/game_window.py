@@ -557,13 +557,13 @@ class GameWindow:
                 if rect.collidepoint(position) and action in legal_actions:
                     return action
 
-        if button == 1:
+        if button == 1 and self.game.turn_phase == TurnPhase.ACTIONS:
             upgrade_action = self._upgrade_action_for_click(position, legal_actions)
             if upgrade_action is not None:
                 return upgrade_action
 
-        # Drawn pixels beat invisible hit margins. Resolve geometry before legality
-        # so an unavailable post cannot redirect a click to its neighbor.
+        # Pick the topmost painted post; only margins use center distance.
+        # Resolve geometry before legality so an unavailable post cannot redirect a click.
         nearest_post = None
         post_priority = (True, math.inf)
         post_index = 0
@@ -572,7 +572,8 @@ class GameWindow:
                 dx = position[0] - post.pos[0]
                 dy = position[1] - post.pos[1]
                 if abs(dx) <= 24 and abs(dy) <= 24:
-                    priority = (not post_covers_pixel(post, position), dx * dx + dy * dy)
+                    painted = post_covers_pixel(post, position)
+                    priority = (not painted, -post_index if painted else dx * dx + dy * dy)
                     if priority < post_priority:
                         nearest_post = post_index, route_index
                         post_priority = priority
