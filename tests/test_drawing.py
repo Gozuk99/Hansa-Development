@@ -158,7 +158,7 @@ class DrawingTests(unittest.TestCase):
         quit_window = pygame.event.Event(pygame.QUIT)
         for events, picker_calls, starts_game in (
             ((start, load, cancel_key, start), 0, True),
-            ((load, start), 1, True),  # Cancelled native picker leaves the menu usable.
+            ((load, start, quit_window), 1, False),  # Ignore queued activation after the picker.
             ((start, quit_window), 0, False),
         ):
             with self.subTest(events=events):
@@ -199,12 +199,12 @@ class DrawingTests(unittest.TestCase):
         for button, point in (
             (3, load),
             (2, load),
-            (1, load),
             (2, marker),
             (4, marker),
             (5, marker),
             (3, marker),
             (1, marker),
+            (1, load),
         ):
             pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, button=button, pos=point))
         pygame.event.post(pygame.event.Event(pygame.QUIT))

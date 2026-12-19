@@ -105,7 +105,15 @@ def phase_prompt(game) -> str:
         TurnPhase.TURN_COMPLETE: "Use an optional marker or finish the turn",
         TurnPhase.GAME_OVER: "Game over",
     }
-    return prompts[game.turn_phase]
+    phase = game.turn_phase
+    prompt = prompts[phase]
+    if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
+        held = game.players[game.active_player].holding_pieces
+        if held:
+            shape = {"square": "Trader", "circle": "Merchant"}.get(held[0][0])
+            if shape is not None:
+                return f"{prompt}. Next placement: {shape} ({len(held)} held)"
+    return prompt
 
 
 def action_label(index: int, game=None) -> str:
