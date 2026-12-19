@@ -14,6 +14,7 @@ from game.action_schema import (
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
+    IncomeInteraction,
     PieceShape,
     PostInteraction,
     RouteInteraction,
@@ -49,6 +50,20 @@ def _outcomes(game, actions, stopped, can_expand, *, empty_green_only=False):
         trial.apply_structured_action(action)
         if trial.rng.getstate() != random_state:
             return None
+    # A sole legal Tribute payout is forced, not a choice for the opponent.
+    while trial.turn_phase is TurnPhase.TRIBUTE_INCOME_RESPONSE:
+        if stopped() or trial.current_player_index != seat:
+            return
+        responses = trial.get_legal_actions()
+        if len(responses) != 1 or not isinstance(responses[0], IncomeInteraction):
+            return
+        if not can_expand():
+            return
+        response = responses[0]
+        trial.apply_structured_action(response)
+        if trial.rng.getstate() != random_state:
+            return
+        actions = (*actions, response)
     # This Map 2 choice belongs to the player who just claimed, not a defender.
     if (
         trial.current_player_index == seat
