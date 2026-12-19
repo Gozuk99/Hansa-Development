@@ -386,6 +386,9 @@ class _Translator:
         if text.startswith("("):
             return self.response(text)
         if text.startswith("*"):
+            if game.turn_phase == TurnPhase.ACTIONS and game.replace_bonus_marker:
+                # A recorded replacement confirms the player stopped taking actions.
+                game.current_player.forfeit_remaining_actions()
             _require(game.turn_phase == TurnPhase.REPLACE_BONUS_MARKERS, "No replacements pending")
             if not game.current_player.ending_turn:
                 self.apply(ControlInteraction(1))

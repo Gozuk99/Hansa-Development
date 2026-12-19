@@ -239,13 +239,6 @@ class _Promo(_Translator):
         game = self.game
         if game.pending_tribute_income_owners:
             return self._tribute_receipt(text)
-        if (
-            text.startswith("*")
-            and game.turn_phase == TurnPhase.ACTIONS
-            and game.replace_bonus_marker
-        ):
-            # A written placement is an explicit end-of-turn record, even at EOF.
-            game.current_player.forfeit_remaining_actions()
         if text.startswith("Pt ") or text.startswith("Pm "):
             return self._placement(text)
         if text.startswith(("B TR", "B BL", "B XB")):
