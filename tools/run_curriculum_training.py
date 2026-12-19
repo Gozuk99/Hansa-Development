@@ -21,9 +21,12 @@ from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
     CurriculumConfig,
+    CurriculumRunError,
     PromotionCriteria,
     verify_completed_backup,
 )
+from training.isolated_outputs import require_isolated_outputs  # noqa: E402
+from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
 
@@ -99,6 +102,16 @@ def parse_args(argv=None):
         type=Path,
         help="Original completed backup folder for verifying a new opening experiment copy",
     )
+    parser.add_argument(
+        "--mixed-positions",
+        type=Path,
+        help="JSON list of 125 managed practice files for an isolated 250/250 run",
+    )
+    parser.add_argument(
+        "--mixed-backup",
+        type=Path,
+        help="Original verified completed backup folder for the first mixed run",
+    )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
         "--playable-model",
@@ -165,30 +178,10 @@ def _same_output(left, right):
 
 
 def _require_opening_output_copies(paths):
-    """Reject writes into original backups, including when resuming without flags."""
-    backup_root = (DEFAULT_DIRECTORY.parent / "backups").resolve()
-    for path in paths:
-        original = path.absolute()
-        resolved = original.resolve()
-        if any(parent.is_symlink() for parent in (original, *original.parents)) or (
-            resolved.is_file() and resolved.stat().st_nlink != 1
-        ):
-            raise SystemExit(f"Use a separate experiment copy, not a link: {path}")
-        if resolved.is_relative_to(backup_root):
-            raise SystemExit(f"Do not write into the original backup folder: {path}")
-        for parent in (resolved, *resolved.parents):
-            marker = parent / "metadata.json"
-            if not marker.is_file():
-                continue
-            try:
-                metadata = json.loads(marker.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(metadata, dict) and metadata.get("backup_kind") in (
-                "completed_batch",
-                "training_milestone",
-            ):
-                raise SystemExit(f"Do not write into the original backup folder: {path}")
+    try:
+        require_isolated_outputs(paths, backup_root=DEFAULT_DIRECTORY.parent / "backups")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
 
 
 def _verify_opening_backup_copy(backup, files):
@@ -217,8 +210,99 @@ def _verify_opening_backup_copy(backup, files):
         raise SystemExit(f"Cannot start opening experiment: {error}") from error
 
 
+def _curriculum_config(args):
+    zero_epsilon_fractions = tuple(
+        (
+            maturity,
+            (
+                args.zero_epsilon_training_percentage
+                if args.zero_epsilon_training_percentage is not None
+                else getattr(args, f"{maturity}_zero_epsilon_training_percentage")
+            )
+            / 100,
+        )
+        for maturity, _fraction in DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS
+    )
+    return CurriculumConfig(
+        iterations=args.batch,
+        training_games_per_batch=args.iterations,
+        evaluation_games_per_batch=1,
+        update_batch_size=args.batch_size,
+        retry_limit=args.retry_limit,
+        opening_upgrade_bonus=args.opening_upgrade_bonus,
+        seed=args.seed,
+        zero_epsilon_training_fractions=zero_epsilon_fractions,
+        promotion=PromotionCriteria(
+            maximum_unfinished_rate=args.maximum_unfinished_rate,
+            minimum_evaluation_completion_rate=args.minimum_evaluation_completion,
+            require_tier_one_advantage=not args.skip_tier_one_promotion_check,
+            loss_tolerance=args.loss_tolerance,
+            rolling_loss_window=args.rolling_loss_window,
+        ),
+    )
+
+
+def _mixed_experiment(args):
+    if args.csv is not None or args.playable_model is not None:
+        raise ValueError(
+            "Omit --csv and --playable-model; mixed training uses the copies beside its checkpoint"
+        )
+    if args.checkpoint.name != "training_checkpoint.pth":
+        raise ValueError("Choose the experiment copy named training_checkpoint.pth")
+    if any(
+        (
+            args.learn_opening_placement,
+            args.opening_backup,
+            args.opening_upgrade_bonus,
+            args.shadow_filter_audit,
+        )
+    ):
+        raise ValueError("Start the mixed run without other experimental switches")
+    plan_file = args.mixed_positions
+    sources = json.loads(plan_file.read_text(encoding="utf-8"))
+    if not isinstance(sources, list) or not all(
+        isinstance(path, str) and path.strip() for path in sources
+    ):
+        raise ValueError("The positions file must be an ordered JSON list of saved game paths")
+    runner = MixedBatchRunner(
+        _curriculum_config(args),
+        experiment_root=args.checkpoint.absolute().parent,
+        positions=tuple(plan_file.parent / path for path in sources),
+        evaluation_suite_directory=args.evaluation_suite,
+        completed_backup=args.mixed_backup,
+        progress_callback=print,
+        write_evaluation_records=not args.no_evaluation_records,
+        stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
+    )
+    runner.trainer.config = replace(
+        runner.trainer.config, detailed_profiling=args.detailed_profiling
+    )
+    try:
+        runner.run()
+    except CurriculumRunError as error:
+        raise ValueError(
+            f"{error}. Restart in a new experiment folder using copies from "
+            "the last verified completed backup and the same positions list."
+        ) from error
+    if runner.stopped_after_evaluation:
+        print(
+            "Evaluation finished during the scheduled sleep window. Experiment progress is saved."
+        )
+        sleep_computer()
+    else:
+        print("Mixed training complete. The regular playable model was not changed.")
+    return 0
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.mixed_positions is not None:
+        try:
+            return _mixed_experiment(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Cannot run mixed training: {error}") from error
+    if args.mixed_backup is not None:
+        raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
     if args.opening_upgrade_bonus and (default_run or not checkpoint.is_file()):
@@ -331,35 +415,7 @@ def main(argv=None):
             ),
         )
 
-    zero_epsilon_fractions = tuple(
-        (
-            maturity,
-            (
-                args.zero_epsilon_training_percentage
-                if args.zero_epsilon_training_percentage is not None
-                else getattr(args, f"{maturity}_zero_epsilon_training_percentage")
-            )
-            / 100,
-        )
-        for maturity, _fraction in DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS
-    )
-    config = CurriculumConfig(
-        iterations=args.batch,
-        training_games_per_batch=args.iterations,
-        evaluation_games_per_batch=1,
-        update_batch_size=args.batch_size,
-        retry_limit=args.retry_limit,
-        opening_upgrade_bonus=args.opening_upgrade_bonus,
-        seed=args.seed,
-        zero_epsilon_training_fractions=zero_epsilon_fractions,
-        promotion=PromotionCriteria(
-            maximum_unfinished_rate=args.maximum_unfinished_rate,
-            minimum_evaluation_completion_rate=args.minimum_evaluation_completion,
-            require_tier_one_advantage=not args.skip_tier_one_promotion_check,
-            loss_tolerance=args.loss_tolerance,
-            rolling_loss_window=args.rolling_loss_window,
-        ),
-    )
+    config = _curriculum_config(args)
     runner = BalancedCurriculumRunner(
         trainer,
         config,
@@ -390,7 +446,8 @@ def main(argv=None):
         "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
         "Zero-epsilon by maturity: "
         + ", ".join(
-            f"{maturity} {fraction * 100:g}%" for maturity, fraction in zero_epsilon_fractions
+            f"{maturity} {fraction * 100:g}%"
+            for maturity, fraction in config.zero_epsilon_training_fractions
         )
         + ".\n"
         f"Latest loss: {trainer.progress.last_loss}.\n"
