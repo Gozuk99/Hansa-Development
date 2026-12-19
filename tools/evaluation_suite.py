@@ -5,6 +5,19 @@ import json
 from pathlib import Path
 
 
+ACTIVE_EVALUATION_SETS = frozenset(("mid_late_end", "fresh"))
+EVALUATION_STRATA = tuple((board, seats) for board in (1, 2, 3) for seats in (3, 4, 5))
+
+
+def active_evaluation_entries(entries):
+    """Keep current evaluation sets in manifest order, including legacy entries."""
+    return [
+        entry
+        for entry in entries
+        if entry.get("evaluation_set", "mid_late_end") in ACTIVE_EVALUATION_SETS
+    ]
+
+
 def suite_fingerprint(directory, entries):
     """Hash the selected manifest and its artifacts in lineage's recorded order."""
     root = Path(directory).resolve()

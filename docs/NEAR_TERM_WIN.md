@@ -64,10 +64,10 @@ The following examples use three players, Move4, and `max_attempts=1`:
 | Eastern Hanseatic League | Bonus markers | 0 | Braunsberg–Allenstein |
 | Eastern Hanseatic League | Full cities | 5 | Brandenburg–Berlin-Cölln |
 | Britannia | Score | 2 | Conway–Montgomery (Wales) |
+| Britannia | Bonus markers | 88 | Coventry–Nottingham |
 | Britannia | Full cities | 30 | Coventry–Cardiff |
 
-These are verified examples, not a guarantee for every seed. There is no
-verified Britannia bonus-marker example yet.
+These are verified examples, not a guarantee for every seed.
 
 ### Positions the existing training rules allow
 

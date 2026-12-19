@@ -71,6 +71,38 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "distinct winning seat numbers"):
                     report(rows, "v9", "T0")
 
+    def test_holdout_rejects_unknown_completion_even_with_plausible_winners(self):
+        fixture = {
+            "seed": 42,
+            "map_num": 1,
+            "player_count": 3,
+            "evaluation_set": "fresh",
+        }
+        rows = self.pair("fresh", [12, 9, 6], [6, 19, 8])
+        for row in rows:
+            row.update(
+                evaluation_set="fresh",
+                scenario="",
+                retry_count="0",
+                action_seed=str(lineage_action_seed(42, 0)),
+            )
+        for reason in ("", "aborted_unknown", "20_points+error", "20_points+20_points"):
+            with self.subTest(reason=reason):
+                rows[1]["completion_reason"] = reason
+                result = report(rows, "v9", "T0", expected={"fresh": fixture})
+                self.assertFalse(result["coverage_complete"])
+                self.assertEqual(result["complete_pairs"], 0)
+                self.assertIsNone(result["mean_current_win_share"])
+                self.assertEqual(
+                    result["incomplete_pairs_by_reason"],
+                    [{"reasons": ["unknown"], "pairs": 1, "states": ["fresh"]}],
+                )
+        for reason in ("normal", "bonus_markers_exhausted", "full_cities", "20_points+full_cities"):
+            with self.subTest(reason=reason):
+                rows[1]["completion_reason"] = reason
+                result = report(rows, "v9", "T0", expected={"fresh": fixture})
+                self.assertTrue(result["coverage_complete"])
+
     def test_incomplete_mirror_excludes_both_games_and_reports_coverage(self):
         complete = self.pair("complete", [12, 12, 6], [9, 21, 15])
         cutoff = self.pair("cutoff", [100, 10, 95], [2, 80, 3])

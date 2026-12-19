@@ -22,13 +22,13 @@ from game.game_runner import (  # noqa: E402
 from game.invariants import validate_game  # noqa: E402
 from game.persistence import load_game, save_game  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
-from tools.evaluation_suite import suite_fingerprint  # noqa: E402
+from tools.evaluation_suite import EVALUATION_STRATA, suite_fingerprint  # noqa: E402
 from training.near_term_win import generate_near_term_win  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.targeted_state_generator import StateGenerationError  # noqa: E402
 
 MONITORING = ROOT / "training_data/generated/evaluation/manifest.json"
-STRATA = {(board, seats) for board in (1, 2, 3) for seats in (3, 4, 5)}
+STRATA = set(EVALUATION_STRATA)
 
 
 def validate_plan(plan, monitoring_seeds, *, synthetic_endgame=False):

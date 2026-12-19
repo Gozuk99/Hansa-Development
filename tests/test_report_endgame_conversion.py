@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
+from game.loaded_state_validation import validate_loaded_game
 from game.persistence import save_game
 from game.structured_actions import CityInteraction, RouteInteraction
 from tests.test_tactical_green_city import fixture as green_city_fixture
@@ -170,6 +171,34 @@ class ReportEndgameConversionTests(unittest.TestCase):
                 self.assertEqual(result["paid_actions_after_start"], 2)
                 self.assertEqual(result["ending_triggers"], [trigger])
                 self.assertEqual(result["winner_seats"], [result["starting_seat"]])
+
+    def test_britannia_win_requires_collecting_the_final_marker(self):
+        witness = generate_near_term_win(
+            88, map_num=3, ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1
+        )
+        start = witness.game
+        self.assertEqual(start.projected_scores(), (32, 29, 32))
+        self.assertFalse(start.selected_map.bonus_marker_pool)
+        route = start.selected_map.routes[witness.target_route_slot]
+        self.assertEqual([city.name for city in route.cities], ["Coventry", "Nottingham"])
+
+        record = record_from_actions(start, witness.action_indices)
+        result = conversion_result(record, deepcopy(start))
+        self.assertEqual(result["status"], "converted")
+        self.assertEqual(result["paid_actions_after_start"], 2)
+        self.assertEqual(result["ending_triggers"], ["bonus_markers"])
+        self.assertEqual(result["winner_seats"], [1])
+        self.assertEqual(record["scores"], [33, 29, 32])
+
+        start.selected_map.bonus_marker_pool.append(route.bonus_marker.type)
+        route.bonus_marker = None
+        route.has_bonus_marker = False
+        validate_loaded_game(start)
+        record = record_from_actions(start, witness.action_indices)
+        result = conversion_result(record, start)
+        self.assertEqual(result["status"], "unfinished")
+        self.assertEqual(result["ending_triggers"], [])
+        self.assertEqual(result["winner_seats"], [])
 
     def test_claiming_points_without_filling_the_last_city_is_unfinished(self):
         witness = self.position(8, EndingCondition.NEAR_COMPLETED_CITIES)

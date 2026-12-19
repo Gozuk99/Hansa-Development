@@ -29,15 +29,16 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.evaluation_suite import matches_lineage_mirrors, suite_fingerprint  # noqa: E402
+from tools.evaluation_suite import (  # noqa: E402
+    EVALUATION_STRATA,
+    active_evaluation_entries,
+    matches_lineage_mirrors,
+    suite_fingerprint,
+)
 
 
 def _suite_identity(manifest):
-    entries = [
-        entry
-        for entry in json.loads(manifest.read_text(encoding="utf-8"))
-        if entry.get("evaluation_set", "mid_late_end") in {"fresh", "mid_late_end"}
-    ]
+    entries = active_evaluation_entries(json.loads(manifest.read_text(encoding="utf-8")))
     fingerprint, saves = suite_fingerprint(manifest.resolve().parent, entries)
     return entries, fingerprint, {entry["seed"] for entry in entries}, saves
 
@@ -54,7 +55,7 @@ def holdout_plan(manifest, monitoring_manifest, run_config):
     if not len(entries) == len(expected) == len(seeds) == len(game_hashes):
         raise ValueError("Holdout must not reuse fixture names, seeds or saves")
     strata = {(entry["map_num"], entry["player_count"]) for entry in entries}
-    if strata != {(map_num, players) for map_num in (1, 2, 3) for players in (3, 4, 5)}:
+    if strata != set(EVALUATION_STRATA):
         raise ValueError("Holdout must cover all nine map/player-count combinations")
     config = json.loads(run_config.read_text(encoding="utf-8"))
     if config.get("evaluation_suite_sha256") != fingerprint or "head_to_head_limit" not in config:
@@ -83,6 +84,7 @@ def _length_summary(lengths, *, show_statistics=True):
     }
 
 
+_COMPLETED_END_CONDITIONS = {"20_points", "bonus_markers_exhausted", "full_cities"}
 _INCOMPLETE_REASONS = {"action_limit", "engine_dead_end", "no_replacement_route"}
 
 
@@ -92,6 +94,14 @@ def _incomplete_reasons(pair):
         reason = row["completion_reason"]
         if reason in _INCOMPLETE_REASONS:
             reasons.add(reason)
+            continue
+        conditions = reason.split("+") if reason else ()
+        if reason != "normal" and (
+            not conditions
+            or len(conditions) != len(set(conditions))
+            or not _COMPLETED_END_CONDITIONS.issuperset(conditions)
+        ):
+            reasons.add("unknown")
             continue
         try:
             winners = json.loads(row["winner_players"])

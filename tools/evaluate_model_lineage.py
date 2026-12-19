@@ -30,16 +30,14 @@ from game.persistence import save_game  # noqa: E402
 from tools.evaluation_suite import (  # noqa: E402
     ACTION_SEED_OFFSET as ACTION_SEED_OFFSET,
     EVALUATION_RETRY_LIMIT,
+    active_evaluation_entries,
     lineage_action_seed,
     matches_lineage_mirrors,
     mirrored_seat_ownership as mirrored_seat_ownership,
     suite_fingerprint,
 )
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
-from training.curriculum import (  # noqa: E402
-    ACTIVE_EVALUATION_SETS,
-    CurriculumConfig,
-)
+from training.curriculum import CurriculumConfig  # noqa: E402
 from training.self_play import (  # noqa: E402
     IncompleteGameError,
     PolicyTier,
@@ -210,11 +208,7 @@ def discover_models(archive_directory, current_model, *, model_loader=_load_mode
 def load_evaluation_manifest(directory, *, limit=None):
     manifest_path = Path(directory) / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    entries = tuple(
-        entry
-        for entry in manifest
-        if entry.get("evaluation_set", "mid_late_end") in ACTIVE_EVALUATION_SETS
-    )
+    entries = tuple(active_evaluation_entries(manifest))
     return entries if limit is None else entries[:limit]
 
 
