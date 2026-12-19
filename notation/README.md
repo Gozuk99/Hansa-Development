@@ -130,7 +130,9 @@ all selected events on the displayed map and player count, not the chance of
 the event in a particular game. **Winner city control** shows how often an
 official winner controlled each city at the end, out of all matching games.
 If the game has co-winners, either winner can count, once per city per game.
-Switching layers does not rescan the folder.
+The footer also shows the average final score per player for the displayed
+map, player count, and tile filter. Switching layers or changing filters does
+not rescan the folder.
 Filters use supported, unique completed games only. The tiles filter means
 the Emperor's Favour module was enabled, not that a player bought a tile.
 Mission Card and experimental promo replays are not counted in this view.

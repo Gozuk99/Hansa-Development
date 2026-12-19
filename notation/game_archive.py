@@ -23,6 +23,7 @@ class CompletedGame:
     displaced_routes: tuple[tuple[str, int], ...]
     claimed_routes: tuple[tuple[str, int], ...] = ()
     winner_cities: tuple[str, ...] = ()
+    final_scores: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,15 @@ class GameArchive:
             tuple((map_num, route, count) for (map_num, route), count in sorted(counts.items())),
         )
 
+    def average_final_score(self, query: GameFilter):
+        """Return the mean per player across matching completed games."""
+        total = seats = 0
+        for game in self.games:
+            if query.matches(game):
+                total += sum(game.final_scores)
+                seats += len(game.final_scores)
+        return total / seats if seats else None
+
     def winner_city_rates(self, query: GameFilter):
         """Return matching games and city control rates, with a denominator per map."""
         games_by_map = Counter()
@@ -133,6 +143,7 @@ def _completed_facts(record, game):
                 if city.determine_controller() in winners
             )
         ),
+        final_scores=tuple(player.final_score for player in game.players),
     )
 
 
