@@ -283,6 +283,7 @@ class TrainingConfig:
     shadow_filter_audit_enabled: bool = False
     pointless_move_attribution_audit_enabled: bool = True
     income_penalty_scale: float = 100.0
+    opening_placement_preference: bool = False
     policy_loss_weight: float = 1.0
     policy_head_lr_multiplier: float = 1.0
     policy_return_scale: float = 1_000.0
@@ -403,6 +404,8 @@ class TrainingDecision:
     pointless_final_placement_type: str | None = None
     pointless_final_placement_piece_count: int = 0
     forced_map2_opening: bool = False
+    opening_placement_groups: tuple[tuple[int, ...], ...] = ()
+    opening_income_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1854,6 +1857,37 @@ def training_action_mask(
                 mask[index] = False
     # The legacy stock filter can fall back to Move; opening rules never do.
     return mask if opening or mask.any() else original_mask
+
+
+def opening_preference_choices(game, base_mask, post_contexts):
+    """Collect app-equivalent placement groups and all legal Income choices."""
+    indices = _action_index_tuple(base_mask.nonzero(as_tuple=False).flatten())
+    placements = []
+    incomes = []
+    for index in indices:
+        action = _ACTIONS_BY_INDEX[index]
+        if isinstance(action, IncomeInteraction):
+            incomes.append(index)
+        elif (
+            isinstance(action, PostInteraction) and post_contexts[action.post_slot][2].owner is None
+        ):
+            placements.append(index)
+    groups = action_phase_selection_groups(game, placements, post_contexts)
+    return groups or tuple((index,) for index in placements), tuple(incomes)
+
+
+def opening_preference_penalty(q_values, placement_groups, incomes):
+    """Lower Income above the second-ranked placement without moving that target."""
+    widest = max(map(len, placement_groups))
+    indices = [tuple(group) + (group[0],) * (widest - len(group)) for group in placement_groups]
+    sizes = q_values.new_tensor([len(group) for group in placement_groups])
+    keep = torch.arange(widest, device=q_values.device) < sizes[:, None]
+    with torch.no_grad():
+        placement_scores = (q_values[torch.as_tensor(indices, device=q_values.device)] * keep).sum(
+            dim=1
+        ) / sizes
+        second_best = placement_scores.topk(2).values[1]
+    return (q_values[list(incomes)] - second_best + 1.0).clamp_min(0).mean()
 
 
 def assign_reward_to_go(decisions, terminal_rewards, gamma):
@@ -3889,6 +3923,17 @@ class SelfPlayTrainer:
             else NORMAL_EXPLORATION_MODE
         )
         decisions = []
+        opening_seen = set()
+        teach_opening = (
+            self.config.opening_placement_preference
+            and restrict_fresh_opening
+            and not evaluation
+            and not saved_practice
+            and map2_practice_first_action is None
+            and game.turn_number == 1
+            and game.turn_phase is TurnPhase.ACTIONS
+            and not any(route.has_tradesmen() for route in game.selected_map.routes)
+        )
         action_trace = []
         game_end_trigger_player = None
         pending_disruption = None
@@ -4082,6 +4127,20 @@ class SelfPlayTrainer:
                         inference_seconds += perf_counter() - inference_started
                         selection_started = perf_counter()
                     tier = seat_tiers[observation.observer_index]
+                    opening_placement_groups, opening_income_indices = (), ()
+                    if (
+                        teach_opening
+                        and game.round_number == 1
+                        and game.turn_phase is TurnPhase.ACTIONS
+                        and game.current_player.paid_actions_spent_this_turn == 0
+                        and observation.observer_index not in opening_seen
+                    ):
+                        opening_seen.add(observation.observer_index)
+                        opening_placement_groups, opening_income_indices = (
+                            opening_preference_choices(
+                                game, observation.legal_action_mask, post_contexts
+                            )
+                        )
                     training_legal_action_mask = mask
                     training_semantic_action_groups = None
                     case_a_pickup_action_groups = ()
@@ -4957,6 +5016,8 @@ class SelfPlayTrainer:
                             group for group in training_semantic_action_groups if len(group) > 1
                         ),
                         forced_map2_opening=forced_opening,
+                        opening_placement_groups=opening_placement_groups,
+                        opening_income_indices=opening_income_indices,
                         receives_terminal_credit=not (
                             starts_normal_move or normal_move_in_progress
                         ),
@@ -5425,6 +5486,18 @@ class SelfPlayTrainer:
             if base_q_effective_sample_count
             else model_outputs.q_values.sum() * 0.0
         )
+        if self.config.opening_placement_preference:
+            penalties = [
+                opening_preference_penalty(
+                    values, sample.opening_placement_groups, sample.opening_income_indices
+                )
+                for values, sample in zip(model_outputs.q_values, batch)
+                if len(sample.opening_placement_groups) >= 2 and sample.opening_income_indices
+            ]
+            if penalties:
+                base_q_loss = (
+                    base_q_loss + 0.1 * torch.stack(penalties).sum() / base_q_effective_sample_count
+                )
         case_a_result = case_a_family_ranking_loss(model_outputs.q_values, batch)
         continuation_result = move_continuation_family_ranking_loss(
             model_outputs.q_values,

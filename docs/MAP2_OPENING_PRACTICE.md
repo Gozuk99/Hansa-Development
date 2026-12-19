@@ -57,3 +57,32 @@ This update is in memory only. It bypasses the curriculum runner's CSV,
 batch, and evaluation tracking. Do not save, overwrite, promote, or resume
 a production model from this experiment. A real training run needs a
 separate, verified path that records this practice lineage.
+
+## Teach placement without playing Income
+
+To try the opening preference, copy **both** `training_checkpoint.pth`
+and `results.csv` from the **same completed batch backup** into a separate
+experiment folder. Don't copy a live checkpoint mid-batch, or point the
+experiment at the live results file. For example:
+
+```powershell
+python tools/run_curriculum_training.py --checkpoint opening-test/training_checkpoint.pth --csv opening-test/results.csv --learn-opening-placement --iterations 500 --batch 1
+```
+
+Keep the same curriculum settings as the original run (for example, use
+the same `--batch-size`, seed, exploration percentages, and promotion
+settings if you changed their defaults). Leave out `--playable-model` to
+keep the experiment's playable model separate from your current model.
+The checkpoint and copied CSV must match. The setting stays enabled when
+you resume that copy, even if you omit `--learn-opening-placement`.
+The default run is unchanged.
+
+The first-round mask still applies. On each seat’s first normal choice in a
+fresh training game, the experiment gives a small amount of feedback when
+Income scores at or above either of the two highest-ranked legal placement
+choices. Equivalent posts count as one choice. The placement scores are used
+as a reference, not as labels for good routes. The experiment does not force
+an Income move, change game rewards, or add feedback to later turns.
+
+Test a candidate on new opening boards with Income legal and check regular
+evaluation results before replacing your playable model.

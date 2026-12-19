@@ -1,14 +1,23 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import torch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import post_contexts_by_slot
 from game.game_runner import create_headless_game
 from game.structured_actions import IncomeInteraction, PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from tests.test_map2_opening_practice import FrozenOpeningQ
-from training.self_play import SelfPlayTrainer, TrainingConfig, training_action_mask
+from training.self_play import (
+    SelfPlayTrainer,
+    TrainingConfig,
+    TrainingDecision,
+    opening_preference_choices,
+    opening_preference_penalty,
+    training_action_mask,
+)
 
 
 def legal_action_mask(game):
@@ -156,3 +165,107 @@ class FreshTrainingOpeningTests(unittest.TestCase):
                     ).action_trace
                 self.assertEqual(trace[0] == income, expect_income)
                 self.assertEqual(income in select.call_args.args[1], expect_income)
+
+
+class OpeningPlacementPreferenceTests(unittest.TestCase):
+    def test_income_and_distinct_placements_come_from_original_mask(self):
+        game = create_headless_game(1, 3, seed=124)
+        legal = legal_action_mask(game)
+        groups, incomes = opening_preference_choices(game, legal, post_contexts_by_slot(game))
+        self.assertGreater(len(groups), 2)
+        self.assertTrue(any(len(group) > 1 for group in groups))
+        self.assertEqual(
+            incomes,
+            tuple(
+                index
+                for index in legal.nonzero().flatten().tolist()
+                if isinstance(DEFAULT_ACTION_CODEC.decode(index), IncomeInteraction)
+            ),
+        )
+        self.assertTrue(incomes)
+        restricted = training_action_mask(
+            game, restrict_fresh_opening=True, disable_move_action=False
+        )
+        self.assertTrue(all(not restricted[index] for index in incomes))
+
+    def test_only_income_scores_receive_direct_feedback(self):
+        scores = torch.tensor([5.0, 5.0, 4.0, 3.0, 7.0, 2.0], requires_grad=True)
+        loss = opening_preference_penalty(scores, ((0, 1), (2,), (3,)), (4, 5))
+        loss.backward()
+        self.assertEqual(scores.grad.tolist(), [0, 0, 0, 0, 0.5, 0])
+        with torch.no_grad():
+            scores[4] = 2
+        self.assertEqual(opening_preference_penalty(scores, ((0, 1), (2,), (3,)), (4, 5)), 0)
+
+    def test_actual_optimizer_path_moves_income_not_placements(self):
+        model = FrozenOpeningQ()
+        with torch.no_grad():
+            model.scores[7:9] = 3
+        legal = torch.zeros_like(model.scores, dtype=torch.bool)
+        legal[0:4] = True
+        decision = TrainingDecision(
+            torch.zeros(1),
+            legal,
+            0,
+            0,
+            (0.0, 0.0, 0.0),
+            0.0,
+            1,
+            0.0,
+            2,
+            False,
+            1,
+            4,
+            reward_to_go=0.0,
+            opening_placement_groups=((0, 1), (2,), (3,)),
+            opening_income_indices=(7, 8),
+        )
+        config = TrainingConfig(policy_loss_weight=0.0, opening_placement_preference=True)
+        trainer = SelfPlayTrainer(model, config)
+        before = model.scores.detach().clone()
+        trainer._optimize_effective_batch([decision], microbatch_size=1)
+        self.assertTrue(torch.all(model.scores[7:9] < before[7:9]))
+        self.assertTrue(torch.equal(model.scores[:4], before[:4]))
+        with torch.no_grad():
+            model.scores.copy_(before)
+        off = SelfPlayTrainer(model, replace(config, opening_placement_preference=False))
+        off._optimize_effective_batch([decision], microbatch_size=1)
+        self.assertTrue(torch.equal(model.scores, before))
+
+    def test_collect_only_once_per_seat_in_fresh_round_one(self):
+        for enabled, evaluation, restrict, saved_rank, expected in (
+            (True, False, True, None, [1, 2, 3]),
+            (False, False, True, None, []),
+            (True, True, True, None, []),
+            (True, False, False, None, []),
+            (True, False, True, 1, []),
+        ):
+            with self.subTest(
+                enabled=enabled, evaluation=evaluation, restrict=restrict, saved_rank=saved_rank
+            ):
+                trainer = SelfPlayTrainer(
+                    FrozenOpeningQ(),
+                    TrainingConfig(max_actions=20, opening_placement_preference=enabled),
+                )
+                game = create_headless_game(1, 3, seed=124)
+                observed = []
+
+                def capture(game, *args):
+                    self.assertEqual(game.round_number, 1)
+                    self.assertEqual(game.current_player.paid_actions_spent_this_turn, 0)
+                    self.assertIs(game.turn_phase, TurnPhase.ACTIONS)
+                    observed.append(game.current_player.order)
+                    return opening_preference_choices(game, *args)
+
+                with (
+                    patch("training.self_play.load_game", return_value=game),
+                    patch("training.self_play.opening_preference_choices", side_effect=capture),
+                ):
+                    trainer.collect_game(
+                        game if saved_rank else "synthetic",
+                        evaluation=evaluation,
+                        capture_action_limit=True,
+                        restrict_fresh_opening=restrict,
+                        saved_practice_rank=saved_rank,
+                    )
+                self.assertEqual(observed, expected)
