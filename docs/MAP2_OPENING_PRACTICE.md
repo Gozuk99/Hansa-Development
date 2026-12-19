@@ -60,21 +60,23 @@ separate, verified path that records this practice lineage.
 
 ## Teach placement without playing Income
 
-To try the opening preference, copy **both** `training_checkpoint.pth`
-and `results.csv` from the **same completed batch backup** into a separate
-experiment folder. Don't copy a live checkpoint mid-batch, or point the
-experiment at the live results file. For example:
+To try the opening preference, copy **all three files** from the **same
+completed batch backup** into a separate experiment folder:
+`training_checkpoint.pth`, `results.csv`, and `hansa_nn_model.pth`.
+The backup folder also contains `metadata.json`; leave the original backup
+intact so the command can verify all three copies. Don't use the live
+checkpoint, results, or playable model.
 
 ```powershell
-python tools/run_curriculum_training.py --checkpoint opening-test/training_checkpoint.pth --csv opening-test/results.csv --learn-opening-placement --iterations 500 --batch 1
+python tools/run_curriculum_training.py --checkpoint opening-test/training_checkpoint.pth --csv opening-test/results.csv --playable-model opening-test/hansa_nn_model.pth --learn-opening-placement --opening-backup training_output/backups/batch_0902 --iterations 500 --batch 1
 ```
 
-Keep the same curriculum settings as the original run (for example, use
-the same `--batch-size`, seed, exploration percentages, and promotion
-settings if you changed their defaults). Leave out `--playable-model` to
-keep the experiment's playable model separate from your current model.
-The checkpoint and copied CSV must match. The setting stays enabled when
-you resume that copy, even if you omit `--learn-opening-placement`.
+Replace `batch_0902` with the backup you copied. Keep the same curriculum
+settings as the original run (for example, use the same `--batch-size`,
+seed, exploration percentages, and promotion settings if you changed their
+defaults). To resume the experiment, keep specifying the same three
+experiment files but omit both `--learn-opening-placement` and
+`--opening-backup`. The setting stays enabled in the experiment's checkpoint.
 The default run is unchanged.
 
 The first-round mask still applies. On each seat’s first normal choice in a
