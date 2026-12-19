@@ -12,7 +12,12 @@ def main():
     parser.add_argument("--map", dest="map_num", type=int, default=2)
     parser.add_argument("--players", type=int, default=3)
     parser.add_argument("--seed", type=int, default=124)
-    parser.add_argument("--max-actions", type=int, default=10_000)
+    parser.add_argument(
+        "--max-actions",
+        type=int,
+        default=10_000,
+        help="Maximum actions (default: 10,000). A game may finish on the last allowed action.",
+    )
     parser.add_argument("--mission-cards", action="store_true")
     parser.add_argument("--emperors-favour", action="store_true")
     parser.add_argument(
@@ -44,6 +49,14 @@ def main():
     except GameRunError as error:
         parser.exit(1, f"Headless game failed: {error}\n")
 
+    print(f"Map: {result.map_num}")
+    print(f"Players: {result.num_players}")
+    print(f"Seed: {result.seed}")
+    print(f"Actions: {result.action_count}")
+    print(f"Terminal reason: {result.terminal_reason}")
+    print(f"Final scores: {result.final_scores}")
+    print("Invariants: passed")
+
     if args.export_htn:
         try:
             text = export_base_game(result.replay_record())
@@ -53,14 +66,6 @@ def main():
         except (HTNError, OSError) as error:
             parser.exit(1, f"HTN export failed: {error}\n")
         print(f"HTN saved: {args.export_htn}")
-
-    print(f"Map: {result.map_num}")
-    print(f"Players: {result.num_players}")
-    print(f"Seed: {result.seed}")
-    print(f"Actions: {result.action_count}")
-    print(f"Terminal reason: {result.terminal_reason}")
-    print(f"Final scores: {result.final_scores}")
-    print("Invariants: passed")
 
 
 if __name__ == "__main__":
