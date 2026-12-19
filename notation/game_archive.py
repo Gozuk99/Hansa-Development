@@ -20,11 +20,12 @@ class CompletedGame:
     map_num: int
     player_count: int
     tiles: bool
-    displaced_routes: tuple[tuple[str, int], ...]
-    claimed_routes: tuple[tuple[str, int], ...] = ()
+    displacements_by_seat: tuple[tuple[int, str, int], ...]  # HTN seat, route, count.
+    claims_by_seat: tuple[tuple[int, str, int], ...] = ()
     winner_cities: tuple[str, ...] = ()
-    final_scores: tuple[int, ...] = ()
+    final_scores: tuple[int, ...] = ()  # Ordered by HTN seat (seat 1 first).
     winner_seats: tuple[int, ...] = ()
+    ending_seat: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,8 @@ class GameArchive:
             if not query.matches(game):
                 continue
             matching += 1
-            routes = game.claimed_routes if claims else game.displaced_routes
-            for route, count in routes:
+            events = game.claims_by_seat if claims else game.displacements_by_seat
+            for _, route, count in events:
                 counts[game.map_num, route] += count
         return RouteActivity(
             matching,
@@ -122,22 +123,22 @@ class GameArchive:
 
 def _completed_facts(record, result):
     game = result.game
-    displaced_routes = Counter()
-    claimed_routes = Counter()
+    displacements = Counter()
+    claims = Counter()
     for turn in record.turns:
         for item in turn.items:
             parts = item.text.split()
             if parts[0] in ("Dt", "Dm"):
-                displaced_routes[parts[1].partition(".")[0]] += 1
+                displacements[turn.seat, parts[1].partition(".")[0]] += 1
             elif parts[0] == "C":
-                claimed_routes[parts[1]] += 1
+                claims[turn.seat, parts[1]] += 1
     winners = game.end_the_game()
     return CompletedGame(
         game.map_num,
         len(game.players),
         "EF" in record.headers["Modules"].split("+"),
-        tuple(sorted(displaced_routes.items())),
-        tuple(sorted(claimed_routes.items())),
+        tuple((seat, route, count) for (seat, route), count in sorted(displacements.items())),
+        tuple((seat, route, count) for (seat, route), count in sorted(claims.items())),
         tuple(
             sorted(
                 city_code(city)
@@ -145,7 +146,14 @@ def _completed_facts(record, result):
                 if city.determine_controller() in winners
             )
         ),
-        final_scores=tuple(player.final_score for player in game.players),
+        ending_seat=record.turns[-1].seat,
+        final_scores=tuple(
+            score
+            for _, score in sorted(
+                (result.seat(index), player.final_score)
+                for index, player in enumerate(game.players)
+            )
+        ),
         winner_seats=tuple(
             result.seat(index) for index, player in enumerate(game.players) if player in winners
         ),
