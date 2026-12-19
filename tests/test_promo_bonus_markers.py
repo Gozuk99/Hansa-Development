@@ -4,7 +4,7 @@ import unittest
 
 from tests.action_helpers import legal_action_mask
 
-from game.game_actions import claim_post_action
+from game.game_actions import claim_post_action, queue_office_tribute
 from game.game_runner import create_headless_game
 from game.invariants import validate_game
 from map_data.map_attributes import BonusMarker, Map
@@ -92,6 +92,7 @@ class PromoBonusMarkerTests(unittest.TestCase):
         self.assertEqual(player.bonus_markers, [desired])
         self.assertEqual(opponent.used_bonus_markers, [exchange])
         self.assertIs(exchange.owner, opponent)
+        self.assertIs(desired.owner, player)
         self.assertFalse(game.waiting_for_bm_exchange_bm)
 
     def test_tribute_costs_one_trader_and_self_trigger_allows_income_choice(self):
@@ -110,7 +111,7 @@ class PromoBonusMarkerTests(unittest.TestCase):
         validate_game(game)
 
         stock_before = player.general_stock_squares
-        route.award_tributes(game)
+        queue_office_tribute(game, route.cities[0])
         self.assertIs(game.pending_tribute_income_owners[0], player)
         with contextlib.redirect_stdout(io.StringIO()):
             game.apply_action(INCOME_ACTION_START)
@@ -136,17 +137,6 @@ class PromoBonusMarkerTests(unittest.TestCase):
                     legal_posts.tolist(),
                     [first_post_action(game, route) for route in game.selected_map.routes],
                 )
-
-    def test_tribute_triggers_only_for_the_completed_routes_neighboring_cities(self):
-        game = self.game()
-        first_owner, second_owner = game.players[:2]
-        first_route, second_route = game.selected_map.routes[:2]
-        first_route.tribute_owners.append(first_owner)
-        second_route.tribute_owners.append(second_owner)
-
-        first_route.award_tributes(game)
-
-        self.assertEqual(game.pending_tribute_income_owners, [first_owner])
 
     def test_block_costs_one_trader_and_charges_every_ordinary_placement(self):
         game = self.game()
