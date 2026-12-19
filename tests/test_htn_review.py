@@ -154,6 +154,38 @@ class HTNReviewTests(unittest.TestCase):
         self.assertTrue(original.game_end)
         self.assertEqual([p.final_score for p in original.players], [22, 9, 3])
 
+    def test_latest_click_restores_the_last_action_in_the_final_turn(self):
+        review = HTNReview.open(export_base_game(run_game(1, 3, 124).replay_record()))
+        final_turn = review.through
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        with patch("drawing.htn_review.MODEL_PATH") as path:
+            path.is_file.return_value = False
+            window = ReviewWindow(review)
+            window.seek(final_turn - 1)
+            window.draw()
+            x, y = window.buttons["last"].center
+            target = window.display.presentation_rect()
+            width, height = window.display.logical_size
+            position = (
+                target.x + round(x * target.width / width),
+                target.y + round(y * target.height / height),
+            )
+
+            window.seek(final_turn, item=len(review.record.turns[-1].items) - 1)
+            self.assertFalse(review.result.game.game_end)
+            window.draw()
+            self.assertNotIn("next", window.buttons)
+            pygame.event.clear()
+            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=position))
+            pygame.event.post(pygame.event.Event(pygame.QUIT))
+            self.assertFalse(window.run())
+
+        self.assertEqual(review.through, final_turn)
+        self.assertEqual(review.items_shown, len(review.items))
+        self.assertTrue(review.result.game.game_end)
+        self.assertNotIn("last", window.buttons)
+
     def test_response_is_ranked_for_displaced_seat(self):
         window = self.window("1. 3: Pt GOT-QUE.1 Pt GOT-QUE.2\n2. 1: Pt GOT-QUE.3 Dt GOT-QUE.1 -t")
         result = window.review.result
