@@ -166,9 +166,19 @@ class Game:
         return None
 
     @property
+    def route_pieces_before_tribute(self):
+        """Set aside the two route pieces before their owner can draw Tribute."""
+        return bool(
+            self.pending_route_piece_choices
+            and self.current_player in self.pending_tribute_income_owners
+        )
+
+    @property
     def pending_workflows(self):
         workflows = []
-        tribute_response_pending = bool(self.pending_tribute_income_owners)
+        tribute_response_pending = (
+            bool(self.pending_tribute_income_owners) and not self.route_pieces_before_tribute
+        )
         if self.waiting_for_displaced_player:
             workflows.append(TurnPhase.DISPLACEMENT)
         if self.waiting_for_buy_tile_with_bm:
@@ -200,9 +210,8 @@ class Game:
                 self.waiting_for_place2_in_scotland_or_wales,
             )
         )
-        # Tribute Income resolves immediately when a route is completed. Any
-        # permanent-marker follow-up earned from that same route waits until all
-        # Tribute owners have responded, then resumes for the route claimant.
+        # Tribute precedes placements, but a claimant drawing Tribute must
+        # first set aside the pieces promised by Eastern Hanseatic's Place 2.
         if bonus_pending and not tribute_response_pending:
             workflows.append(TurnPhase.BONUS_MARKER_CHOICE)
         elif self.current_player.holding_pieces and not tribute_response_pending:
@@ -423,7 +432,7 @@ class Game:
             owner for owner in owners if owner.general_stock_squares or owner.general_stock_circles
         )
         if self.pending_tribute_income_owners:
-            self.active_player = self.pending_tribute_income_owners[0].order - 1
+            self.refresh_tribute_income_response()
 
     def resolve_tribute_income(self, num_circles):
         if not self.pending_tribute_income_owners:
@@ -442,6 +451,13 @@ class Game:
         if amount:
             owner.income_action(num_squares, num_circles, tribute_income=True)
         self.pending_tribute_income_owners.pop(0)
+        self.refresh_tribute_income_response()
+        self.complete_deferred_game_end_if_ready()
+
+    def refresh_tribute_income_response(self):
+        if self.route_pieces_before_tribute:
+            self.active_player = self.current_player_index
+            return
         while self.pending_tribute_income_owners:
             next_owner = self.pending_tribute_income_owners[0]
             if next_owner.general_stock_squares or next_owner.general_stock_circles:
@@ -452,7 +468,6 @@ class Game:
             if self.pending_tribute_income_owners
             else self.current_player_index
         )
-        self.complete_deferred_game_end_if_ready()
 
     def complete_deferred_game_end_if_ready(self):
         if not self.game_end_pending_immediate_resolution:

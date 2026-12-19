@@ -258,7 +258,7 @@ class _Translator:
             )
             self.permanent(permanent)
         elif route.permanent_bonus_marker:
-            if game.waiting_for_bm_move_any_2:
+            if game.waiting_for_bm_move_any_2 or game.pending_britannia_place2:
                 self.apply(ControlInteraction(0))
             elif game.immediate_pending_workflows or route.permanent_bonus_marker.type == "+1Priv":
                 raise HTNError("Engine cannot decline this permanent marker")

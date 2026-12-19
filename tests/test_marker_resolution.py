@@ -7,11 +7,14 @@ from game.action_schema import (
 )
 from game.game_actions import InvalidActionError
 from game.game_runner import create_headless_game
+from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
     IncomeInteraction,
+    PieceShape,
+    PostInteraction,
     RouteInteraction,
 )
 from game.turn_state import TurnPhase
@@ -99,6 +102,172 @@ class MarkerResolutionTests(unittest.TestCase):
                 self.assertEqual(len(claimant.holding_pieces), 2)
                 self.assertEqual(owner.general_stock_squares, stock - 2)
                 validate_loaded_game(game)
+
+    def test_tribute_pays_each_marker_touching_only_the_city_where_an_office_is_claimed(self):
+        for office in (False, True):
+            with self.subTest(office=office):
+                game = create_headless_game(1, 3, seed=124)
+                claimant, first, second = game.players
+                city = next(city for city in game.selected_map.cities if city.name == "Emden")
+                claimed, neighboring = city.routes
+                for index, post in enumerate(claimed.posts):
+                    shape = "circle" if index == 0 else "square"
+                    spend_fixture_piece(claimant, shape)
+                    post.claim(claimant, shape)
+
+                for player, route in ((first, claimed), (second, neighboring)):
+                    player.personal_supply_squares -= 1
+                    route.establish_tribute_on_route(player)
+                unrelated = next(
+                    route for route in game.selected_map.routes if route not in city.routes
+                )
+                claimant.personal_supply_squares -= 1
+                unrelated.establish_tribute_on_route(claimant)
+                # A second marker from the same player pays separately (one stock remains).
+                second.personal_supply_squares -= 1
+                neighboring.establish_tribute_on_route(second)
+                second.personal_supply_squares += second.general_stock_squares - 3
+                second.general_stock_squares = 3
+                validate_loaded_game(game)
+
+                slot = 1 + claimed.cities.index(city) if office else 0
+                action = RouteInteraction(game.selected_map.routes.index(claimed), slot)
+                self.assertIn(action, game.get_legal_actions())
+                game.apply_structured_action(action)
+                if not office:
+                    self.assertEqual(game.pending_tribute_income_owners, [])
+                    continue
+
+                self.assertEqual(game.pending_tribute_income_owners, [first, second, second])
+                first_before = first.personal_supply_squares
+                second_before = second.personal_supply_squares
+                for receiver in (first, second, second):
+                    self.assertIs(game.players[game.active_player], receiver)
+                    game.apply_structured_action(IncomeInteraction(0))
+                self.assertEqual(first.personal_supply_squares, first_before + 2)
+                self.assertEqual(second.personal_supply_squares, second_before + 3)
+                self.assertEqual(game.pending_tribute_income_owners, [])
+                self.assertIs(game.players[game.active_player], claimant)
+                validate_loaded_game(game)
+
+    def test_cross_route_tribute_resolves_before_place_two(self):
+        game = create_headless_game(2, 3, 124)
+        claimant, recipient = game.players[:2]
+        completed = game.selected_map.routes[4]  # Malmo–Danzig, Place 2 from Route
+        tribute_route = next(
+            route
+            for route in game.selected_map.routes
+            if {city.name for city in route.cities} == {"Danzig", "Konigsberg"}
+        )
+        tribute_route.establish_tribute_on_route(recipient)
+        recipient.personal_supply_squares -= 1
+        for post in completed.posts:
+            shape = post.required_shape or "square"
+            post.claim(claimant, shape)
+            if shape == "circle":
+                claimant.personal_supply_circles -= 1
+            else:
+                claimant.personal_supply_squares -= 1
+        validate_game(game)
+
+        actions_before = claimant.actions_remaining
+        stock_before = recipient.general_stock_squares
+        supply_before = recipient.personal_supply_squares
+        office_claim = RouteInteraction(4, 2)
+        self.assertIn(office_claim, game.get_legal_actions())
+        game.apply_structured_action(office_claim)
+
+        self.assertEqual(game.pending_tribute_income_owners, [recipient])
+        self.assertTrue(game.pending_route_piece_choices)
+        self.assertIs(game.current_player, claimant)
+        self.assertEqual(game.active_player, recipient.order - 1)
+        game.apply_structured_action(IncomeInteraction(0))
+        self.assertEqual(recipient.general_stock_squares, stock_before - 2)
+        self.assertEqual(recipient.personal_supply_squares, supply_before + 2)
+        self.assertEqual(game.active_player, claimant.order - 1)
+        self.assertFalse(game.pending_tribute_income_owners)
+
+        self.assertIn(IncomeInteraction(1), game.get_legal_actions())
+        game.apply_structured_action(IncomeInteraction(1))
+        self.assertEqual([piece[0] for piece in claimant.holding_pieces], ["circle", "square"])
+        for shape in (PieceShape.MERCHANT, PieceShape.TRADER):
+            placement = next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, PostInteraction) and action.shape is shape
+            )
+            game.apply_structured_action(placement)
+
+        self.assertFalse(claimant.holding_pieces)
+        self.assertFalse(game.waiting_for_place2_from_route)
+        self.assertEqual(claimant.actions_remaining, actions_before - 1)
+        validate_game(game)
+
+    def test_self_tribute_cannot_take_pieces_reserved_for_eastern_place_two(self):
+        game = create_headless_game(2, 3, 124)
+        claimant = game.current_player
+        route = game.selected_map.routes[4]  # Malmo–Danzig
+        city = route.cities[1]
+        nearby = [candidate for candidate in city.routes if candidate is not route]
+        for marker_route in nearby[:2]:
+            claimant.personal_supply_squares -= 1
+            marker_route.establish_tribute_on_route(claimant)
+        for post in route.posts:
+            shape = post.required_shape or "square"
+            spend_fixture_piece(claimant, shape)
+            post.claim(claimant, shape)
+        claimant.personal_supply_squares += claimant.general_stock_squares
+        claimant.personal_supply_circles += claimant.general_stock_circles
+        claimant.general_stock_squares = claimant.general_stock_circles = 0
+        validate_loaded_game(game)
+
+        game.apply_structured_action(RouteInteraction(4, 2))
+        self.assertEqual(game.pending_tribute_income_owners, [claimant, claimant])
+        self.assertIs(game.turn_phase, TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION)
+        game.apply_structured_action(IncomeInteraction(1))
+        validate_loaded_game(game)
+        self.assertEqual([piece[0] for piece in claimant.holding_pieces], ["circle", "square"])
+        self.assertIs(game.turn_phase, TurnPhase.TRIBUTE_INCOME_RESPONSE)
+        self.assertEqual(game.get_legal_actions(), [IncomeInteraction(0)])
+        game.apply_structured_action(IncomeInteraction(0))
+        self.assertFalse(game.pending_tribute_income_owners)
+        self.assertEqual((claimant.general_stock_squares, claimant.general_stock_circles), (0, 0))
+        for shape in (PieceShape.MERCHANT, PieceShape.TRADER):
+            game.apply_structured_action(
+                next(
+                    action
+                    for action in game.get_legal_actions()
+                    if isinstance(action, PostInteraction) and action.shape is shape
+                )
+            )
+        self.assertFalse(claimant.holding_pieces)
+        self.assertFalse(game.waiting_for_place2_from_route)
+        validate_loaded_game(game)
+
+    def test_tribute_pays_for_the_permanent_green_city_office(self):
+        game = create_headless_game(2, 3, seed=124)
+        claimant, owner = game.players[:2]
+        index, _ = complete_marker_route(game, "ClaimGreenCity")
+        city = next(city for city in game.selected_map.cities if city.name == "Waren")
+        owner.personal_supply_squares -= 1
+        city.routes[0].establish_tribute_on_route(owner)
+        validate_loaded_game(game)
+
+        game.apply_structured_action(RouteInteraction(index, 0))
+        choices = green_city_catalogue(game.selected_map.cities)
+        action = next(
+            action
+            for action in game.get_legal_actions()
+            if choices[action.city_interaction_slot - GREEN_CITY_SLOT_START] == (city, "square")
+        )
+        game.apply_structured_action(action)
+        self.assertIs(city.offices[0].controller, claimant)
+        self.assertEqual(game.pending_tribute_income_owners, [owner])
+        before = owner.personal_supply_squares
+        game.apply_structured_action(IncomeInteraction(0))
+        self.assertEqual(owner.personal_supply_squares, before + 2)
+        self.assertIs(game.players[game.active_player], claimant)
+        validate_loaded_game(game)
 
     def test_green_office_scores_east_west_before_the_game_ends(self):
         game = create_headless_game(2, 3, seed=124)

@@ -19,7 +19,7 @@ from notation.replay import replay
 from notation.setup import board_addresses, city_code
 
 
-def play_fixture(kind, seed=124, count=3, move_count=1):
+def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False):
     m = 3 if kind in ("Place2ScotlandOrWales", "MoveAny2") else 2
     g = create_headless_game(m, count, seed)
     rng = Random(seed)
@@ -103,6 +103,9 @@ def play_fixture(kind, seed=124, count=3, move_count=1):
                         actor.holding_pieces[0][1].order,
                     )
                 )
+        elif g.pending_britannia_place2 and skip_place_two:
+            a = ControlInteraction(0)
+            events.append((len(trace) + 1, actor.order, "PW-decline"))
         elif g.pending_route_piece_choices or g.pending_britannia_place2:
             a = max(
                 (a for a in legal if isinstance(a, IncomeInteraction)),
@@ -197,3 +200,10 @@ class PermanentMarkerExportTests(TestCase):
                 self.assertEqual(_public_outcome(imported), _public_outcome(finished))
                 self.assertEqual(tuple(p.final_score for p in imported.players), scores)
                 self.assertEqual([p.order for p in imported.end_the_game()], [winner])
+
+    def test_britannia_place_two_can_be_skipped_and_replayed(self):
+        trace, finished, events = play_fixture("Place2ScotlandOrWales", 135, skip_place_two=True)
+        self.assertTrue(any(event[2] == "PW-decline" for event in events))
+        text = export_base_game(trace)
+        self.assertNotIn("+PW", text)
+        self.assertEqual(_public_outcome(replay(parse(text)).game), _public_outcome(finished))

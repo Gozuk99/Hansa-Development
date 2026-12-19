@@ -140,6 +140,7 @@ def _control_actions(game):
     finish_phases = {
         TurnPhase.DISPLACEMENT,
         TurnPhase.MOVE_PIECES,
+        TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION,
         TurnPhase.BONUS_MARKER_CHOICE,
     }
     yield ControlInteraction(0 if game.turn_phase in finish_phases else 1)
@@ -178,7 +179,7 @@ PHASE_BUILDERS = {
     TurnPhase.BUY_TILE_PAYMENT: (_tile_and_marker_actions,),
     TurnPhase.INCOME_FAVOUR_RESPONSE: (_tile_and_marker_actions,),
     TurnPhase.TRIBUTE_INCOME_RESPONSE: (_income_actions,),
-    TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION: (_income_actions,),
+    TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION: (_income_actions, _control_actions),
     TurnPhase.PLACE_ADJACENT_ROUTE: (_route_actions,),
     TurnPhase.REPLACE_BONUS_MARKERS: (_replacement_actions, _control_actions),
     TurnPhase.TURN_COMPLETE: (_tile_and_marker_actions, _control_actions),

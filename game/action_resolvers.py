@@ -8,6 +8,7 @@ from game.action_schema import (
     city_pair_catalogue,
     green_city_catalogue,
 )
+from game.britannia_place_two import plan_britannia_place_two
 from game.game_actions import (
     InvalidActionError,
     assign_new_bonus_marker_on_route,
@@ -22,6 +23,7 @@ from game.game_actions import (
     displace_claim,
     finish_displacement,
     move_action,
+    queue_office_tribute,
 )
 from game.turn_state import TurnPhase
 
@@ -192,84 +194,30 @@ def resolve_route_interaction(game, route_idx, interaction_slot):
 
 
 def resolve_income_interaction(game, index):
-    if game.pending_tribute_income_owners:
+    if game.turn_phase == TurnPhase.TRIBUTE_INCOME_RESPONSE:
         game.resolve_tribute_income(index)
         return
 
     if game.pending_britannia_place2:
         player = game.current_player
-        requested_circles = index
-        board_posts = [
-            post
-            for route in game.selected_map.routes
-            for post in route.posts
-            if post.owner == player
-        ]
-        pools = [
-            ["general_stock", player.general_stock_squares, player.general_stock_circles, []],
-            ["personal_supply", player.personal_supply_squares, player.personal_supply_circles, []],
-            [
-                "board",
-                sum(post.owner_piece_shape == "square" for post in board_posts),
-                sum(post.owner_piece_shape == "circle" for post in board_posts),
-                board_posts,
-            ],
-        ]
-        remaining_slots = 2
-        quotas = []
-        for _source, squares, circles, _posts in pools:
-            quota = min(remaining_slots, squares + circles)
-            quotas.append(quota)
-            remaining_slots -= quota
-        if remaining_slots:
-            raise InvalidActionError("Fewer than two pieces are available")
-
-        circle_allocations = None
-        for first in range(quotas[0] + 1):
-            for second in range(quotas[1] + 1):
-                third = requested_circles - first - second
-                candidates = (first, second, third)
-                if 0 <= third <= quotas[2] and all(
-                    circles >= selected_circles and squares >= quota - selected_circles
-                    for (_source, squares, circles, _posts), quota, selected_circles in zip(
-                        pools, quotas, candidates
-                    )
-                ):
-                    circle_allocations = candidates
-                    break
-            if circle_allocations is not None:
-                break
-        if circle_allocations is None:
-            raise InvalidActionError("Selected Britannia piece composition is unavailable")
-
-        selected = []
-        for (source, _squares, _circles, posts), quota, circles in zip(
-            pools, quotas, circle_allocations
-        ):
-            shapes = ["circle"] * circles + ["square"] * (quota - circles)
-            for shape in shapes:
-                if source == "board":
-                    post = next(post for post in posts if post.owner_piece_shape == shape)
-                    posts.remove(post)
-                    selected.append((shape, player, post.region, source, post))
-                else:
-                    selected.append((shape, player, None, source))
+        selected = plan_britannia_place_two(game, index)
+        if selected is None:
+            raise InvalidActionError("Selected Britannia pieces cannot both be placed")
 
         holding = []
-        for piece in selected:
-            shape, _owner, region, source, *post = piece
-            if source == "general_stock":
+        for shape, source, post in selected:
+            region = post.region if post is not None else None
+            if source == "board":
+                post.reset_post()
+            elif source == "general_stock":
                 if shape == "square":
                     player.general_stock_squares -= 1
                 else:
                     player.general_stock_circles -= 1
-            elif source == "personal_supply":
-                if shape == "square":
-                    player.personal_supply_squares -= 1
-                else:
-                    player.personal_supply_circles -= 1
+            elif shape == "square":
+                player.personal_supply_squares -= 1
             else:
-                post[0].reset_post()
+                player.personal_supply_circles -= 1
             holding.append((shape, player, region))
         player.holding_pieces = holding
         player.pieces_to_pickup = 0
@@ -302,6 +250,8 @@ def resolve_income_interaction(game, index):
         game.current_player.pieces_to_pickup = 0
         game.pending_route_piece_choices = []
         game.waiting_for_place2_from_route = True
+        if game.pending_tribute_income_owners:
+            game.refresh_tribute_income_response()
         return
 
     current_player = game.current_player
@@ -345,6 +295,7 @@ def resolve_bonus_marker_interaction(game, index):
         if exchanged_marker is None:
             raise InvalidActionError("Selected used bonus marker is unavailable")
         target.used_bonus_markers.remove(exchanged_marker)
+        exchanged_marker.owner = current_player
         current_player.bonus_markers.append(exchanged_marker)
         game.pending_exchange_marker.owner = target
         target.used_bonus_markers.append(game.pending_exchange_marker)
@@ -495,6 +446,7 @@ def resolve_city_interaction(game, action):
             raise InvalidActionError("Green-city choice is no longer legal")
         game.mark_observation_structure_changed()
         game.waiting_for_bm_green_city = False
+        queue_office_tribute(game, city)
         game.check_for_east_west_connection()
         if not game.game_end_pending_immediate_resolution:
             game.check_for_game_end()
@@ -512,6 +464,11 @@ def resolve_ability_interaction(game, index):
 
 
 def resolve_control_interaction(game):
+    if game.pending_britannia_place2:
+        game.pending_britannia_place2 = False
+        game.current_player.pieces_to_place = 0
+        return
+
     if game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2:
         finishing_move_any_2 = game.waiting_for_bm_move_any_2
         game.current_player.pieces_to_pickup = 0

@@ -153,6 +153,8 @@ def action_label(index: int, game=None) -> str:
             return f"Upgrade {upgrade.upgrade_type}"
         return f"Ability choice {action.ability_slot + 1}"
     if isinstance(action, ControlInteraction):
+        if game is not None and game.pending_britannia_place2:
+            return "Skip permanent bonus"
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:
             return "Finish displacement (decline optional pieces)"
         return "Finish / End turn"
