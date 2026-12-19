@@ -250,7 +250,7 @@ class GameAnalysisTests(unittest.TestCase):
     def test_britannia_route_exists_only_on_its_own_board_layout(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
-        three = CompletedGame(3, 3, False, (("CAR-NEW", 2),))
+        three = CompletedGame(3, 3, False, ((1, "CAR-NEW", 2),))
         four = CompletedGame(3, 4, False, ())
         archive = GameArchive((three, four), 0, 0, 0)
         game = game_analysis.create_headless_game(3, 3, seed=0)
