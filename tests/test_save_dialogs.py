@@ -78,6 +78,49 @@ class SaveDialogTests(unittest.TestCase):
         self.assertEqual(list((self.project / "saves").iterdir()), [])
         self.assertFalse((self.other_folder / "saves").exists())
 
+    def test_save_dialog_drops_queued_moves_but_accepts_a_new_click(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        pygame.font.init()
+        for confirm in (False, True):
+            with self.subTest(confirm=confirm):
+                game = GameConfiguration(map_num=1, seed=124).create_game()
+                picker = self.native.filedialog.asksaveasfilename
+                picker.reset_mock()
+                target = self.other_folder / "confirmed.hansa"
+                picker.return_value = str(target) if confirm else ""
+                window = GameWindow(game, record_htn=True, fresh_game=True)
+                window.display.resize(window.display.logical_size)
+                legal = window.legal_actions()
+                window.draw_turn_panel(legal)
+                queued_click = (948, 632)
+                new_click = (1390, 980)
+                self.assertEqual(window.action_for_click(queued_click, 3, legal), 182)
+                self.assertEqual(window.action_for_click(new_click, 1, legal), 88)
+
+                def click(point, button):
+                    x, y = point
+                    pygame.event.post(
+                        pygame.event.Event(
+                            pygame.MOUSEBUTTONUP, button=button, pos=(x + WIN_ODDS_WIDTH, y)
+                        )
+                    )
+
+                def next_frame(_):
+                    click(new_click, 1)
+                    pygame.event.post(pygame.event.Event(pygame.QUIT))
+
+                pygame.event.clear()
+                click(window.save_rect.center, 1)
+                click(queued_click, 3)
+                window.clock = Mock()
+                window.clock.tick.side_effect = next_frame
+                window.run()
+
+                picker.assert_called_once()
+                self.assertEqual(window._htn_actions, [88])
+                self.assertEqual(target.exists(), confirm)
+
     def test_save_falls_back_when_not_a_checkout(self):
         (self.project / ".git").unlink()
         picker = self.native.filedialog.asksaveasfilename
