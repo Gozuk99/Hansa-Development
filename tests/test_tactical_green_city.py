@@ -1,3 +1,4 @@
+from copy import deepcopy
 import unittest
 
 from game.action_codec import DEFAULT_ACTION_CODEC
@@ -6,7 +7,7 @@ from game.game_runner import create_headless_game
 from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import IncomeInteraction, RouteInteraction
-from game.tactical_finish import find_tactical_finish
+from game.tactical_finish import _outcomes, _prove, find_tactical_finish
 from game.turn_state import TurnPhase
 
 
@@ -116,6 +117,7 @@ class GreenCityTacticalTests(unittest.TestCase):
         unscored = tuple(player.final_score for player in game.players)
 
         claim = RouteInteraction(game.selected_map.routes.index(route), 2)
+        start = deepcopy(game)
         game.apply_structured_action(claim)
         self.assertEqual(game.current_full_cities_count, game.selected_map.max_full_cities)
         self.assertTrue(game.game_end_pending_immediate_resolution)
@@ -151,3 +153,37 @@ class GreenCityTacticalTests(unittest.TestCase):
         self.assertEqual(game.end_the_game(), [claimant])
         self.assertEqual(tuple(player.final_score for player in game.players), (21, 12, 10))
         validate_loaded_game(game)
+
+        expected = (claim, IncomeInteraction(0), choice)
+        matching = [
+            branch
+            for branch, trace in _outcomes(start, (claim,), lambda: False, lambda: True)
+            if trace == expected
+        ]
+        self.assertEqual(len(matching), 1)
+        end = matching[0]
+        self.assertTrue(end.game_end)
+        self.assertEqual(end.end_the_game(), [end.players[0]])
+        self.assertEqual(tuple(player.final_score for player in end.players), (21, 12, 10))
+        self.assertEqual(end.players[0].paid_actions_spent_this_turn, 1)
+        self.assertEqual(start.rng.getstate(), end.rng.getstate())
+        self.assertIsNone(_prove(start, (claim,), lambda: False, iter((True, False)).__next__))
+
+    def test_lookahead_does_not_choose_an_opponents_tribute_mix(self):
+        game, route, _ = fixture(0)
+        owner = game.players[1]
+        owner.personal_supply_squares -= 3
+        owner.general_stock_squares += 2
+        owner.personal_supply_circles -= 1
+        owner.general_stock_circles += 1
+        route.establish_tribute_on_route(owner)
+        validate_loaded_game(game)
+
+        claim = RouteInteraction(game.selected_map.routes.index(route), 2)
+        trial = deepcopy(game)
+        trial.apply_structured_action(claim)
+        self.assertIs(trial.turn_phase, TurnPhase.TRIBUTE_INCOME_RESPONSE)
+        self.assertEqual(
+            set(trial.get_legal_actions()), {IncomeInteraction(0), IncomeInteraction(1)}
+        )
+        self.assertEqual(list(_outcomes(game, (claim,), lambda: False, lambda: True)), [])
