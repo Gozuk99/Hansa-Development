@@ -24,6 +24,7 @@ class CompletedGame:
     claimed_routes: tuple[tuple[str, int], ...] = ()
     winner_cities: tuple[str, ...] = ()
     final_scores: tuple[int, ...] = ()
+    winner_seats: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,8 @@ class GameArchive:
         )
 
 
-def _completed_facts(record, game):
+def _completed_facts(record, result):
+    game = result.game
     displaced_routes = Counter()
     claimed_routes = Counter()
     for turn in record.turns:
@@ -144,6 +146,9 @@ def _completed_facts(record, game):
             )
         ),
         final_scores=tuple(player.final_score for player in game.players),
+        winner_seats=tuple(
+            result.seat(index) for index, player in enumerate(game.players) if player in winners
+        ),
     )
 
 
@@ -272,6 +277,6 @@ def read_game_archive(
         if not result.game.game_end:
             unfinished += 1
             continue
-        games.append(_completed_facts(record, result.game))
+        games.append(_completed_facts(record, result))
     report(len(files))
     return GameArchive(tuple(games), unfinished, excluded, duplicates)

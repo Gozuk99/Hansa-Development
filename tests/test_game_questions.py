@@ -9,9 +9,10 @@ from unittest.mock import Mock, patch
 
 import pygame
 
-from drawing.game_questions import MAX_ENTRIES, MAX_FILES, answer_question, start_question
+from drawing.game_questions import answer_question, start_question
 from drawing.new_game_menu import WINDOW_SIZE, NewGameMenu
 from notation.export_base import export_base_game
+from notation.game_archive import MAX_ENTRIES, MAX_FILES
 from notation.htn import parse
 from notation.replay import Replay, replay
 from tests.test_htn import HEADER
@@ -126,7 +127,7 @@ class GameQuestionsTests(unittest.TestCase):
             game = replay(parse(self.finished)).game
             # StartSeat 3 maps engine player index 2, the fixture winner, to HTN seat 2.
             result = Replay(game, 3)
-            with patch("drawing.game_questions.replay", return_value=result):
+            with patch("notation.game_archive.replay", return_value=result):
                 answer = answer_question(root, "How often did player 2 win?")
                 self.assertIn("1 of 1 completed games (100.0%)", answer)
                 other, _, winner = game.players
@@ -166,7 +167,7 @@ class GameQuestionsTests(unittest.TestCase):
             self.assertEqual(results.get(timeout=3), (True, "done"))
 
     def test_entry_cap_does_not_scan_or_report_a_partial_result(self):
-        with patch("drawing.game_questions.Path.iterdir") as entries:
+        with patch("notation.game_archive.Path.iterdir") as entries:
             entries.return_value = iter([Path("unrelated.txt")] * (MAX_ENTRIES + 1))
             with self.assertRaisesRegex(ValueError, "at most 1000 entries"):
                 answer_question(".", "How many completed games?")
