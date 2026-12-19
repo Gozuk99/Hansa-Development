@@ -22,6 +22,7 @@ from game.turn_state import TurnPhase
 from notation.export_favours import FavourChoices, favour_state, set_initial_favours
 from notation.export_markers import OrdinaryMarkerChoices
 from notation.htn import HTNError, parse
+from notation.recorded_action import exact_income_counts
 from notation.replay import _ABILITY, replay
 from notation.setup import BOARDS, MARKERS, board_addresses, city_code
 
@@ -322,11 +323,14 @@ def export_base_game(record, *, initial_favours=None):
     for number, index in enumerate(record.action_trace, 1):
         if game.game_end:
             raise HTNError(f"Decision {number} comes after game end")
+        exact = exact_income_counts(index)
         try:
-            action = DEFAULT_ACTION_CODEC.decode(index)
+            action = IncomeInteraction(exact[1]) if exact else DEFAULT_ACTION_CODEC.decode(index)
         except ActionCodecError as error:
             raise HTNError(f"Invalid action index at decision {number}: {index}") from error
-        if action not in game.get_legal_actions():
+        if exact and exact not in game.ordinary_income_choices():
+            raise HTNError(f"Exact Income at decision {number} is not legal")
+        if exact is None and action not in game.get_legal_actions():
             raise HTNError(f"Decision {number} is not legal")
         phase = game.turn_phase
         turn = game.turn_number
@@ -433,7 +437,10 @@ def export_base_game(record, *, initial_favours=None):
             raise HTNError(f"Unsupported choice at decision {number}")
 
         squares, circles = actor.general_stock_squares, actor.general_stock_circles
-        game.apply_structured_action(action)
+        if exact:
+            game.apply_exact_income(*exact)
+        else:
+            game.apply_structured_action(action)
         if additional_office:
             ordinary_markers.note_additional_office(additional_office[0])
         if favour_choice is not None:

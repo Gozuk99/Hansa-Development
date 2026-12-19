@@ -1,15 +1,14 @@
 """Optional exact desktop action history carried inside a trusted game save."""
 
 from game.action_schema import (
-    ACTION_SPACE_SIZE,
     action_schema_metadata,
     validate_action_schema_metadata,
 )
 from game.game_runner import create_headless_game
 from notation.export_base import _public_outcome
 from notation.export_favours import set_initial_favours
+from notation.recorded_action import apply_recorded_action, valid_recorded_action
 
-_VERSION = 1
 _MAX_ACTIONS = 20_000
 
 
@@ -19,7 +18,7 @@ def _setup(game):
 
 def capture_recording(game, actions, initial_favours):
     return {
-        "version": _VERSION,
+        "version": 1 if all(type(event) is int for event in actions) else 2,
         "setup": _setup(game),
         "action_trace": tuple(actions),
         "initial_favours": initial_favours,
@@ -32,7 +31,7 @@ def restore_recording(game, saved):
     if (
         not isinstance(saved, dict)
         or type(saved.get("version")) is not int
-        or saved["version"] != _VERSION
+        or saved["version"] not in (1, 2)
     ):
         return None
     configuration = getattr(game, "configuration", None)
@@ -51,7 +50,9 @@ def restore_recording(game, saved):
     if (
         not isinstance(actions, tuple)
         or len(actions) > _MAX_ACTIONS
-        or any(type(index) is not int or not 0 <= index < ACTION_SPACE_SIZE for index in actions)
+        or any(
+            not valid_recorded_action(event, allow_exact=saved["version"] == 2) for event in actions
+        )
     ):
         return None
     favours = saved.get("initial_favours")
@@ -67,8 +68,8 @@ def restore_recording(game, saved):
         )
         if favours is not None:
             set_initial_favours(replayed, favours)
-        for index in actions:
-            replayed.apply_ai_action(index)
+        for event in actions:
+            apply_recorded_action(replayed, event)
         if (
             replayed.game_end != game.game_end
             or replayed.round_number != game.round_number
