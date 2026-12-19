@@ -441,7 +441,8 @@ def draw_end_turn(win, game):
     start_x = game.selected_map.map_width + 415
     start_y = game.selected_map.map_height - 170
     is_displacement = game.waiting_for_displaced_player
-    end_turn_width = 145 if is_displacement else 75
+    skip_bonus = game.pending_britannia_place2
+    end_turn_width = 145 if is_displacement or skip_bonus else 75
     end_turn_height = 70
 
     # Draw the End Turn rectangle background
@@ -455,7 +456,7 @@ def draw_end_turn(win, game):
     acting_player = game.players[game.active_player]
     draw_text(
         win,
-        "Finish" if is_displacement else "End",
+        "Skip" if skip_bonus else "Finish" if is_displacement else "End",
         label_center_x,
         label_center_y,
         FONT_LARGE,
@@ -465,7 +466,7 @@ def draw_end_turn(win, game):
     label_center_y += end_turn_height // 3
     draw_text(
         win,
-        "Displacement" if is_displacement else "Turn",
+        "Bonus" if skip_bonus else "Displacement" if is_displacement else "Turn",
         label_center_x,
         label_center_y,
         FONT_SMALL if is_displacement else FONT_LARGE,
