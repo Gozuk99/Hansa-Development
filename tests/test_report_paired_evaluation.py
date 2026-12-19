@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import hashlib
 from io import StringIO
@@ -26,7 +26,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 "player_count": "3",
                 "seat_ownership": json.dumps(owners),
                 "final_scores": json.dumps(result),
-                "winner_players": "[1]",
+                "winner_players": json.dumps([result.index(max(result)) + 1]),
                 "completion_reason": "20_points",
             }
             for owners, result in (
@@ -41,6 +41,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["complete_pairs"], 1)
         self.assertEqual(actual["mean_score_margin_per_seat"], 3)
         self.assertEqual(actual["mean_current_normalized_score_rank"], 0.6875)
+        self.assertEqual(actual["mean_current_win_share"], 1)
 
     def test_win_share_splits_ties_and_weights_mirrors_equally(self):
         rows = self.pair("tied", [12, 12, 12], [9, 21, 15])
@@ -67,6 +68,56 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["incomplete_states"], ["cutoff", "missing"])
         self.assertEqual(actual["mean_score_margin_per_seat"], 3)
         self.assertIsNone(report(cutoff, "v9", "T0")["mean_score_margin_per_seat"])
+
+    def test_cli_counts_each_incomplete_pair_once_with_all_observed_reasons(self):
+        def pair(state):
+            return self.pair(state, [12, 12, 6], [9, 21, 15])
+
+        rows = pair("complete")
+        for state, reasons in (
+            ("dead-end", ["engine_dead_end", "engine_dead_end"]),
+            ("replacement", ["no_replacement_route", "20_points"]),
+            ("mixed", ["action_limit", "engine_dead_end"]),
+            ("unexplained", ["unknown prior error", "20_points"]),
+            ("missing", ["action_limit"]),
+        ):
+            mirrors = pair(state)[: len(reasons)]
+            for row, reason in zip(mirrors, reasons, strict=True):
+                if reason != "20_points":
+                    row.update(completion_reason=reason, winner_players="[]")
+            rows.extend(mirrors)
+
+        with TemporaryDirectory() as directory:
+            details = Path(directory) / "game_details.csv"
+            with details.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=tuple(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            output = StringIO()
+            with redirect_stdout(output):
+                main([str(details), "--archive", "v9", "--mode", "T0"])
+            result = json.loads(output.getvalue())
+
+        self.assertEqual(result["complete_pairs"], 1)
+        self.assertEqual(result["mean_score_margin_per_seat"], 3)
+        self.assertEqual(
+            result["incomplete_pairs_by_reason"],
+            [
+                {"reasons": ["action_limit", "engine_dead_end"], "pairs": 1, "states": ["mixed"]},
+                {"reasons": ["action_limit", "missing_mirror"], "pairs": 1, "states": ["missing"]},
+                {"reasons": ["engine_dead_end"], "pairs": 1, "states": ["dead-end"]},
+                {"reasons": ["no_replacement_route"], "pairs": 1, "states": ["replacement"]},
+                {"reasons": ["unknown"], "pairs": 1, "states": ["unexplained"]},
+            ],
+        )
+
+    def test_incomplete_reasons_do_not_depend_on_mirror_order(self):
+        rows = self.pair("cutoff", [12, 12, 6], [9, 21, 15])
+        rows[0].update(completion_reason="action_limit", winner_players="[]")
+        rows[1]["winner_players"] = "not valid JSON"
+        expected = [{"reasons": ["action_limit", "unknown"], "pairs": 1, "states": ["cutoff"]}]
+        for pair in (rows, rows[::-1]):
+            self.assertEqual(report(pair, "v9", "T0")["incomplete_pairs_by_reason"], expected)
 
     def test_completed_lengths_exclude_both_mirrors_of_timeout(self):
         complete = self.pair("complete", [12, 12, 6], [9, 21, 15])
@@ -142,6 +193,25 @@ class PairedEvaluationReportTests(unittest.TestCase):
             with redirect_stdout(output):
                 main([str(path), "--archive", "v9", "--mode", "T0"])
         self.assertEqual(json.loads(output.getvalue())["complete_pairs"], 1)
+
+    def test_cli_rejects_a_reported_winner_below_the_highest_score(self):
+        rows = self.pair("wrong-winner", [12, 12, 6], [9, 21, 15])
+        rows[1]["winner_players"] = "[1]"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "game_details.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=tuple(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            with (
+                redirect_stdout(StringIO()) as output,
+                redirect_stderr(StringIO()) as error,
+                self.assertRaises(SystemExit) as refused,
+            ):
+                main([str(path), "--archive", "v9", "--mode", "T0"])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("wrong-winner: a reported winner has fewer", error.getvalue())
 
     def holdout_files(self, root):
         entries = []
@@ -224,6 +294,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
                     player_count=str(entry["player_count"]),
                     seat_ownership=json.dumps(owners),
                     final_scores=json.dumps([10] * len(owners)),
+                    winner_players="[1]",
                     action_count="33",
                 )
             rows.extend(pair)
@@ -238,6 +309,10 @@ class PairedEvaluationReportTests(unittest.TestCase):
             report(mixed, "v9", "T0", expected=expected)
         missing = report(rows[:-2], "v9", "T0", expected=expected)
         self.assertFalse(missing["coverage_complete"])
+        self.assertEqual(
+            missing["incomplete_pairs_by_reason"],
+            [{"reasons": ["not_recorded"], "pairs": 1, "states": [rows[-1]["evaluation_state"]]}],
+        )
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
         self.assertIsNone(missing["mean_current_win_share"])
