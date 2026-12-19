@@ -452,7 +452,7 @@ class NewGameMenu:
                         self._start()
                     elif event.key == pygame.K_ESCAPE:
                         return None
-                if event.type == pygame.MOUSEBUTTONUP:
+                if event.type == pygame.MOUSEBUTTONUP and event.button in (1, 3):
                     logical_position = self.display.to_logical(event.pos)
                     for rect, action in reversed(self.buttons):
                         if not rect.collidepoint(logical_position):
@@ -462,7 +462,7 @@ class NewGameMenu:
                                 action[1],
                                 -1 if event.button == 3 else 1,
                             )
-                        else:
+                        elif event.button == 1:
                             action()
                         break
             self.clock.tick(30)

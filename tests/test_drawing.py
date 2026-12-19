@@ -176,6 +176,50 @@ class DrawingTests(unittest.TestCase):
                 else:
                     self.assertIsNone(result)
 
+    def test_new_game_mouse_buttons_only_run_their_intended_actions(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        state = NewGameMenuState(
+            use_promo_markers=True,
+            promo_marker_mode="manual",
+            promo_markers=["PlaceAdjacent"],
+        )
+        menu = NewGameMenu(state)
+        menu.clock = Mock()
+        menu.display.resize(menu.display.logical_size)
+        menu.draw()
+        load = next(rect.center for rect, action in menu.buttons if action == menu._load_saved_game)
+        marker = next(
+            rect.center
+            for rect, action in menu.buttons
+            if action == ("promo_count", "PlaceAdjacent")
+        )
+
+        pygame.event.clear()
+        for button, point in (
+            (3, load),
+            (2, load),
+            (1, load),
+            (2, marker),
+            (4, marker),
+            (5, marker),
+            (3, marker),
+            (1, marker),
+        ):
+            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, button=button, pos=point))
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        with (
+            patch("drawing.new_game_menu.choose_load_file", return_value=None) as choose,
+            patch.object(menu, "_change_promo_count", wraps=menu._change_promo_count) as change,
+        ):
+            self.assertIsNone(menu.run())
+        choose.assert_called_once_with()
+        self.assertEqual(
+            [call.args for call in change.call_args_list],
+            [("PlaceAdjacent", -1), ("PlaceAdjacent", 1)],
+        )
+        self.assertEqual(state.promo_markers, ["PlaceAdjacent"])
+
     def test_score_panel_public_totals_refresh_and_never_read_missions(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
