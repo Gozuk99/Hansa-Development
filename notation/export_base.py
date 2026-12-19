@@ -168,7 +168,10 @@ class _PermanentClaim:
                 if source is not None:
                     placement += f"<{source}"
                 self.placements.append(placement)
-        elif not (self.marker == "MoveAny2" and action == ControlInteraction(0)):
+        elif not (
+            action == ControlInteraction(0)
+            and (self.marker == "MoveAny2" or game.pending_britannia_place2)
+        ):
             raise HTNError(f"Unsupported follow-up for permanent marker {self.marker}")
         return None
 
