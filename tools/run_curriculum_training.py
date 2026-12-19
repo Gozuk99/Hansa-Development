@@ -86,6 +86,11 @@ def parse_args(argv=None):
         metavar="0–25",
         help="Extra winner-only credit for a first early route upgrade (default 0)",
     )
+    parser.add_argument(
+        "--learn-opening-placement",
+        action="store_true",
+        help="On an isolated checkpoint copy, teach first-action placements to outrank Income",
+    )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
         "--playable-model",
@@ -157,6 +162,10 @@ def main(argv=None):
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
     if args.opening_upgrade_bonus and (default_run or not checkpoint.is_file()):
         raise SystemExit("Opening upgrade experiments require a separate existing checkpoint copy.")
+    if args.learn_opening_placement and (
+        _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()) or not checkpoint.is_file()
+    ):
+        raise SystemExit("Opening placement learning requires a separate existing checkpoint copy.")
     model_path_omitted = args.playable_model is None
     if default_run:
         args.playable_model = args.playable_model or DEFAULT_PLAYABLE_MODEL
@@ -192,10 +201,19 @@ def main(argv=None):
             _same_output(output, protected) for output in outputs for protected in protected_outputs
         ):
             raise SystemExit("A custom run cannot use a protected default training output.")
+    if args.learn_opening_placement and not args.csv.is_file():
+        raise SystemExit(
+            f"Copy results.csv from the same completed batch to {args.csv}, "
+            "or pass --csv pointing to that separate copy."
+        )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
+        learn_opening = args.learn_opening_placement or trainer.config.opening_placement_preference
+        if learn_opening and _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
+            raise SystemExit("Opening placement learning requires a separate checkpoint copy.")
         trainer.config = replace(
             trainer.config,
+            opening_placement_preference=learn_opening,
             detailed_profiling=args.detailed_profiling,
             shadow_filter_audit_enabled=args.shadow_filter_audit,
         )
