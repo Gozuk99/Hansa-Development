@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
+import json
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -20,6 +22,7 @@ from training.curriculum import (  # noqa: E402
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
     CurriculumConfig,
     PromotionCriteria,
+    verify_completed_backup,
 )
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
@@ -91,6 +94,11 @@ def parse_args(argv=None):
         action="store_true",
         help="On an isolated checkpoint copy, teach first-action placements to outrank Income",
     )
+    parser.add_argument(
+        "--opening-backup",
+        type=Path,
+        help="Original completed backup folder for verifying a new opening experiment copy",
+    )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
         "--playable-model",
@@ -156,6 +164,59 @@ def _same_output(left, right):
         return False
 
 
+def _require_opening_output_copies(paths):
+    """Reject writes into original backups, including when resuming without flags."""
+    backup_root = (DEFAULT_DIRECTORY.parent / "backups").resolve()
+    for path in paths:
+        original = path.absolute()
+        resolved = original.resolve()
+        if any(parent.is_symlink() for parent in (original, *original.parents)) or (
+            resolved.is_file() and resolved.stat().st_nlink != 1
+        ):
+            raise SystemExit(f"Use a separate experiment copy, not a link: {path}")
+        if resolved.is_relative_to(backup_root):
+            raise SystemExit(f"Do not write into the original backup folder: {path}")
+        for parent in (resolved, *resolved.parents):
+            marker = parent / "metadata.json"
+            if not marker.is_file():
+                continue
+            try:
+                metadata = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(metadata, dict) and metadata.get("backup_kind") in (
+                "completed_batch",
+                "training_milestone",
+            ):
+                raise SystemExit(f"Do not write into the original backup folder: {path}")
+
+
+def _verify_opening_backup_copy(backup, files):
+    """Verify isolated experiment copies against an immutable completed backup."""
+    labels = (
+        ("training_checkpoint.pth", "training_checkpoint_sha256"),
+        ("hansa_nn_model.pth", "model_sha256"),
+        ("results.csv", "results_sha256"),
+    )
+    try:
+        for copy, (name, _) in zip(files, labels):
+            if not copy.is_file():
+                raise ValueError(f"Copy {name} from the completed backup to {copy}")
+            if (
+                copy.is_symlink()
+                or copy.stat().st_nlink != 1
+                or _same_output(copy, (backup / name).resolve())
+            ):
+                raise ValueError(f"Use a separate copy of {name}, not the original or a link")
+        metadata = verify_completed_backup(backup)
+        for copy, (name, digest_key) in zip(files, labels):
+            with copy.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != metadata[digest_key]:
+                    raise ValueError(f"{name} does not match the completed backup; copy it again")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(f"Cannot start opening experiment: {error}") from error
+
+
 def main(argv=None):
     args = parse_args(argv)
     checkpoint = args.checkpoint.resolve()
@@ -201,16 +262,46 @@ def main(argv=None):
             _same_output(output, protected) for output in outputs for protected in protected_outputs
         ):
             raise SystemExit("A custom run cannot use a protected default training output.")
+    opening_outputs = (
+        args.checkpoint,
+        args.playable_model,
+        args.csv,
+        shadow_log,
+        temporary_directory,
+        failure_directory,
+        backup_directory,
+        evaluation_records,
+    )
+    if args.learn_opening_placement:
+        _require_opening_output_copies(opening_outputs)
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
             f"Copy results.csv from the same completed batch to {args.csv}, "
             "or pass --csv pointing to that separate copy."
         )
+    if args.opening_backup is not None:
+        if not args.learn_opening_placement:
+            raise SystemExit("--opening-backup requires --learn-opening-placement.")
+        _verify_opening_backup_copy(
+            args.opening_backup, (args.checkpoint, args.playable_model, args.csv)
+        )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         learn_opening = args.learn_opening_placement or trainer.config.opening_placement_preference
-        if learn_opening and _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
-            raise SystemExit("Opening placement learning requires a separate checkpoint copy.")
+        if learn_opening:
+            if _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
+                raise SystemExit("Opening placement learning requires a separate checkpoint copy.")
+            if not args.learn_opening_placement:
+                _require_opening_output_copies(opening_outputs)
+            if not args.playable_model.is_file():
+                raise SystemExit(
+                    "Missing the experiment's playable model. Copy hansa_nn_model.pth from "
+                    "the same completed backup and pass --playable-model pointing to the copy."
+                )
+            if not trainer.config.opening_placement_preference and args.opening_backup is None:
+                raise SystemExit(
+                    "Pass --opening-backup pointing to the original completed backup folder."
+                )
         trainer.config = replace(
             trainer.config,
             opening_placement_preference=learn_opening,
