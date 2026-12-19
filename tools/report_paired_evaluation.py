@@ -272,8 +272,28 @@ def report(rows, archive, mode, *, expected=None):
             expected_pairs=len(expected),
             missing_states=missing,
             coverage_complete=eligible,
+            manifest_phase_coverage=_manifest_phase_coverage(expected),
         )
     return result
+
+
+def _manifest_phase_coverage(entries):
+    phases = ("fresh_game", "played_midgame")
+    present = set()
+    unlabeled = []
+    for name, entry in entries.items():
+        phase = entry.get("scenario")
+        if phase in phases:
+            present.add((entry["map_num"], entry["player_count"], phase))
+        else:
+            unlabeled.append(name)
+    missing = [
+        {"map": board, "player_count": seats, "scenario": phase}
+        for board, seats in sorted(EVALUATION_STRATA)
+        for phase in phases
+        if (board, seats, phase) not in present
+    ]
+    return {"complete": not missing, "missing": missing, "unlabeled_states": sorted(unlabeled)}
 
 
 def main(argv=None):
