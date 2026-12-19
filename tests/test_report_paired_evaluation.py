@@ -35,6 +35,20 @@ class PairedEvaluationReportTests(unittest.TestCase):
             )
         ]
 
+    def test_plain_report_rejects_mixed_current_models(self):
+        first = self.pair("first", [20, 4, 3], [3, 20, 4])
+        second = self.pair("second", [4, 20, 3], [20, 4, 3])
+        for row in second:
+            row["current_model"] = "different"
+            owners = json.loads(row["seat_ownership"])
+            row["seat_ownership"] = json.dumps(
+                ["different" if owner == "current" else owner for owner in owners]
+            )
+        self.assertEqual(report(first, "v9", "T0")["mean_current_win_share"], 1)
+        self.assertEqual(report(second, "v9", "T0")["mean_current_win_share"], 0)
+        with self.assertRaisesRegex(ValueError, "identify one current model"):
+            report(first + second, "v9", "T0")
+
     def test_midrank_and_margin_weight_mirrors_equally(self):
         rows = self.pair("first", [12, 12, 6], [9, 21, 15])
         actual = report(rows, "v9", "T0")
