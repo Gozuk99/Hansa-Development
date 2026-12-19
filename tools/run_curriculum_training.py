@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
+import json
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -19,8 +21,12 @@ from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
     CurriculumConfig,
+    CurriculumRunError,
     PromotionCriteria,
+    verify_completed_backup,
 )
+from training.isolated_outputs import require_isolated_outputs  # noqa: E402
+from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
 
@@ -91,6 +97,21 @@ def parse_args(argv=None):
         action="store_true",
         help="On an isolated checkpoint copy, teach first-action placements to outrank Income",
     )
+    parser.add_argument(
+        "--opening-backup",
+        type=Path,
+        help="Original completed backup folder for verifying a new opening experiment copy",
+    )
+    parser.add_argument(
+        "--mixed-positions",
+        type=Path,
+        help="JSON list of 125 managed practice files for an isolated 250/250 run",
+    )
+    parser.add_argument(
+        "--mixed-backup",
+        type=Path,
+        help="Original verified completed backup folder for the first mixed run",
+    )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
         "--playable-model",
@@ -156,8 +177,132 @@ def _same_output(left, right):
         return False
 
 
+def _require_opening_output_copies(paths):
+    try:
+        require_isolated_outputs(paths, backup_root=DEFAULT_DIRECTORY.parent / "backups")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+
+def _verify_opening_backup_copy(backup, files):
+    """Verify isolated experiment copies against an immutable completed backup."""
+    labels = (
+        ("training_checkpoint.pth", "training_checkpoint_sha256"),
+        ("hansa_nn_model.pth", "model_sha256"),
+        ("results.csv", "results_sha256"),
+    )
+    try:
+        for copy, (name, _) in zip(files, labels):
+            if not copy.is_file():
+                raise ValueError(f"Copy {name} from the completed backup to {copy}")
+            if (
+                copy.is_symlink()
+                or copy.stat().st_nlink != 1
+                or _same_output(copy, (backup / name).resolve())
+            ):
+                raise ValueError(f"Use a separate copy of {name}, not the original or a link")
+        metadata = verify_completed_backup(backup)
+        for copy, (name, digest_key) in zip(files, labels):
+            with copy.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != metadata[digest_key]:
+                    raise ValueError(f"{name} does not match the completed backup; copy it again")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(f"Cannot start opening experiment: {error}") from error
+
+
+def _curriculum_config(args):
+    zero_epsilon_fractions = tuple(
+        (
+            maturity,
+            (
+                args.zero_epsilon_training_percentage
+                if args.zero_epsilon_training_percentage is not None
+                else getattr(args, f"{maturity}_zero_epsilon_training_percentage")
+            )
+            / 100,
+        )
+        for maturity, _fraction in DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS
+    )
+    return CurriculumConfig(
+        iterations=args.batch,
+        training_games_per_batch=args.iterations,
+        evaluation_games_per_batch=1,
+        update_batch_size=args.batch_size,
+        retry_limit=args.retry_limit,
+        opening_upgrade_bonus=args.opening_upgrade_bonus,
+        seed=args.seed,
+        zero_epsilon_training_fractions=zero_epsilon_fractions,
+        promotion=PromotionCriteria(
+            maximum_unfinished_rate=args.maximum_unfinished_rate,
+            minimum_evaluation_completion_rate=args.minimum_evaluation_completion,
+            require_tier_one_advantage=not args.skip_tier_one_promotion_check,
+            loss_tolerance=args.loss_tolerance,
+            rolling_loss_window=args.rolling_loss_window,
+        ),
+    )
+
+
+def _mixed_experiment(args):
+    if args.csv is not None or args.playable_model is not None:
+        raise ValueError(
+            "Omit --csv and --playable-model; mixed training uses the copies beside its checkpoint"
+        )
+    if args.checkpoint.name != "training_checkpoint.pth":
+        raise ValueError("Choose the experiment copy named training_checkpoint.pth")
+    if any(
+        (
+            args.learn_opening_placement,
+            args.opening_backup,
+            args.opening_upgrade_bonus,
+            args.shadow_filter_audit,
+        )
+    ):
+        raise ValueError("Start the mixed run without other experimental switches")
+    plan_file = args.mixed_positions
+    sources = json.loads(plan_file.read_text(encoding="utf-8"))
+    if not isinstance(sources, list) or not all(
+        isinstance(path, str) and path.strip() for path in sources
+    ):
+        raise ValueError("The positions file must be an ordered JSON list of saved game paths")
+    runner = MixedBatchRunner(
+        _curriculum_config(args),
+        experiment_root=args.checkpoint.absolute().parent,
+        positions=tuple(plan_file.parent / path for path in sources),
+        evaluation_suite_directory=args.evaluation_suite,
+        completed_backup=args.mixed_backup,
+        progress_callback=print,
+        write_evaluation_records=not args.no_evaluation_records,
+        stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
+    )
+    runner.trainer.config = replace(
+        runner.trainer.config, detailed_profiling=args.detailed_profiling
+    )
+    try:
+        runner.run()
+    except CurriculumRunError as error:
+        raise ValueError(
+            f"{error}. Restart in a new experiment folder using copies from "
+            "the last verified completed backup and the same positions list."
+        ) from error
+    if runner.stopped_after_evaluation:
+        print(
+            "Evaluation finished during the scheduled sleep window. Experiment progress is saved."
+        )
+        sleep_computer()
+    else:
+        print("Mixed training complete. The regular playable model was not changed.")
+    return 0
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.mixed_positions is not None:
+        try:
+            return _mixed_experiment(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Cannot run mixed training: {error}") from error
+    if args.mixed_backup is not None:
+        raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
     if args.opening_upgrade_bonus and (default_run or not checkpoint.is_file()):
@@ -201,16 +346,46 @@ def main(argv=None):
             _same_output(output, protected) for output in outputs for protected in protected_outputs
         ):
             raise SystemExit("A custom run cannot use a protected default training output.")
+    opening_outputs = (
+        args.checkpoint,
+        args.playable_model,
+        args.csv,
+        shadow_log,
+        temporary_directory,
+        failure_directory,
+        backup_directory,
+        evaluation_records,
+    )
+    if args.learn_opening_placement:
+        _require_opening_output_copies(opening_outputs)
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
             f"Copy results.csv from the same completed batch to {args.csv}, "
             "or pass --csv pointing to that separate copy."
         )
+    if args.opening_backup is not None:
+        if not args.learn_opening_placement:
+            raise SystemExit("--opening-backup requires --learn-opening-placement.")
+        _verify_opening_backup_copy(
+            args.opening_backup, (args.checkpoint, args.playable_model, args.csv)
+        )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         learn_opening = args.learn_opening_placement or trainer.config.opening_placement_preference
-        if learn_opening and _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
-            raise SystemExit("Opening placement learning requires a separate checkpoint copy.")
+        if learn_opening:
+            if _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
+                raise SystemExit("Opening placement learning requires a separate checkpoint copy.")
+            if not args.learn_opening_placement:
+                _require_opening_output_copies(opening_outputs)
+            if not args.playable_model.is_file():
+                raise SystemExit(
+                    "Missing the experiment's playable model. Copy hansa_nn_model.pth from "
+                    "the same completed backup and pass --playable-model pointing to the copy."
+                )
+            if not trainer.config.opening_placement_preference and args.opening_backup is None:
+                raise SystemExit(
+                    "Pass --opening-backup pointing to the original completed backup folder."
+                )
         trainer.config = replace(
             trainer.config,
             opening_placement_preference=learn_opening,
@@ -240,35 +415,7 @@ def main(argv=None):
             ),
         )
 
-    zero_epsilon_fractions = tuple(
-        (
-            maturity,
-            (
-                args.zero_epsilon_training_percentage
-                if args.zero_epsilon_training_percentage is not None
-                else getattr(args, f"{maturity}_zero_epsilon_training_percentage")
-            )
-            / 100,
-        )
-        for maturity, _fraction in DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS
-    )
-    config = CurriculumConfig(
-        iterations=args.batch,
-        training_games_per_batch=args.iterations,
-        evaluation_games_per_batch=1,
-        update_batch_size=args.batch_size,
-        retry_limit=args.retry_limit,
-        opening_upgrade_bonus=args.opening_upgrade_bonus,
-        seed=args.seed,
-        zero_epsilon_training_fractions=zero_epsilon_fractions,
-        promotion=PromotionCriteria(
-            maximum_unfinished_rate=args.maximum_unfinished_rate,
-            minimum_evaluation_completion_rate=args.minimum_evaluation_completion,
-            require_tier_one_advantage=not args.skip_tier_one_promotion_check,
-            loss_tolerance=args.loss_tolerance,
-            rolling_loss_window=args.rolling_loss_window,
-        ),
-    )
+    config = _curriculum_config(args)
     runner = BalancedCurriculumRunner(
         trainer,
         config,
@@ -299,7 +446,8 @@ def main(argv=None):
         "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
         "Zero-epsilon by maturity: "
         + ", ".join(
-            f"{maturity} {fraction * 100:g}%" for maturity, fraction in zero_epsilon_fractions
+            f"{maturity} {fraction * 100:g}%"
+            for maturity, fraction in config.zero_epsilon_training_fractions
         )
         + ".\n"
         f"Latest loss: {trainer.progress.last_loss}.\n"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from game.game_info import Game
 from game.persistence import load_game, save_game
-from training.practice_overlap import _FIXED_SUITE, verify_practice_disjoint
+from training.practice_overlap import _FIXED_SUITE, verified_holdout, verify_practice_disjoint
 
 
 class PracticeOverlapTests(unittest.TestCase):
@@ -35,3 +35,29 @@ class PracticeOverlapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "Cannot verify held-out suite"):
                 verify_practice_disjoint([Game(1, 3, seed=222)], [Path(temp)])
+
+    def test_holdout_digest_detects_changed_save_and_private_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            game = Game(2, 4, seed=321)
+            save = directory / "eval.hansa"
+            save_game(game, save)
+            metadata = directory / "eval.json"
+            metadata.write_text("{}", encoding="utf-8")
+            manifest = [
+                {
+                    "save_file": save.name,
+                    "metadata_file": metadata.name,
+                    "map_num": 2,
+                    "player_count": 4,
+                }
+            ]
+            (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            origins, original = verified_holdout((directory,), pin_assets=True)
+            self.assertIn((2, 4, 321), origins)
+            metadata.write_text('{"test": true}', encoding="utf-8")
+            self.assertNotEqual(verified_holdout((directory,), pin_assets=True)[1], original)
+            metadata.write_text("{}", encoding="utf-8")
+            game.set_interactive_errors(True)
+            save_game(game, save)
+            self.assertNotEqual(verified_holdout((directory,), pin_assets=True)[1], original)
