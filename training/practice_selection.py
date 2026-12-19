@@ -11,7 +11,7 @@ from training.practice_positions import (
     practice_position_metadata,
 )
 
-PRACTICE_POOLS = ("manual", "close_calls", "upgrade_claims", "all")
+PRACTICE_POOLS = ("manual", "close_calls", "upgrade_claims", "move_claims", "all")
 PRACTICE_SETTINGS = ("tiles", "promo_markers", "mission_cards")
 _MAX_VERIFICATIONS = 1000
 _MANAGED_NAME = re.compile(r"(fresh|early|mid|late|end)-[0-9a-f]{64}\.hansa")
@@ -22,7 +22,7 @@ def select_practice_positions(
 ):
     """Return verified and distinct (path, game) pairs from the managed folders."""
     if pool not in PRACTICE_POOLS:
-        raise ValueError("Choose manual, close_calls, upgrade_claims, or all for the practice pool")
+        raise ValueError(f"Choose a practice pool: {', '.join(PRACTICE_POOLS)}")
     if map_num is not None and map_num not in (1, 2, 3):
         raise ValueError("Practice map must be 1, 2, or 3")
     if players is not None and players not in (3, 4, 5):

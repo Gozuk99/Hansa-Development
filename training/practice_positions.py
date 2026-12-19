@@ -16,7 +16,7 @@ from game.turn_state import TurnPhase
 _GENERATED = Path(__file__).resolve().parents[1] / "training_data" / "generated"
 PRACTICE_ROOT = _GENERATED / "training"
 PRACTICE_STAGES = ("fresh", "early", "mid", "late", "end")
-_SOURCES = ("manual", "close_calls", "upgrade_claims")
+_SOURCES = ("manual", "close_calls", "upgrade_claims", "move_claims")
 _FORMAT = "hansa-practice-v1"
 
 
@@ -140,6 +140,13 @@ def save_upgrade_practice_position(game, *, claim, root=None):
     """Save a generated upgrade-claim example outside existing practice pools."""
     return _save_practice_snapshot(
         game, source="upgrade_claims", stage="mid", root=root, discovery=claim
+    )
+
+
+def save_move_claim_practice_position(game, *, stage, discovery, root=None):
+    """Save a generated Move→Claim example outside the default practice pool."""
+    return _save_practice_snapshot(
+        game, source="move_claims", stage=stage, root=root, discovery=discovery
     )
 
 
