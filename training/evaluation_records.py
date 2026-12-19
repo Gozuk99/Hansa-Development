@@ -1,6 +1,7 @@
 """Lossless, local evaluation records. These are not portable HTN or public positions."""
 
 import gzip
+import zlib
 import hashlib
 import json
 from pathlib import Path
@@ -88,7 +89,10 @@ def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, 
     )
     if expected_archive_sha256 is not None and digest != expected_archive_sha256:
         raise ValueError("Evaluation archive changed since selection")
-    raw = gzip.decompress(archive)
+    try:
+        raw = gzip.decompress(archive)
+    except zlib.error as error:
+        raise ValueError(f"Could not decompress evaluation archive: {error}") from error
     record = json.loads(raw)
     if record.get("format") != FORMAT:
         raise ValueError("Unsupported evaluation record format")

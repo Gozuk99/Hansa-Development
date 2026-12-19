@@ -28,6 +28,7 @@ from tools.capture_close_calls import (
     late_game_reasons,
     main,
     run,
+    scan_evaluations,
 )
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
@@ -707,6 +708,39 @@ class CaptureCloseCallTests(unittest.TestCase):
             model.assert_not_called()
             self.assertEqual(error.exception.code, 1)
             self.assertEqual(stdout.getvalue(), "")
+
+    def test_batch_close_scan_keeps_results_around_a_damaged_gzip_archive(self):
+        witness = _score_witness()
+        with tempfile.TemporaryDirectory() as directory:
+            archive = self._archive(Path(directory), witness.game, witness.action_indices)
+            later = archive.with_name(f"later-{archive.name}")
+            later.write_bytes(archive.read_bytes())
+            damaged = archive.with_name("damaged.json.gz")
+            # Keep a valid gzip header but use an invalid DEFLATE block.
+            damaged.write_bytes(gzip.compress(b"x")[:10] + b"\xff" + bytes(8))
+            args = SimpleNamespace(
+                evaluation_record=[archive, damaged, later],
+                max_inputs=1,
+                score_gap=100,
+                city_gap=1,
+                markers_remaining=2,
+                top=2,
+                max_q_gap=1,
+                min_best_q=None,
+            )
+            with patch(
+                "tools.capture_close_calls.candidate_record",
+                return_value={"candidates": [], "top_q_gap": 0.25},
+            ) as scorer:
+                report = scan_evaluations(args, object())
+
+        self.assertEqual(scorer.call_count, 2)
+        self.assertEqual(report["summary"]["archives_rejected"], 1)
+        self.assertEqual(report["summary"]["close_calls"], 2)
+        first, rejected, last = report["archives"]
+        self.assertEqual(first["close_calls"][0]["after_interactions"], 0)
+        self.assertEqual(last["close_calls"][0]["after_interactions"], 0)
+        self.assertIn("Could not decompress evaluation archive", rejected["error"])
 
     def test_batch_close_scan_then_explicit_capture_preserves_archives(self):
         witness = deepcopy(_score_witness())
