@@ -53,8 +53,8 @@ In a Git checkout, **Save Game** starts in the project's `saves/` folder,
 even if you launch from another folder. Git ignores these saves. You can
 choose another folder in the save dialog. If the project folder isn't
 available for saving, the dialog starts in your usual user save folder.
-**Load Game** still starts in that user folder; use the dialog to find games
-saved elsewhere. Existing files aren't moved, and HTN export is unchanged.
+**Load Game** still starts in your user save folder. To reopen a project
+save, browse to the project's `saves/` folder. Existing files aren't moved.
 
 **Game Analysis** opens a separate, read-only window for completed HTN games
 in a local folder you select. It opens on the displacement heat map; switch

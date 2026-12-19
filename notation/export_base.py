@@ -83,8 +83,14 @@ def _cycle_steps(cycle, can_relocate):
     raise HTNError("Unsupported Move: no legal HTN swaps reproduce this rotation")
 
 
-def _move_item(pickups, placements, *, can_relocate=None):
+def _move_item(pickups, placements, *, can_relocate=None, interleaved=False):
     """Write pickup-first relocations as steps on a progressively updated board."""
+    if interleaved and (
+        len(set(pickups)) != len(pickups)
+        or len(set(placements)) != len(placements)
+        or not set(pickups).isdisjoint(placements)
+    ):
+        raise HTNError("Unsupported interleaved Move: pickup and destination posts overlap")
     pending = dict(zip(pickups, placements, strict=True))
     steps = []
     while pending:
@@ -320,6 +326,7 @@ def export_base_game(record, *, initial_favours=None):
     pickups = []
     pickup_shapes = {}
     placements = []
+    interleaved_move = False
     for number, index in enumerate(record.action_trace, 1):
         if game.game_end:
             raise HTNError(f"Decision {number} comes after game end")
@@ -383,7 +390,7 @@ def export_base_game(record, *, initial_favours=None):
             post = game.post_context(action.post_slot)[1]
             if post.owner is actor:
                 if placements:
-                    raise HTNError(f"Unsupported Move pickup after placement at decision {number}")
+                    interleaved_move = True
                 source = posts[action.post_slot]
                 pickups.append(source)
                 pickup_shapes[source] = post.owner_piece_shape
@@ -467,12 +474,15 @@ def export_base_game(record, *, initial_favours=None):
                 ) and actor.is_valid_region_transition(source_post.region, destination_post.region)
 
             try:
-                item = _move_item(pickups, placements, can_relocate=can_relocate)
+                item = _move_item(
+                    pickups, placements, can_relocate=can_relocate, interleaved=interleaved_move
+                )
             except HTNError as error:
                 raise HTNError(f"Decision {number}: {error}") from error
             pickups.clear()
             pickup_shapes.clear()
             placements.clear()
+            interleaved_move = False
         elif displacing:
             paid = "t" * (actor.general_stock_squares - squares)
             paid += "m" * (actor.general_stock_circles - circles)
