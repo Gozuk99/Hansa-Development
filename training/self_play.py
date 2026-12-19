@@ -59,6 +59,13 @@ from game.structured_actions import (
 )
 from game.turn_state import TurnPhase
 from map_data.constants import ACTIONS_MAX_VALUES, DARK_GREEN, UPGRADE_MAX_VALUES
+from training.opening_upgrade import (
+    MAX_OPENING_UPGRADE_BONUS,
+    OpeningUpgrade,
+    credit_opening_upgrades,
+    opening_upgrade_attempt,
+    opening_upgrade_succeeded,
+)
 
 TRAINING_CHECKPOINT_FORMAT = "hansa-shared-q-training"
 TRAINING_CHECKPOINT_VERSION = 7
@@ -534,6 +541,7 @@ class CompletedTrajectory:
     normal_move_capacity_5_moved_5: int = 0
     pointless_move_attribution: dict[str, int] = field(default_factory=dict)
     completed: bool = True
+    credited_opening_upgrades: tuple[OpeningUpgrade, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3773,9 +3781,24 @@ class SelfPlayTrainer:
         saved_practice_rank=None,
         saved_practice_top_k=3,
         restrict_fresh_opening=False,
+        opening_upgrade_bonus=0,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
+        if (
+            type(opening_upgrade_bonus) is not int
+            or not 0 <= opening_upgrade_bonus <= MAX_OPENING_UPGRADE_BONUS
+        ):
+            raise ValueError("Opening upgrade bonus must be a whole number from 0 to 25")
+        if opening_upgrade_bonus and (
+            not restrict_fresh_opening
+            or evaluation
+            or saved_practice
+            or map2_practice_first_action is not None
+        ):
+            raise ValueError("Opening upgrade bonus applies only to normal fresh training games")
+        opening_upgrades = {}
+
         if saved_practice and (
             evaluation
             or map2_practice_first_action is not None
@@ -3817,6 +3840,14 @@ class SelfPlayTrainer:
             )
 
         game = deepcopy(starting_state) if saved_practice else load_game(starting_state)
+        if opening_upgrade_bonus and (
+            game.game_end
+            or game.turn_number != 1
+            or game.turn_phase is not TurnPhase.ACTIONS
+            or any(route.has_tradesmen() for route in game.selected_map.routes)
+        ):
+            raise ValueError("Opening upgrade credit requires an untouched starting board")
+
         if saved_practice and (game.game_end or game.turn_phase is not TurnPhase.ACTIONS):
             raise ValueError("Saved practice must begin at an active normal-action position")
         game.set_interactive_errors(False)
@@ -4514,7 +4545,18 @@ class SelfPlayTrainer:
                     action_attempted = True
                     if detailed_profiling:
                         execution_started = perf_counter()
+                    upgrade_attempt = (
+                        opening_upgrade_attempt(game, action)
+                        if opening_upgrade_bonus
+                        and observation.observer_index not in opening_upgrades
+                        else None
+                    )
                     game._apply_prevalidated_ai_action(action_index, mask)
+                    if upgrade_attempt is not None and opening_upgrade_succeeded(
+                        upgrade_attempt, acting_player
+                    ):
+                        opening_upgrades[upgrade_attempt.seat] = (len(decisions), upgrade_attempt)
+
                     if move_tracking_active:
                         move_pieces_picked_up = max(
                             move_pieces_picked_up, len(acting_player.holding_pieces)
@@ -5035,7 +5077,10 @@ class SelfPlayTrainer:
             validation_seconds += perf_counter() - validation_started
         winners = tuple(player.order - 1 for player in game.end_the_game())
         terminal_rewards = calculate_terminal_rewards(game, winners, game_end_trigger_player)
-        return self._complete_trajectory(
+        credited_opening_upgrades = credit_opening_upgrades(
+            decisions, opening_upgrades, winners, opening_upgrade_bonus
+        )
+        trajectory = self._complete_trajectory(
             decisions,
             terminal_rewards,
             tuple(player.final_score for player in game.players),
@@ -5049,6 +5094,10 @@ class SelfPlayTrainer:
             shadow_filter_audit=shadow_filter_metrics,
             training_exploration_mode=training_exploration_mode,
         )
+
+        if credited_opening_upgrades:
+            trajectory = replace(trajectory, credited_opening_upgrades=credited_opening_upgrades)
+        return trajectory
 
     @staticmethod
     def _increment(values, tier, amount=1):

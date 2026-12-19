@@ -349,3 +349,68 @@ Training calculates discounted reward-to-go separately for each player instead o
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than
 by seat.
+
+### Compare an opening-upgrade experiment
+
+Normal training already gives +250 for an intermediate step on most upgrade
+tracks and +400 for the first Actions upgrade. It does not need this experiment
+to learn upgrades. To see what the current model already prefers, run:
+
+```powershell
+python tools/review_opening_upgrades.py --model hansa_nn_model.pth --map 2 --players 4 --seed 124
+python tools/review_opening_upgrades.py --model hansa_nn_model.pth --position <managed-upgrade-claim-save>
+```
+
+These read-only commands show the legal Income or upgrade choices and where
+they rank by raw Q. The policy logit is a second model output, not a win
+probability. The review shows what ranks first without playing a move. It does
+not predict which move HARD will sample; training can also apply its opening
+rules and exploration.
+
+Start both runs from the same verified completed-batch backup. Each needs its
+own copy of all three matching files, as shown below. Choose a new experiment
+folder and leave the source untouched. Use the same game budget, seed, and
+evaluation suite. Keep the checkpoint's original curriculum settings if they
+were customized; the commands below show the default settings.
+
+```powershell
+$source = "path/to/verified-completed-batch-backup"
+New-Item -ItemType Directory -Path experiments -ErrorAction Stop
+foreach ($arm in "control", "upgrade") {
+    $run = "experiments/$arm.pth.run"
+    New-Item -ItemType Directory -Path $run -ErrorAction Stop
+    Copy-Item "$source/training_checkpoint.pth" "experiments/$arm.pth"
+    Copy-Item "$source/results.csv", "$source/hansa_nn_model.pth" $run
+}
+```
+
+Then run the two comparisons:
+
+```powershell
+python tools/run_curriculum_training.py --checkpoint experiments/control.pth --iterations 500 --batch 1 --seed 124 --disable-evaluation-sleep
+python tools/run_curriculum_training.py --checkpoint experiments/upgrade.pth --iterations 500 --batch 1 --seed 124 --disable-evaluation-sleep --opening-upgrade-bonus 25
+```
+
+Only an actual, non-capping ability upgrade from claiming a route on a seat's
+first three turns can qualify. Each seat can qualify once per fresh training
+game. The extra credit goes to official winners only, after a game finishes,
+and follows the existing sequence discount. An Income, placement, office,
+marker or unsuccessful upgrade alone earns no experimental credit. Pass the
+same flag again if you resume the experimental copy.
+
+For the comparison, use a [separate holdout](../docs/rl/prepare-evaluation-holdout.md)
+with fresh and midgame starts that neither run was trained on. Use the fresh
+starts to judge the opening and the midgame starts to check for regressions.
+The existing evaluator compares the two models with mirrored seats. Put the
+control playable model in its own subfolder of an otherwise empty archive:
+
+```powershell
+New-Item -ItemType Directory experiments/control-archive/control
+Copy-Item experiments/control.pth.run/hansa_nn_model.pth experiments/control-archive/control/
+python tools/evaluate_model_lineage.py --archive experiments/control-archive --current-model experiments/upgrade.pth.run/hansa_nn_model.pth --evaluation-suite <private-holdout-folder> --output experiments/paired-results
+```
+
+Compare official win rates on complete mirrored pairs. Also check how many
+pairs finished; report incomplete pairs rather than treating them as losses.
+Earlier upgrades alone do not make the candidate better. This workflow does
+not replace or promote your main model.
