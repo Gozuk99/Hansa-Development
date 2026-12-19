@@ -139,18 +139,33 @@ class GameAnalysisTests(unittest.TestCase):
             for name, record in (("base", base), ("tiles", tiles), ("east", east)):
                 (root / f"{name}.htn").write_text(export_base_game(record), encoding="utf-8")
             archive = read_game_archive(root)
-        for map_num, enabled, games, events, rings in (
-            (1, False, 1, 21, 16),
-            (1, True, 1, 0, 0),
-            (2, None, 1, 11, 12),
-            (2, True, 0, 0, 0),
+        make_font = pygame.font.Font
+        for map_num, enabled, games, events, rings, score in (
+            (1, False, 1, 21, 16, "11.3 points per player"),
+            (1, True, 1, 0, 0, "26.0 points per player"),
+            (2, None, 1, 11, 12, "10.7 points per player"),
+            (2, True, 0, 0, 0, "not available"),
         ):
             with self.subTest(map=map_num, tiles=enabled):
                 scope = GameFilter(map_num=map_num, player_count=3, tiles=enabled)
                 heat = archive.route_activity(scope)
                 self.assertEqual((heat.matching_games, heat.total_events), (games, events))
-                with patch.object(pygame.draw, "circle", wraps=pygame.draw.circle) as draw:
+                fonts = []
+
+                def record_font(*args):
+                    font = Mock(wraps=make_font(*args))
+                    fonts.append(font)
+                    return font
+
+                with (
+                    patch.object(pygame.draw, "circle", wraps=pygame.draw.circle) as draw,
+                    patch.object(pygame.font, "Font", side_effect=record_font),
+                ):
                     game_analysis.render_heat_board(archive, scope, view_map=3, view_seats=5)
+                self.assertIn(
+                    f"Average final score: {score}.",
+                    [call.args[0] for font in fonts for call in font.render.call_args_list],
+                )
                 self.assertEqual(
                     sum(call.args[1] == (215, 48, 66) for call in draw.call_args_list), rings
                 )

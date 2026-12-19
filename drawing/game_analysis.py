@@ -23,7 +23,7 @@ from notation.game_archive import (
 from notation.setup import board_addresses, city_code
 
 _HEAT_COLOR = (215, 48, 66)
-_FOOTER_HEIGHT = 165
+_FOOTER_HEIGHT = 194
 _SIDEBAR_WIDTH = 310
 _MAPS = ((1, "Base"), (2, "East"), (3, "Britannia"))
 _PLAYERS = ((3, "3"), (4, "4"), (5, "5"))
@@ -98,9 +98,12 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     footer = pygame.Rect(0, board.map_height, board.map_width, _FOOTER_HEIGHT)
     pygame.draw.rect(canvas, (34, 31, 30), footer)
     font = pygame.font.Font(None, 29)
+    average = archive.average_final_score(board_filter)
+    score = f"{average:.1f} points per player" if average is not None else "not available"
     lines = (
         f"Board: map {board_filter.map_num}, {board_filter.player_count} players.",
         count_text,
+        f"Average final score: {score}.",
         summary,
         f"Excluded: {archive.excluded}; unfinished: {archive.unfinished}; "
         f"duplicates: {archive.duplicates}.",
