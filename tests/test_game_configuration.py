@@ -9,6 +9,7 @@ from tests.action_helpers import legal_action_mask
 from unittest import mock
 
 import hansa_game
+import pygame
 from ai.rank_weights import normalized_rank_weights
 from drawing.action_ui import action_label
 from drawing.drawing_utils import post_covers_pixel
@@ -17,7 +18,12 @@ from drawing.new_game_menu import NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import unmasked_action_groups
-from game.action_schema import ROUTE_COMPLETE_SLOT, ROUTE_OFFICE_SLOT_START
+from game.action_schema import (
+    ADDITIONAL_TRADING_POST_SLOT,
+    ROUTE_COMPLETE_SLOT,
+    ROUTE_OFFICE_SLOT_START,
+    ROUTE_OUTCOME_SLOT_START,
+)
 from game.game_config import (
     AI_DIFFICULTY_TOP_K,
     EMPERORS_FAVOUR_TILES,
@@ -25,11 +31,11 @@ from game.game_config import (
     PlayerControl,
     choose_ranked_ai_action,
 )
-from game.structured_actions import RouteInteraction
+from game.structured_actions import BonusMarkerInteraction, RouteInteraction
 from game.invariants import validate_game
 from game.persistence import load_game, save_game
 from map_data.constants import MAX_POSTS
-from map_data.map_attributes import Map
+from map_data.map_attributes import BonusMarker, Map
 
 
 class GameConfigurationTests(unittest.TestCase):
@@ -755,6 +761,34 @@ class GameConfigurationTests(unittest.TestCase):
             city.y_pos + city.height // 2,
         )
         self.assertIsNone(window.action_for_click(city_center, 2, legal_actions))
+
+    def test_upgrade_box_cannot_select_additional_trading_post(self):
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        player = game.current_player
+        bank = next(u for u in game.selected_map.upgrade_cities if u.upgrade_type == "Bank")
+        city = next(city for city in game.selected_map.cities if city.name == bank.city_name)
+        route = city.routes[0]
+        for post in route.posts:
+            post.claim(player, "square")
+        city.offices[0].controller = player
+        player.bonus_markers.append(BonusMarker("PlaceAdjacent", owner=player))
+        game.apply_structured_action(BonusMarkerInteraction(ADDITIONAL_TRADING_POST_SLOT))
+
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        office = DEFAULT_ACTION_CODEC.encode(
+            RouteInteraction(
+                game.selected_map.routes.index(route),
+                ROUTE_OUTCOME_SLOT_START + route.cities.index(city) * 2,
+            )
+        )
+        actions = window.legal_actions()
+        self.assertIn(office, actions)
+        window.choice_rects = {office: pygame.Rect(0, 0, 30, 30)}
+
+        self.assertIsNone(window.action_for_click((bank.x_pos + 2, bank.y_pos + 2), 1, actions))
+        self.assertTrue(window.needs_choice_button(office))
+        self.assertEqual(window.action_for_click((15, 15), 1, actions), office)
 
     def test_every_legal_adjacent_route_is_reachable_from_upgrade_box(self):
         for map_num in (1, 2, 3):
