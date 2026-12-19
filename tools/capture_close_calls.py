@@ -137,7 +137,7 @@ def _selected_capture(output, name):
     return message_neutral_position_key(game), (target, fingerprint, None)
 
 
-def run(args, model, model_sha256, *, source_evaluation=None):
+def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known_positions=None):
     """Consume at most max_inputs snapshots and add at most max_states total records."""
     if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
         raise ValueError("Choose a separate output directory, not the fixed evaluation suite")
@@ -153,7 +153,9 @@ def run(args, model, model_sha256, *, source_evaluation=None):
         "by_top_two_action_types": Counter(),
     }
     saved_q_gaps = []
-    known_positions = {}
+    reuse_known_positions = known_positions is not None
+    if known_positions is None:
+        known_positions = {}
     selected_key = None
     match_capture = getattr(args, "match_capture", None)
     if match_capture is not None:
@@ -184,6 +186,11 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                 if key != selected_key or selected_key is None:
                     if target.exists() or target.is_symlink():
                         _count_encounter(target, staging, fingerprint, snapshot["payload"])
+                        if reuse_known_positions:
+                            known_positions.setdefault(
+                                message_neutral_position_key(game),
+                                (target, fingerprint, snapshot["payload"]),
+                            )
                         summary["duplicate"] += 1
                         continue
                 if key is None:
@@ -196,12 +203,16 @@ def run(args, model, model_sha256, *, source_evaluation=None):
                 if stored >= args.max_states:
                     summary["cap_skipped"] += 1
                     continue
-                ranking = candidate_record(
-                    game,
-                    model,
-                    top=args.top,
-                    max_q_gap=args.max_q_gap,
-                    min_best_q=args.min_best_q,
+                ranking = (
+                    ranked
+                    if ranked is not None
+                    else candidate_record(
+                        game,
+                        model,
+                        top=args.top,
+                        max_q_gap=args.max_q_gap,
+                        min_best_q=args.min_best_q,
+                    )
                 )
                 if ranking is None:
                     summary["not_close"] += 1
@@ -317,7 +328,7 @@ def list_evaluation_steps(args):
     return steps
 
 
-def scan_evaluations(args, model):
+def scan_evaluations(args, model, *, keep=None):
     """Score only verified replays, with a separate position budget for each."""
     from ai.observation_encoder import ObservationEncoder
 
@@ -380,6 +391,8 @@ def scan_evaluations(args, model):
                     ),
                     None,
                 )
+                if keep is not None:
+                    keep(path, digest, record, step, state, close)
                 row["close_calls"].append(
                     {
                         "after_interactions": step,
@@ -403,6 +416,47 @@ def scan_evaluations(args, model):
         summary["positions_skipped_at_limit"] += row["positions_skipped_at_limit"]
         summary["close_calls"] += len(row["close_calls"])
     return {"summary": summary, "archives": archives}
+
+
+def save_evaluation_close_calls(args, model, model_sha256):
+    """Keep reviewed snapshots with the same validation and dedup as single captures."""
+    output = ROOT / "training_output" / "review_only_close_calls"
+    if output.resolve() != output:
+        raise ValueError("Review-only output must not redirect to another directory")
+    counters = Counter(saved=0, duplicate=0, invalid=0, cap_skipped=0)
+    known_positions = {}
+    with TemporaryDirectory(prefix="hansa-capture-") as directory:
+
+        def keep(path, digest, record, step, state, ranked):
+            try:
+                position = save_game(state, Path(directory) / f"{path.name}-step-{step}.hansa")
+                options = argparse.Namespace(
+                    **(vars(args) | {"saves": [position], "output": output})
+                )
+                result = run(
+                    options,
+                    model,
+                    model_sha256,
+                    source_evaluation={
+                        "record": path.name,
+                        "archive_sha256": digest,
+                        "start_sha256": record["start_sha256"],
+                        "after_interactions": step,
+                        "recorded_action_index": record["action_trace"][step],
+                    },
+                    ranked=ranked,
+                    known_positions=known_positions,
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                print(f"{path.name} step {step}: {error}", file=sys.stderr)
+                counters["invalid"] += 1
+                return
+            for key in counters:
+                counters[key] += result[key]
+
+        report = scan_evaluations(args, model, keep=keep)
+    report["storage"] = {"directory": str(output), **counters}
+    return report
 
 
 def capture_evaluation_step(args, model, model_sha256):
@@ -559,6 +613,7 @@ def main(argv=None):
     listing = parser.add_mutually_exclusive_group()
     listing.add_argument("--list-late-steps", action="store_true")
     listing.add_argument("--list-close-steps", action="store_true")
+    listing.add_argument("--save-close-steps", action="store_true")
     listing.add_argument("--show-capture", type=Path, help="Read one trusted saved capture folder")
     listing.add_argument("--retire-practice", type=Path, help="Retire one active practice save")
     parser.add_argument(
@@ -589,7 +644,10 @@ def main(argv=None):
         "evaluation archive with --list-close-steps",
     )
     parser.add_argument(
-        "--max-states", type=int, default=20, help="Max new practice positions to save"
+        "--max-states",
+        type=int,
+        default=20,
+        help="Max captures in the output directory, or max new practice positions",
     )
     args = parser.parse_args(argv)
     if args.retire_practice is not None:
@@ -629,6 +687,7 @@ def main(argv=None):
             or args.match_capture is not None
             or args.list_late_steps
             or args.list_close_steps
+            or args.save_close_steps
             or args.show_capture is not None
         ):
             parser.error(
@@ -637,7 +696,10 @@ def main(argv=None):
     elif args.practice_stage or args.held_out_suite:
         parser.error("--practice-stage and --held-out-suite require --trusted-non-eval-practice")
     if args.match_capture is not None and (
-        args.show_capture is not None or args.list_late_steps or args.list_close_steps
+        args.show_capture is not None
+        or args.list_late_steps
+        or args.list_close_steps
+        or args.save_close_steps
     ):
         parser.error("--match-capture is only for saving or counting captures")
     if args.show_capture is not None:
@@ -671,23 +733,25 @@ def main(argv=None):
             or args.after_interactions is None
             or args.list_late_steps
             or args.list_close_steps
+            or args.save_close_steps
         ):
             parser.error("--expected-archive-sha256 is only for capturing a selected replay step")
         if not re.fullmatch(r"[0-9a-f]{64}", args.expected_archive_sha256):
             parser.error("--expected-archive-sha256 must be a SHA-256 digest")
 
-    if args.list_close_steps:
+    scan = args.list_close_steps or args.save_close_steps
+    if scan:
         if not args.evaluation_record or args.saves or args.after_interactions is not None:
-            parser.error("--list-close-steps needs evaluation archives, not saves or a chosen step")
+            parser.error("Close-call scans need evaluation archives, not saves or a chosen step")
         if args.output is not None:
-            parser.error("--list-close-steps does not save positions; omit --output")
+            parser.error("Omit --output: listing writes nothing and batch saving is review-only")
         if args.trusted_mature_model is None or args.max_q_gap is None:
-            parser.error("--list-close-steps needs --trusted-mature-model and --max-q-gap")
+            parser.error("Close-call scans need --trusted-mature-model and --max-q-gap")
         if not 1 <= len(args.evaluation_record) <= args.max_archives:
             parser.error("Choose no more than --max-archives evaluation archives")
     elif args.evaluation_record:
         if len(args.evaluation_record) != 1:
-            parser.error("Only --list-close-steps supports more than one archive")
+            parser.error("Only close-call scans support more than one archive")
         args.evaluation_record = args.evaluation_record[0]
 
     if args.list_late_steps:
@@ -699,7 +763,7 @@ def main(argv=None):
             parser.exit(1, f"Replay stopped: {error}\n")
         print(json.dumps(steps, indent=2))
         return 0
-    if not args.list_close_steps:
+    if not scan:
         required = args.trusted_mature_model, args.engine_revision, args.max_q_gap
         if any(value is None for value in required) or (
             args.output is None and not args.trusted_non_eval_practice
@@ -718,6 +782,10 @@ def main(argv=None):
             )
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision):
             parser.error("--engine-revision must be a full Git commit SHA")
+    if args.save_close_steps and not re.fullmatch(
+        r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision or ""
+    ):
+        parser.error("--save-close-steps needs --engine-revision with a full Git commit SHA")
     if not math.isfinite(args.max_q_gap) or args.max_q_gap < 0:
         parser.error("--max-q-gap must be finite and nonnegative")
     if args.min_best_q is not None and not math.isfinite(args.min_best_q):
@@ -738,10 +806,19 @@ def main(argv=None):
         if args.trusted_non_eval_practice:
             print(json.dumps(capture_practice(args, inputs, model, model_sha256), sort_keys=True))
             return 0
-        if args.list_close_steps:
-            report = scan_evaluations(args, model)
+        if scan:
+            report = (
+                save_evaluation_close_calls(args, model, model_sha256)
+                if args.save_close_steps
+                else scan_evaluations(args, model)
+            )
             print(json.dumps(report, indent=2, allow_nan=False))
-            return int(report["summary"]["archives_rejected"] > 0)
+            return int(
+                bool(
+                    report["summary"]["archives_rejected"]
+                    or report.get("storage", {}).get("invalid")
+                )
+            )
         collector = capture_evaluation_step if args.evaluation_record else run
         summary = collector(args, model, model_sha256)
     except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as error:
