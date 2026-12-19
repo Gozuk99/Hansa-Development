@@ -646,6 +646,8 @@ def verify_completed_backup(directory):
 
 
 class CurriculumRunner:
+    _supports_mixed_plan = False
+
     def __init__(
         self,
         trainer: SelfPlayTrainer,
@@ -679,6 +681,8 @@ class CurriculumRunner:
         self._captured_errors = set()
         self._latest_descriptor = None
         saved = trainer.curriculum_state or {}
+        if "mixed_plan_id" in saved and not self._supports_mixed_plan:
+            raise ValueError("This checkpoint requires its original mixed training plan")
         if saved.get("batch_complete") is False:
             raise ValueError(
                 "Checkpoint contains an unfinished curriculum batch; restore a completed batch"
@@ -1490,7 +1494,7 @@ class CurriculumRunner:
         self.game_number += 1
         self.report_game_number += 1
 
-    def _collect_training(self, stage, directory):
+    def _collect_training(self, stage, directory, *, total_games=None):
         descriptors = []
         pending_rows = []
         pending_shadow_filter_rows = []
@@ -1518,7 +1522,8 @@ class CurriculumRunner:
             pending_shadow_filter_rows.clear()
             pending_game_numbers.clear()
 
-        total_games = self.config.training_games_per_batch
+        if total_games is None:
+            total_games = self.config.training_games_per_batch
         for game_index in range(total_games):
             retry_reason = None
             training_exploration_mode = None
