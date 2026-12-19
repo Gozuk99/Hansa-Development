@@ -4,7 +4,8 @@ This analyzes one opponent and selection mode; it never runs a game. Each
 winning seat receives an equal share of one game win; mirrors count equally. A tied
 final score receives the midrank, regardless of game-rule victory tiebreakers.
 Only complete mirrored pairs count toward performance metrics, including game
-length. Timeout lengths are reported separately. Lengths are engine interactions,
+length. Incomplete pairs are counted once by their recorded reasons, not by
+failed attempts. Timeout lengths are reported separately. Lengths are engine interactions,
 not turns or paid actions. The report separates scores by map and player count.
 Use --holdout-manifest to verify planned coverage,
 bind results to the lineage suite fingerprint, check the writer's seat and retry
@@ -82,6 +83,25 @@ def _length_summary(lengths, *, show_statistics=True):
     }
 
 
+_INCOMPLETE_REASONS = {"action_limit", "engine_dead_end", "no_replacement_route"}
+
+
+def _incomplete_reasons(pair):
+    reasons = {"missing_mirror"} if len(pair) == 1 else set()
+    for row in pair:
+        reason = row["completion_reason"]
+        if reason in _INCOMPLETE_REASONS:
+            reasons.add(reason)
+            continue
+        try:
+            winners = json.loads(row["winner_players"])
+        except (KeyError, TypeError, ValueError):
+            winners = None
+        if not winners:
+            reasons.add("unknown")
+    return tuple(sorted(reasons))
+
+
 def report(rows, archive, mode, *, expected=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
@@ -108,6 +128,7 @@ def report(rows, archive, mode, *, expected=None):
     margins, ranks, incomplete = [], [], []
     completed_lengths, timeout_lengths, win_shares = [], [], []
     groups = {}
+    by_reason = {("not_recorded",): missing} if missing else {}
     for entry in (expected or {}).values():
         key = (entry["map_num"], entry["player_count"])
         group = groups.setdefault(key, {"expected": 0, "recorded": 0, "margins": []})
@@ -132,6 +153,7 @@ def report(rows, archive, mode, *, expected=None):
                     timeout_lengths.append(length)
         if len(pair) == 1:
             incomplete.append(state)
+            by_reason.setdefault(_incomplete_reasons(pair), []).append(state)
             continue
         if len(pair) != 2 or any(
             pair[0][field] != pair[1][field]
@@ -150,12 +172,10 @@ def report(rows, archive, mode, *, expected=None):
             or any(first == second for first, second in zip(*ownership, strict=True))
         ):
             raise ValueError(f"{state}: expected swapped model ownership for every seat")
-        if any(
-            row["completion_reason"] in {"action_limit", "engine_dead_end", "no_replacement_route"}
-            or not json.loads(row["winner_players"])
-            for row in pair
-        ):
+        reasons = _incomplete_reasons(pair)
+        if reasons:
             incomplete.append(state)
+            by_reason.setdefault(reasons, []).append(state)
             continue
 
         lengths = [_interaction_count(row) for row in pair]
@@ -171,12 +191,21 @@ def report(rows, archive, mode, *, expected=None):
                 or len(set(winners)) != len(winners)
             ):
                 raise ValueError(f"{state}: expected distinct winning seat numbers")
+            scores = json.loads(row["final_scores"])
+            if (
+                not isinstance(scores, list)
+                or len(scores) != count
+                or any(type(score) is not int for score in scores)
+            ):
+                raise ValueError(f"{state}: expected one integer final score per seat")
+            best_score = max(scores)
+            if any(scores[seat - 1] != best_score for seat in winners):
+                raise ValueError(
+                    f"{state}: a reported winner has fewer than the highest final points"
+                )
             pair_win_shares.append(
                 sum(owners[seat - 1] == current for seat in winners) / len(winners)
             )
-            scores = json.loads(row["final_scores"])
-            if len(scores) != count or any(type(score) is not int for score in scores):
-                raise ValueError(f"{state}: expected one integer final score per seat")
             own = [score for score, owner in zip(scores, owners, strict=True) if owner == current]
             other = [score for score, owner in zip(scores, owners, strict=True) if owner == archive]
             pair_margins.append(mean(own) - mean(other))
@@ -204,6 +233,10 @@ def report(rows, archive, mode, *, expected=None):
         "recorded_pairs": len(by_state),
         "complete_pairs": len(margins),
         "incomplete_states": sorted(incomplete),
+        "incomplete_pairs_by_reason": [
+            {"reasons": list(reasons), "pairs": len(states), "states": sorted(states)}
+            for reasons, states in sorted(by_reason.items())
+        ],
         "by_map_and_player_count": [
             {
                 "map": map_num,
