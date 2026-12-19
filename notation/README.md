@@ -24,9 +24,14 @@ file.
 The exporter stops rather than guess when the draft cannot express the recorded
 choice. Examples include a paid Move that puts a piece back without moving it,
 zero-piece Move Three, consecutive board pickups before either placement, and a
-Favour response that the local game never offered. It does not export loaded or
-unfinished games, Mission Cards, promo markers, randomized starting marker
-locations, or future hidden draws.
+Favour response that the local game never offered. It does not export unfinished
+games, Mission Cards, promo markers, randomized starting marker locations, or
+future hidden draws. For ordinary Moves that mix pickups and placements, the
+exporter also refuses moves where any starting post is reused as a destination.
+
+A resumed game can be exported once finished if its save contains a verified
+move history. Older saves without that history can still be played, but cannot
+be exported.
 
 # Import a game for analysis
 
