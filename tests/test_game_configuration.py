@@ -151,6 +151,47 @@ class GameConfigurationTests(unittest.TestCase):
         state.set_map(2)
         self.assertFalse(state.use_mission_cards)
 
+    def test_reselecting_player_count_keeps_manual_tiles(self):
+        tile = EMPERORS_FAVOUR_TILES[0]
+        state = NewGameMenuState(
+            use_emperors_favour=True, emperor_tile_mode="manual", emperor_tiles=[tile]
+        )
+
+        state.set_player_count(3)
+        self.assertEqual(state.emperor_tiles, [tile])
+
+        state.set_player_count(4)
+        self.assertEqual(state.player_count, 4)
+        self.assertEqual(state.emperor_tiles, [])
+
+    def test_reselecting_manual_mode_keeps_tiles_and_markers(self):
+        tile = EMPERORS_FAVOUR_TILES[0]
+        marker = "ExchangeBonusMarker"
+        state = NewGameMenuState(
+            use_emperors_favour=True,
+            emperor_tile_mode="manual",
+            emperor_tiles=[tile],
+            use_promo_markers=True,
+            promo_marker_mode="manual",
+            promo_markers=[marker],
+        )
+        menu = object.__new__(NewGameMenu)
+        menu.state = state
+
+        menu._set_mode("emperor", "manual")
+        menu._set_mode("promo", "manual")
+        self.assertEqual(state.emperor_tiles, [tile])
+        self.assertEqual(state.promo_markers, [marker])
+
+        menu._set_mode("emperor", "random")
+        self.assertEqual(state.emperor_tile_mode, "random")
+        self.assertEqual(state.emperor_tiles, [])
+        self.assertEqual(state.promo_markers, [marker])
+
+        menu._set_mode("promo", "random")
+        self.assertEqual(state.promo_marker_mode, "random")
+        self.assertEqual(state.promo_markers, [])
+
     def test_stale_inactive_player_callback_is_ignored(self):
         state = NewGameMenuState()
         state.set_player_count(5)
