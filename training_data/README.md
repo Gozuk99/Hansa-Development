@@ -27,3 +27,23 @@ python tools/run_curriculum_training.py --iterations 100 --batch 5
 ```
 
 The same generation request and seed produce the same state identity. Every saved state is checked with the engine and save-file validators, loaded again, and revalidated before use.
+
+## Practice claiming an upgrade
+
+To generate two example positions per map and player count:
+
+```powershell
+python tools/generate_training_states.py --upgrade-claim-practice --count 2
+```
+
+These standard-rule boards come from legal play. Each has a full route the
+active player can claim for an ability upgrade in one action. The save records
+the seat, route, upgrade, and moves leading to that position. Use `--map 3` or
+`--players 4` to narrow the batch, or `--seed 2` to look for different examples.
+
+The generator only saves positions under `generated/training/upgrade_claims/`.
+It does not start training, change checkpoints, or add the boards to evaluation.
+When you choose to train, use `--pool upgrade_claims` with
+`tools/train_saved_positions.py`. The existing `--pool all` still means manual
+and close-call positions only. Claiming is not forced; the model still chooses
+among legal moves and learns only from finished games.
