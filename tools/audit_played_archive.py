@@ -7,23 +7,24 @@ Always supply any separately reserved evaluation suites with --held-out-suite.
 """
 
 import argparse
+import json
+import sys
 from collections import Counter
 from hashlib import sha256
-import json
 from pathlib import Path
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_groups import unmasked_action_groups  # noqa: E402
-from game.action_schema import ACTION_SPACE_SIZE, TILE_TYPES, validate_action_schema_metadata  # noqa: E402
+from game.action_schema import TILE_TYPES, validate_action_schema_metadata  # noqa: E402
 from game.game_runner import ReplayRecord, create_headless_game, legal_action_indices  # noqa: E402
 from game.invariants import validate_game  # noqa: E402
 from notation.export_base import _public_outcome, export_base_game  # noqa: E402
 from notation.export_favours import set_initial_favours  # noqa: E402
 from notation.htn import parse  # noqa: E402
+from notation.recorded_action import apply_recorded_action, valid_recorded_action  # noqa: E402
 from notation.replay import replay  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import PRACTICE_ROOT  # noqa: E402
@@ -45,13 +46,17 @@ def _read_archive(path, root):
     ):
         raise ValueError("Choose an unlinked HTN inside the local played_games archive")
     data = json.loads(sidecar.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("format") != "hansa-played-game-v1":
+    if not isinstance(data, dict) or data.get("format") not in (
+        "hansa-played-game-v1",
+        "hansa-played-game-v2",
+    ):
         raise ValueError("Unsupported played-game provenance")
     validate_action_schema_metadata(data, "Played game")
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
     board, count, seed = data["map_num"], data["player_count"], data["setup_seed"]
     trace, humans = data["action_trace"], data["human_seats"]
+    allow_exact = data["format"] == "hansa-played-game-v2"
     if isinstance(trace, list) and len(trace) > MAX_INTERACTIONS:
         raise ValueError(f"Played games are limited to {MAX_INTERACTIONS:,} interactions")
     if (
@@ -62,7 +67,7 @@ def _read_archive(path, root):
         or type(seed) is not int
         or not isinstance(trace, list)
         or not trace
-        or any(type(action) is not int or not 0 <= action < ACTION_SPACE_SIZE for action in trace)
+        or any(not valid_recorded_action(action, allow_exact=allow_exact) for action in trace)
         or not isinstance(humans, list)
         or not humans
         or any(type(seat) is not int or not 1 <= seat <= count for seat in humans)
@@ -129,6 +134,13 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
     selected_seats = set(humans) & portable_outcome[1]
     decisions = []
     for index in record.action_trace:
+        if type(index) is not int:
+            # An exact human Income choice has no AI label. Keep its board changes.
+            if portable.seat(game.active_player) not in humans:
+                raise ValueError("Exact Income must be recorded for a human seat")
+            apply_recorded_action(game, index)
+            validate_game(game)
+            continue
         legal = legal_action_indices(game)
         if game.game_end or index not in legal:
             raise ValueError("The exact action trace contains an illegal or postgame interaction")
@@ -207,7 +219,7 @@ def audit(paths, *, root=PRACTICE_ROOT, additional_suites=()):
     records = _verified_inputs(paths, root, additional_suites)
     reports = []
     for identity, (text, parsed, record, humans, tiles) in records.items():
-        decisions, scores, winners = _verified_decisions(text, parsed, record, tiles)
+        decisions, scores, winners = _verified_decisions(text, parsed, record, tiles, humans=humans)
         human_winners = winners & humans
         choices = [(phase, group) for seat, phase, group in decisions if seat in human_winners]
         reports.append(
