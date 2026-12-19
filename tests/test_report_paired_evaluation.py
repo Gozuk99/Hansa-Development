@@ -319,6 +319,35 @@ class PairedEvaluationReportTests(unittest.TestCase):
         )
         return manifest, monitoring, config
 
+    def test_manifest_phase_coverage_distinguishes_legacy_fresh_and_complete_plans(self):
+        for phases, missing_count in (
+            (("",), 18),
+            (("fresh_game",), 9),
+            (("fresh_game", "played_midgame"), 0),
+        ):
+            with self.subTest(phases=phases):
+                expected = {}
+                for board in range(1, 4):
+                    for seats in range(3, 6):
+                        for phase in phases:
+                            name = f"{board}-{seats}-{phase}"
+                            expected[name] = {
+                                "name": name,
+                                "map_num": board,
+                                "player_count": seats,
+                                "scenario": phase,
+                            }
+                actual = report([], "v9", "T0", expected=expected)
+                self.assertFalse(actual["coverage_complete"])
+                coverage = actual["manifest_phase_coverage"]
+                self.assertEqual(coverage["complete"], missing_count == 0)
+                self.assertEqual(len(coverage["missing"]), missing_count)
+                unlabeled = sorted(expected) if phases == ("",) else []
+                self.assertEqual(coverage["unlabeled_states"], unlabeled)
+                if phases == ("fresh_game",):
+                    missing_phases = {item["scenario"] for item in coverage["missing"]}
+                    self.assertEqual(missing_phases, {"played_midgame"})
+
     def test_holdout_metrics_require_all_expected_matched_pairs(self):
         with TemporaryDirectory() as directory:
             expected = holdout_plan(*self.holdout_files(Path(directory)))
@@ -346,6 +375,8 @@ class PairedEvaluationReportTests(unittest.TestCase):
             rows.extend(pair)
         actual = report(rows, "v9", "T0", expected=expected)
         self.assertTrue(actual["coverage_complete"])
+        self.assertFalse(actual["manifest_phase_coverage"]["complete"])
+        self.assertEqual(actual["manifest_phase_coverage"]["unlabeled_states"], sorted(expected))
         self.assertEqual(actual["expected_pairs"], 9)
         self.assertEqual(len(actual["by_map_and_player_count"]), 9)
         self.assertEqual(actual["mean_score_margin_per_seat"], 0)
