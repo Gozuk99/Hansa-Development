@@ -582,14 +582,6 @@ class Route:
     def establish_tribute_on_route(self, player):
         self.tribute_owners.append(player)
 
-    def award_tributes(self, game):
-        eligible = [
-            player
-            for player in self.tribute_owners
-            if player.general_stock_squares or player.general_stock_circles
-        ]
-        game.begin_tribute_income_responses(eligible)
-
     def establish_blocked_route(self, player):
         self.block_marker_owners.append(player)
         for post in self.posts:
