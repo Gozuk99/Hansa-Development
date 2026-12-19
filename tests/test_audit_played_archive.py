@@ -1,6 +1,7 @@
 """Test the archive-readiness command without loading any models."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from notation.played_archive import save_played_game
 from tests.test_htn_favour_export import play_ef_fixture
 from tests.test_htn_rotation_export import completed_rotation_game
 from tools.audit_played_archive import MAX_GAMES, MAX_INTERACTIONS, main, verified_archive_examples
+from tools.import_htn import main as import_htn
 
 
 class AuditPlayedArchiveTests(unittest.TestCase):
@@ -47,20 +49,36 @@ class AuditPlayedArchiveTests(unittest.TestCase):
                 return None
         return json.loads(out.getvalue())
 
-    def test_cli_uses_exact_trace_and_human_in_a_true_shared_win(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            archive = self.create_archive(root)
-            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-            report = self.run_cli(root, archive)
-            self.assertEqual(report["eligible_decisions"], 29)
-            (result,) = report["games"]
-            self.assertEqual(result["scores"], [3, 12, 12])
-            self.assertEqual(result["winner_seats"], [2, 3])
-            self.assertEqual(result["human_winner_seats"], [2])
-            self.assertEqual(result["choices_with_equivalent_actions"], 10)
-            self.assertEqual(result["by_phase"], {"actions": 24, "replace_bonus_markers": 5})
-            self.assertEqual({p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
+    def test_frozen_draft_v1_archive_replays_exact_trace_and_shared_win(self):
+        root = Path(__file__).parent / "fixtures" / "htn-draft-v1-33e0997"
+        (archive,) = (root / "played_games/map2/3p").glob("*.htn")
+        sidecar = archive.with_suffix(".json")
+        before = {path: path.read_bytes() for path in (archive, sidecar)}
+        self.assertEqual(
+            sha256(before[archive]).hexdigest(),
+            "2790f8e01c1adc57ffe76bcb49990d986bc2beeadcb524c4b2a1d2a1e49a5bba",
+        )
+        self.assertEqual(
+            sha256(before[sidecar]).hexdigest(),
+            "bcd0c211817062107df00d22e50a3d425cabe5a613b569d9c8ea6f7f08533993",
+        )
+        self.assertEqual(len(json.loads(before[sidecar])["action_trace"]), 102)
+
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(import_htn([str(archive)]), 0)
+        self.assertIn("Scores: seat 1: 3, seat 2: 12, seat 3: 12", output.getvalue())
+        self.assertIn("Winners: [2, 3]", output.getvalue())
+
+        report = self.run_cli(root, archive)
+        self.assertEqual(report["eligible_decisions"], 29)
+        (result,) = report["games"]
+        self.assertEqual(result["archive_id"], archive.stem)
+        self.assertEqual(result["scores"], [3, 12, 12])
+        self.assertEqual(result["winner_seats"], [2, 3])
+        self.assertEqual(result["human_winner_seats"], [2])
+        self.assertEqual(result["choices_with_equivalent_actions"], 10)
+        self.assertEqual(result["by_phase"], {"actions": 24, "replace_bonus_markers": 5})
+        self.assertEqual({path: path.read_bytes() for path in (archive, sidecar)}, before)
 
     def test_cli_refuses_duplicate_and_private_holdout_before_emitting(self):
         with TemporaryDirectory() as directory:
