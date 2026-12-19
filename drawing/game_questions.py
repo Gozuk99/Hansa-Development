@@ -1,17 +1,12 @@
 """Answer two basic questions about completed local HTN replays."""
 
-from pathlib import Path
 from queue import SimpleQueue
 from threading import Thread
 
-from notation.htn import HTNError, parse
-from notation.replay import replay
+from notation.game_archive import read_game_archive
 
 _COUNT = "How many completed games?"
 _WINS = "How often did player 2 win?"
-MAX_FILES = 30
-MAX_ENTRIES = 1000
-MAX_BYTES = 256 * 1024
 
 
 def _question_kind(question):
@@ -23,79 +18,18 @@ def _question_kind(question):
     raise ValueError(f"For now, try “{_COUNT}” or “{_WINS}”")
 
 
-def _replay_key(record):
-    # Match notation.setup's optional defaults. Retain all other headers rather
-    # than guessing whether a distinguishing tag identifies a separate game.
-    headers = {"Ruleset": "HTBB-1", "StartSeat": "1", **record.headers}
-    # Marker assignments are keyed by route, not by their order in the header.
-    headers["Markers"] = " ".join(sorted(headers["Markers"].split()))
-    if "Favours" in headers:
-        headers["Favours"] = " ".join(headers["Favours"].split())
-    return (
-        tuple(sorted(headers.items())),
-        tuple(
-            (turn.number, turn.seat, tuple(item.text for item in turn.items))
-            for turn in record.turns
-        ),
-    )
-
-
 def answer_question(folder, question):
     kind = _question_kind(question)
-    files = []
-    # Refuse oversized folders rather than present a sample as a full-folder result.
-    for index, path in enumerate(Path(folder).iterdir(), 1):
-        if index > MAX_ENTRIES:
-            raise ValueError(f"Choose a smaller folder with at most {MAX_ENTRIES} entries.")
-        if path.suffix.lower() == ".htn":
-            files.append(path)
-            if len(files) > MAX_FILES:
-                raise ValueError(f"Choose a smaller folder with at most {MAX_FILES} HTN files.")
-
-    completed = outright = shared = unfinished = excluded = duplicates = 0
-    seen = set()
-    for path in sorted(files):
-        try:
-            if path.is_symlink() or not path.is_file():
-                excluded += 1
-                continue
-            with path.open("rb") as source:
-                data = source.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                excluded += 1
-                continue
-            record = parse(data.decode("utf-8-sig"))
-            # Validate before deduplication: an unsupported input is not a copy
-            # of a valid game merely because their moves or apparent setup match.
-            result = replay(record)
-            key = _replay_key(record)
-        except (OSError, UnicodeError, HTNError):
-            excluded += 1
-            continue
-        if key in seen:
-            duplicates += 1
-            continue
-        seen.add(key)
-        game = result.game
-        if not game.game_end:
-            unfinished += 1
-            continue
-        completed += 1
-        winners = game.end_the_game()
-        if any(
-            result.seat(index) == 2 and player in winners
-            for index, player in enumerate(game.players)
-        ):
-            if len(winners) == 1:
-                outright += 1
-            else:
-                shared += 1
+    archive = read_game_archive(folder)
+    completed = len(archive.games)
+    outright = sum(game.winner_seats == (2,) for game in archive.games)
+    shared = sum(2 in game.winner_seats and len(game.winner_seats) > 1 for game in archive.games)
 
     records = "record" if completed == 1 else "records"
     coverage = (
         f"{completed} completed HTN {records} in this folder. "
-        f"Excluded: {unfinished} unfinished, {excluded} unreadable or unsupported, "
-        f"{duplicates} duplicate HTN."
+        f"Excluded: {archive.unfinished} unfinished, {archive.excluded} unreadable or unsupported, "
+        f"{archive.duplicates} duplicate HTN."
     )
     if kind == "count":
         return coverage
