@@ -2,10 +2,12 @@ import contextlib
 import io
 import json
 import unittest
+from unittest.mock import patch
 
 from game.action_schema import action_schema_metadata
 from game.game_runner import ReplayRecord, run_game
 from map_data.map_attributes import Map
+from run_headless_game import main
 
 
 class CompleteGameTests(unittest.TestCase):
@@ -16,6 +18,49 @@ class CompleteGameTests(unittest.TestCase):
         self.assertEqual(first.terminal_reason, "game_end")
         self.assertEqual(first.action_trace, second.action_trace)
         self.assertEqual(first.final_scores, second.final_scores)
+
+    def test_headless_cli_accepts_a_game_finishing_at_its_action_limit(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            reference = run_game(map_num=2, num_players=3, seed=126)
+        args = ["run_headless_game.py", "--map", "2", "--players", "3", "--seed", "126"]
+        for limit, complete in (
+            (reference.action_count - 1, False),
+            (reference.action_count, True),
+        ):
+            with (
+                self.subTest(limit=limit),
+                patch("sys.argv", [*args, "--max-actions", str(limit)]),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()) as error,
+            ):
+                if complete:
+                    main()
+                    self.assertIn(f"Actions: {limit}", output.getvalue())
+                    self.assertIn("Terminal reason: game_end", output.getvalue())
+                    self.assertIn(f"Final scores: {reference.final_scores}", output.getvalue())
+                else:
+                    with self.assertRaises(SystemExit) as stopped:
+                        main()
+                    self.assertEqual(stopped.exception.code, 1)
+                    self.assertIn(f"did not finish within {limit} actions", error.getvalue())
+                    self.assertNotIn("Final scores:", output.getvalue())
+
+    def test_headless_cli_reports_completed_game_when_htn_cannot_export(self):
+        args = ["run_headless_game.py", "--map", "1", "--players", "3", "--seed", "126"]
+        with (
+            patch("sys.argv", [*args, "--export-htn", "unused.htn"]),
+            patch("run_headless_game.write_htn") as write_htn,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("Terminal reason: game_end", output.getvalue())
+        self.assertIn("Final scores:", output.getvalue())
+        self.assertIn("HTN export failed:", error.getvalue())
+        self.assertIn("returning a piece to its original post", error.getvalue())
+        write_htn.assert_not_called()
 
     def test_replay_preserves_optional_setup(self):
         supply = [

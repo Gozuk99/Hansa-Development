@@ -249,6 +249,17 @@ def run_game(
     action_trace = []
 
     for _ in range(max_actions):
+        legal_actions = legal_action_indices(game)
+        if not legal_actions:
+            raise GameRunError(
+                f"No legal actions after {len(action_trace)} actions; "
+                f"player={game.current_player_index}, active_player={game.active_player}"
+            )
+
+        action_index = select_progress_action(game, legal_actions, policy_rng)
+        action_trace.append(action_index)
+        game.apply_ai_action(action_index)
+        validate_game(game)
         if game.game_end:
             return GameRunResult(
                 map_num=map_num,
@@ -262,18 +273,6 @@ def run_game(
                 use_emperors_favour=use_emperors_favour,
                 bonus_marker_supply=bonus_marker_supply,
             )
-
-        legal_actions = legal_action_indices(game)
-        if not legal_actions:
-            raise GameRunError(
-                f"No legal actions after {len(action_trace)} actions; "
-                f"player={game.current_player_index}, active_player={game.active_player}"
-            )
-
-        action_index = select_progress_action(game, legal_actions, policy_rng)
-        action_trace.append(action_index)
-        game.apply_ai_action(action_index)
-        validate_game(game)
 
     raise GameRunError(
         f"Game did not finish within {max_actions} actions "
