@@ -264,7 +264,14 @@ class ReviewWindow:
             self.text(f"Item {shown}/{len(self.review.items)}: {choice}", x, 116, self.small, MUTED)
         self.button("previous", "< Previous", x, 140, 166, self.review.through > 0)
         self.button("next", "Next >", x + 176, 140, 158, self.review.through < count)
-        self.button("last", "Latest", x + 344, 140, 166, self.review.through < count)
+        self.button(
+            "last",
+            "Latest",
+            x + 344,
+            140,
+            166,
+            self.review.through < count or self.review.items_shown < len(self.review.items),
+        )
         active = result.seat(game.active_player)
         owner = result.seat(game.current_player_index)
         if game.game_end:
