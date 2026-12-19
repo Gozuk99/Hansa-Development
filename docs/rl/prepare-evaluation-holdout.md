@@ -61,10 +61,28 @@ Use the opponent's `archived_model` value from the CSV as `ARCHIVE_NAME`.
 Choose `T0` or `T5` to match the games you want to report. Keep the
 evaluator's `run_config.json` next to `game_details.csv`.
 
-Require the registered digest and look for `"coverage_complete": true`
-in the report. The command can run successfully even if some games are
-missing. Note gaps in historical exposure; this step alone does not
-authorize promoting a model.
+Compare the registered suite digest with `evaluation_suite_sha256` in
+`run_config.json`. The command also checks the digest against the holdout
+files. Look for `"coverage_complete": true` in the report; a successful
+command alone does not mean the comparison is complete. This flag covers the
+supplied manifest, not the mix of starting positions. Check
+`manifest_phase_coverage.complete` to confirm the manifest labels at least
+one fresh and one played-midgame position for each map and player count.
+Unlabeled starts are listed separately and don't prove phase coverage.
+
+`missing_states` lists starts with no recorded results for the selected
+opponent and mode. `incomplete_pairs_by_reason` shows why other pairs
+could not be counted. An `unknown` reason means the CSV does not establish
+that a game finished.
+
+For an incomplete holdout, `null` in the score and win metrics means the
+report withheld those numbers, not that they were zero. Without
+`--holdout-manifest`, performance averages use only completed pairs.
+The report still counts incomplete pairs, but cannot check that all
+planned pairs are present.
+
+Note gaps in historical exposure; this step alone does not authorize
+promoting a model.
 
 ## Optional: lock synthetic endgame positions
 
