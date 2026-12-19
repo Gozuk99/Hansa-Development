@@ -56,6 +56,8 @@ class NewGameMenuState:
     seed: int | None = None
 
     def set_player_count(self, count: int) -> None:
+        if count == self.player_count:
+            return
         self.player_count = count
         self.player_controls = self.player_controls[:count]
         self.player_controls.extend([PlayerControl.HUMAN] * (count - len(self.player_controls)))
@@ -307,9 +309,10 @@ class NewGameMenu:
 
     def _set_mode(self, module, mode):
         if module == "emperor":
-            self.state.emperor_tile_mode = mode
-            self.state.emperor_tiles.clear()
-        else:
+            if mode != self.state.emperor_tile_mode:
+                self.state.emperor_tile_mode = mode
+                self.state.emperor_tiles.clear()
+        elif mode != self.state.promo_marker_mode:
             self.state.promo_marker_mode = mode
             self.state.promo_markers.clear()
 

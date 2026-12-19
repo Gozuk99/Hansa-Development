@@ -27,6 +27,7 @@ _FOOTER_HEIGHT = 165
 _SIDEBAR_WIDTH = 310
 _MAPS = ((1, "Base"), (2, "East"), (3, "Britannia"))
 _PLAYERS = ((3, "3"), (4, "4"), (5, "5"))
+_VIEW_FILTERS = {"view_map": "map_num", "view_seats": "player_count"}
 _OPTIONS = (
     ("map_num", "Filter map", ((None, "All"), *_MAPS)),
     ("player_count", "Filter players", ((None, "All"), *_PLAYERS)),
@@ -129,19 +130,24 @@ def _draw_controls(display, scope, view, opened):
     for index, (field, title, values) in enumerate(_OPTIONS):
         y = 20 + index * 68
         value = view[field] if field in view else getattr(scope, field)
+        filter_field = _VIEW_FILTERS.get(field)
+        override = getattr(scope, filter_field) if filter_field else None
         label(title, panel.x + 15, y)
         rect = pygame.Rect(panel.x + 15, y + 24, panel.width - 30, 30)
+        if override is not None:
+            canvas.fill((62, 58, 53), rect)
+            selected = next(text for option, text in values if option == override)
+            label(f"{selected} (filtered)", rect.x + 8, rect.y + 4)
+            continue
         canvas.fill((82, 77, 69), rect)
-        label(
-            next(text for option, text in values if option == value) + "  ▾", rect.x + 8, rect.y + 4
-        )
+        selected = next(text for option, text in values if option == value)
+        label(selected + "  ▾", rect.x + 8, rect.y + 4)
         labels.append((rect, field))
         if opened == field:
             for offset, (option, text) in enumerate(values, 1):
                 choices.append((rect.move(0, offset * rect.height), field, option, text))
     label("Mission Cards: not verified", panel.x + 15, 438)
     label("Promo markers: not verified", panel.x + 15, 467)
-    label("Board follows set filters first.", panel.x + 15, 496)
     for rect, _, _, text in choices:
         canvas.fill((103, 94, 78), rect)
         pygame.draw.rect(canvas, (170, 151, 120), rect, width=1)
