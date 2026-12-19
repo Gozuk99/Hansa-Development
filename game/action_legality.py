@@ -12,7 +12,7 @@ from game.game_actions import (
     displacement_can_be_completed,
 )
 from game.turn_state import TurnPhase
-from map_data.constants import DARK_GREEN, MAX_CITIES, MAX_POSTS, MAX_ROUTES, UPGRADE_MAX_VALUES
+from map_data.constants import DARK_GREEN, MAX_POSTS, MAX_ROUTES, UPGRADE_MAX_VALUES
 
 
 def _empty_mask(size):
@@ -374,18 +374,10 @@ def mask_claim_route(game):
                                 + (city_idx * max_upgrades_per_city)
                                 + upgrade_idx
                             )
-                            if upgrade == "SpecialPrestigePoints":
-                                if (
-                                    route.contains_a_circle()
-                                    and game.selected_map.specialprestigepoints.can_claim_prestige(
-                                        game.current_player
-                                    )
-                                ):
-                                    claim_route_for_upgrade_tensor[action_index_upgrade] = 1
-                            else:
-                                current_value = getattr(game.current_player, upgrade.lower())
-                                if current_value != UPGRADE_MAX_VALUES[upgrade.lower()]:
-                                    claim_route_for_upgrade_tensor[action_index_upgrade] = 1
+                            ability = upgrade.lower()
+                            current_value = getattr(game.current_player, ability)
+                            if current_value != UPGRADE_MAX_VALUES[ability]:
+                                claim_route_for_upgrade_tensor[action_index_upgrade] = 1
 
         route_idx += 1
 
@@ -557,37 +549,6 @@ def mask_replace_bm(game):
                 replace_bm_tensor[route_idx] = 1
 
     return replace_bm_tensor
-
-
-def mask_bm_city_actions(game):
-    bm_city_tensor = _empty_mask(MAX_CITIES)
-    if game.waiting_for_bm_exchange_bm and game.exchange_target_player is None:
-        for index, player in enumerate(game.players):
-            if player is not game.current_player and player.used_bonus_markers:
-                bm_city_tensor[index] = 1
-        return bm_city_tensor
-
-    if game.waiting_for_bm_swap_office:
-        pairs = [
-            (city, pair)
-            for city in game.selected_map.cities
-            for pair in city.eligible_swap_pairs(game.current_player, game)
-        ]
-        bm_city_tensor[: len(pairs)] = [True] * len(pairs)
-        return bm_city_tensor
-
-    if game.waiting_for_bm_green_city:
-        choices = [
-            (city, shape)
-            for city in game.selected_map.cities
-            if city.color == DARK_GREEN
-            for shape in ("square", "circle")
-            if game.current_player.has_personal_supply(shape)
-        ]
-        bm_city_tensor[: len(choices)] = [True] * len(choices)
-        return bm_city_tensor
-
-    return bm_city_tensor
 
 
 def mask_bm_upgrade_ability(game):

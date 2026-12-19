@@ -533,12 +533,7 @@ def displace_claim(game, post, desired_shape):
     displaced_player.use_optional_displaced_shape = False
 
     if game.displaced_player.all_pieces_placed():
-        game.reset_valid_posts()
-        game.original_route_of_displacement = None
-        game.displaced_player.reset_displaced_player()
-        game.waiting_for_displaced_player = False
-        game.current_player.spend_action()
-        game.active_player = game.current_player.order - 1
+        _complete_displacement(game)
     else:
         refresh_displacement_targets(game)
 
@@ -553,9 +548,13 @@ def finish_displacement(game):
     if displaced.player.holding_pieces:
         raise RuntimeError("Held pieces must be placed before finishing displacement")
 
+    _complete_displacement(game)
+
+
+def _complete_displacement(game):
     game.reset_valid_posts()
     game.original_route_of_displacement = None
-    displaced.reset_displaced_player()
+    game.displaced_player.reset_displaced_player()
     game.waiting_for_displaced_player = False
     game.current_player.spend_action()
     game.active_player = game.current_player.order - 1
@@ -650,12 +649,6 @@ def claim_route_for_office(game, city, route):
             city.update_next_open_office_ownership(game, placed_piece_shape)
             finalize_route_claim(game, route, placed_piece_shape)
             queue_office_tribute(game, city)
-    elif "PlaceAdjacent" in (bm.type for bm in current_player.bonus_markers):
-        score_route(route)
-        city.claim_office_with_bonus_marker(current_player)
-        game.mark_observation_structure_changed()
-        finalize_route_claim(game, route, "square")
-        queue_office_tribute(game, city)
 
 
 def claim_route_for_additional_office(game, city, route, shape):

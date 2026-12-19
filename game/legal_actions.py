@@ -2,7 +2,6 @@
 
 from game.action_legality import (
     mask_bm,
-    mask_bm_city_actions,
     mask_bm_upgrade_ability,
     mask_buy_tile,
     mask_claim_route,
@@ -105,33 +104,24 @@ def _ability_actions(game):
 
 
 def _city_actions(game):
-    city_mask = mask_bm_city_actions(game)
     if game.waiting_for_bm_exchange_bm and game.exchange_target_player is None:
-        yield from (PlayerInteraction(local) for local in _enabled(city_mask))
+        for seat, player in enumerate(game.players):
+            if player is not game.current_player and player.used_bonus_markers:
+                yield PlayerInteraction(seat)
     elif game.waiting_for_bm_swap_office:
-        eligible = [
+        cities = game.selected_map.cities
+        eligible = {
             (city, pair)
-            for city in game.selected_map.cities
+            for city in cities
             for pair in city.eligible_swap_pairs(game.current_player, game)
-        ]
-        catalogue = city_pair_catalogue(game.selected_map.cities)
-        yield from (
-            CityInteraction(catalogue.index(choice))
-            for local, choice in enumerate(eligible)
-            if bool(city_mask[local])
-        )
+        }
+        for slot, choice in enumerate(city_pair_catalogue(cities)):
+            if choice in eligible:
+                yield CityInteraction(slot)
     elif game.waiting_for_bm_green_city:
-        catalogue = green_city_catalogue(game.selected_map.cities)
-        eligible = [
-            (city, shape)
-            for city, shape in catalogue
-            if game.current_player.has_personal_supply(shape)
-        ]
-        yield from (
-            CityInteraction(GREEN_CITY_SLOT_START + catalogue.index(choice))
-            for local, choice in enumerate(eligible)
-            if bool(city_mask[local])
-        )
+        for slot, (_, shape) in enumerate(green_city_catalogue(game.selected_map.cities)):
+            if game.current_player.has_personal_supply(shape):
+                yield CityInteraction(GREEN_CITY_SLOT_START + slot)
 
 
 def _control_actions(game):
