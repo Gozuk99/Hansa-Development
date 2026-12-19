@@ -155,6 +155,83 @@ class GameAnalysisTests(unittest.TestCase):
                     sum(call.args[1] == (215, 48, 66) for call in draw.call_args_list), rings
                 )
 
+    def test_filters_lock_only_their_view_control_and_keep_the_old_selection(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        archive = GameArchive((), 0, 0, 0)
+        scope = GameFilter(map_num=3, player_count=5)
+        render_board = game_analysis.render_heat_board
+        draw_controls = game_analysis._draw_controls
+        frames = []
+        renders = []
+        display = None
+        text = []
+        make_font = pygame.font.Font
+
+        def recording_font(*args):
+            font = make_font(*args)
+
+            def render_label(label, *options):
+                text.append(label)
+                return font.render(label, *options)
+
+            return Mock(render=render_label)
+
+        def render(archive, scope, **view):
+            nonlocal display
+            renders.append(
+                (scope.map_num, scope.player_count, view["view_map"], view["view_seats"])
+            )
+            display = render_board(archive, scope, **view)
+            return display
+
+        def controls(*args):
+            text.clear()
+            with patch.object(pygame.font, "Font", side_effect=recording_font):
+                labels, choices = draw_controls(*args)
+            frames.append((set(text), {field for _, field in labels}))
+            return labels, choices
+
+        y_positions = iter((250, 320, 56, 86, 320, 124, 154, 250, 310, 320, 380))
+
+        def click_or_quit():
+            y = next(y_positions, None)
+            if y is None:
+                return pygame.event.Event(pygame.QUIT)
+            width, height = display.logical_size
+            rect = display.presentation_rect()
+            pos = (
+                round(rect.x + (width - 290) * rect.width / width),
+                round(rect.y + y * rect.height / height),
+            )
+            return pygame.event.Event(pygame.MOUSEBUTTONUP, pos=pos, button=1)
+
+        with (
+            patch.object(game_analysis, "render_heat_board", side_effect=render),
+            patch.object(game_analysis, "_draw_controls", side_effect=controls),
+            patch.object(pygame.event, "wait", side_effect=click_or_quit),
+        ):
+            game_analysis.play_view(archive, scope, view_map=1, view_seats=3)
+
+        self.assertEqual(
+            renders,
+            [
+                (3, 5, 1, 3),
+                (None, 5, 1, 3),
+                (None, None, 1, 3),
+                (None, None, 2, 3),
+                (None, None, 2, 4),
+            ],
+        )
+        self.assertTrue({"Britannia (filtered)", "5 (filtered)"} <= frames[0][0])
+        self.assertTrue({"view_map", "view_seats"}.isdisjoint(frames[0][1]))
+        self.assertIn("5 (filtered)", frames[4][0])
+        self.assertIn("Base  ▾", frames[4][0])
+        self.assertIn("view_map", frames[4][1])
+        self.assertNotIn("view_seats", frames[4][1])
+        self.assertIn("3  ▾", frames[7][0])
+        self.assertIn("view_seats", frames[7][1])
+
     def test_britannia_route_exists_only_on_its_own_board_layout(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
