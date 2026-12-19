@@ -482,6 +482,11 @@ def show_capture(folder):
             if not re.fullmatch(r"[0-9a-f]{64}", archive_sha):
                 raise ValueError("Capture has an invalid recorded archive hash")
             lines.append(f"Recorded archive SHA-256 (from capture): {archive_sha}")
+        if "after_interactions" in source:
+            offset = source["after_interactions"]
+            if type(offset) is not int or offset < 0:
+                raise ValueError("Capture has an invalid recorded replay offset")
+            lines.append(f"Replay position (from capture): after {offset} interactions")
         played = source.get("recorded_action_index")
         if played is not None:
             lines.append(f"Move actually played: {label(played)}")
