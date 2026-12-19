@@ -201,6 +201,30 @@ class HTNTests(unittest.TestCase):
         route = game.selected_map.routes[board_addresses(game)[0]["GOT-QUE"]]
         self.assertEqual(route.bonus_marker.type, "3Actions")
 
+    def test_recorded_replacement_can_end_turn_with_an_action_left(self):
+        text = (
+            HEADER + "1. 3: Pt BRE-OSN.1 Pt BRE-OSN.2\n"
+            "2. 1: I1t\n"
+            "3. 2: I1t\n"
+            "4. 3: Pt BRE-OSN.3\n"
+            "5. 1: I1t\n"
+            "6. 2: I1t\n"
+            "7. 3: C BRE-OSN =A3"
+        )
+        prefix = replay(parse(text)).game
+        self.assertEqual(prefix.turn_number, 7)
+        self.assertEqual(prefix.current_player.actions_remaining, 1)
+        self.assertEqual(prefix.replace_bonus_marker, 1)
+
+        for next_turn, actions_left in (("", 2), ("\n8. 1: I1t", 1)):
+            with self.subTest(next_turn=next_turn):
+                game = replay(parse(text + " *GOT-QUE" + next_turn)).game
+                self.assertEqual(game.turn_number, 8)
+                self.assertEqual(game.current_player.actions_remaining, actions_left)
+                self.assertEqual(game.replace_bonus_marker, 0)
+                route = game.selected_map.routes[board_addresses(game)[0]["GOT-QUE"]]
+                self.assertEqual(route.bonus_marker.type, "3Actions")
+
     def test_displacement_and_read_only_suggestions(self):
         text = HEADER + "1. 3: Pt GOT-QUE.1 Pt GOT-QUE.2\n2. 1: Pt GOT-QUE.3 Dt GOT-QUE.1 -t"
         result = replay(parse(text))
