@@ -633,6 +633,13 @@ def score_route(route):
             player.score += 1
 
 
+def queue_office_tribute(game, city):
+    """Queue one immediate payout for every Tribute marker touching this office."""
+    game.begin_tribute_income_responses(
+        owner for route in city.routes for owner in route.tribute_owners
+    )
+
+
 def claim_route_for_office(game, city, route):
     current_player = game.current_player
     next_open_office_color = city.get_next_open_office_color()
@@ -642,13 +649,13 @@ def claim_route_for_office(game, city, route):
             placed_piece_shape = city.get_next_open_office_shape()
             city.update_next_open_office_ownership(game, placed_piece_shape)
             finalize_route_claim(game, route, placed_piece_shape)
-            route.award_tributes(game)
+            queue_office_tribute(game, city)
     elif "PlaceAdjacent" in (bm.type for bm in current_player.bonus_markers):
         score_route(route)
         city.claim_office_with_bonus_marker(current_player)
         game.mark_observation_structure_changed()
         finalize_route_claim(game, route, "square")
-        route.award_tributes(game)
+        queue_office_tribute(game, city)
 
 
 def claim_route_for_additional_office(game, city, route, shape):
@@ -659,7 +666,7 @@ def claim_route_for_additional_office(game, city, route, shape):
     city.claim_office_with_bonus_marker(player, shape)
     game.mark_observation_structure_changed()
     finalize_route_claim(game, route, shape)
-    route.award_tributes(game)
+    queue_office_tribute(game, city)
     game.waiting_for_bm_place_adjacent = False
 
 

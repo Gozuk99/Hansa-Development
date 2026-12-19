@@ -3,6 +3,7 @@ from game.action_schema import (
     BONUS_MARKER_SLOT_BY_TYPE,
     TILE_SLOT_BY_TYPE,
 )
+from game.britannia_place_two import is_regional_destination, plan_britannia_place_two
 from game.game_actions import (
     can_pick_up_displacement_fallback,
     can_place_displacement_piece,
@@ -18,19 +19,20 @@ def _empty_mask(size):
     return [False] * size
 
 
-def _move_piece_fits(player, piece, post):
+def _move_piece_fits(player, piece, post, *, same_country=False):
     shape, _owner, origin_region = piece
-    return (
-        not post.is_owned()
-        and player.is_valid_region_transition(origin_region, post.region)
-        and post.required_shape in (None, shape)
+    valid_region = (
+        origin_region == post.region
+        if same_country
+        else player.is_valid_region_transition(origin_region, post.region)
     )
+    return not post.is_owned() and valid_region and post.required_shape in (None, shape)
 
 
 class _MovePlacementFeasibility:
     """Reuse one exact held-piece matching search within a legal-mask call."""
 
-    def __init__(self, game):
+    def __init__(self, game, *, same_country=False):
         self.player = game.current_player
         self.remaining_pieces = tuple(self.player.holding_pieces[1:])
         self.available_posts = tuple(
@@ -44,7 +46,7 @@ class _MovePlacementFeasibility:
             sum(
                 1 << position
                 for position, post in enumerate(self.available_posts)
-                if _move_piece_fits(self.player, piece, post)
+                if _move_piece_fits(self.player, piece, post, same_country=same_country)
             )
             for piece in self.remaining_pieces
         )
@@ -160,63 +162,41 @@ def mask_post_action(game):
                         if can_place_displacement_piece(game, post, available_shape):
                             shape_offset = MAX_POSTS if available_shape == "circle" else 0
                             post_tensor[shape_offset + post_idx] = 1
-            elif game.waiting_for_bm_move_any_2:
-                if post.is_owned() and current_player.pieces_to_pickup > 0:
-                    post_tensor[post_idx] = 1
-                    post_tensor[MAX_POSTS + post_idx] = 1
-                elif (
-                    not post.is_owned()
-                    and current_player.pieces_to_pickup == 0
-                    and current_player.holding_pieces
-                ):
-                    shape_to_place, _, origin_region = current_player.holding_pieces[0]
-                    if (
-                        origin_region == post.region
-                        if game.map_num == 3
-                        else current_player.is_valid_region_transition(origin_region, post.region)
-                    ):
-                        if shape_to_place == "square" and (
-                            not post.required_shape or post.required_shape == "square"
-                        ):
-                            post_tensor[post_idx] = 1
-                        elif shape_to_place == "circle" and (
-                            not post.required_shape or post.required_shape == "circle"
-                        ):
-                            post_tensor[MAX_POSTS + post_idx] = 1
-
-            elif game.waiting_for_place2_in_scotland_or_wales:
-                if (
-                    post.region in ("Scotland", "Wales")
-                    and not post.is_owned()
-                    and current_player.holding_pieces
-                ):
-                    shape = current_player.holding_pieces[0][0]
-                    if post.required_shape in (None, shape):
-                        post_tensor[post_idx + (MAX_POSTS if shape == "circle" else 0)] = 1
-
-            elif game.waiting_for_bm_move3:
+            elif game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2:
                 if (
                     post.is_owned()
-                    and post.owner != current_player
                     and current_player.pieces_to_pickup > 0
+                    and (game.waiting_for_bm_move_any_2 or post.owner != current_player)
                 ):
                     post_tensor[post_idx] = 1
                     post_tensor[MAX_POSTS + post_idx] = 1
-                elif (
-                    not post.is_owned()
-                    and current_player.pieces_to_pickup == 0
-                    and current_player.holding_pieces
-                ):
-                    shape_to_place, _, origin_region = current_player.holding_pieces[0]
-                    if game.map_num != 3 or origin_region == post.region:
-                        if shape_to_place == "square" and (
-                            not post.required_shape or post.required_shape == "square"
+                elif current_player.pieces_to_pickup == 0 and current_player.holding_pieces:
+                    piece = current_player.holding_pieces[0]
+                    same_country = game.map_num == 3
+                    if _move_piece_fits(current_player, piece, post, same_country=same_country):
+                        if same_country and len(current_player.holding_pieces) > 1:
+                            if move_feasibility is None:
+                                move_feasibility = _MovePlacementFeasibility(
+                                    game, same_country=True
+                                )
+                        if move_feasibility is None or move_feasibility.can_finish(post):
+                            shape_offset = MAX_POSTS if piece[0] == "circle" else 0
+                            post_tensor[shape_offset + post_idx] = 1
+
+            elif game.waiting_for_place2_in_scotland_or_wales:
+                if is_post_empty and current_player.holding_pieces:
+                    shape = current_player.holding_pieces[0][0]
+                    if is_regional_destination(post, shape):
+                        next_pieces = current_player.holding_pieces[1:]
+                        if not next_pieces or any(
+                            other is not post
+                            and not other.is_owned()
+                            and is_regional_destination(other, next_pieces[0][0])
+                            for other_route in game.selected_map.routes
+                            for other in other_route.posts
                         ):
-                            post_tensor[post_idx] = 1
-                        elif shape_to_place == "circle" and (
-                            not post.required_shape or post.required_shape == "circle"
-                        ):
-                            post_tensor[MAX_POSTS + post_idx] = 1
+                            post_tensor[post_idx + (MAX_POSTS if shape == "circle" else 0)] = 1
+
             elif game.waiting_for_place2_from_route:
                 if not post.is_owned() and current_player.holding_pieces:
                     shape = current_player.holding_pieces[0][0]
@@ -419,7 +399,7 @@ def mask_claim_route(game):
 def mask_income_actions(game):
     income_tensor = _empty_mask(5)
 
-    if game.pending_tribute_income_owners:
+    if game.turn_phase == TurnPhase.TRIBUTE_INCOME_RESPONSE:
         owner = game.pending_tribute_income_owners[0]
         amount = min(2, owner.general_stock_squares + owner.general_stock_circles)
         for circles in range(amount + 1):
@@ -429,45 +409,8 @@ def mask_income_actions(game):
         return income_tensor
 
     if game.pending_britannia_place2:
-        player = game.current_player
-        board_circles = sum(
-            post.owner == player and post.owner_piece_shape == "circle"
-            for route in game.selected_map.routes
-            for post in route.posts
-        )
-        board_squares = sum(
-            post.owner == player and post.owner_piece_shape == "square"
-            for route in game.selected_map.routes
-            for post in route.posts
-        )
-        pools = (
-            (player.general_stock_squares, player.general_stock_circles),
-            (player.personal_supply_squares, player.personal_supply_circles),
-            (board_squares, board_circles),
-        )
-        remaining_slots = 2
-        quotas = []
-        for squares, circles in pools:
-            quota = min(remaining_slots, squares + circles)
-            quotas.append(quota)
-            remaining_slots -= quota
-        if remaining_slots:
-            return income_tensor
-        for requested_circles in range(3):
-            for first in range(quotas[0] + 1):
-                for second in range(quotas[1] + 1):
-                    third = requested_circles - first - second
-                    candidates = (first, second, third)
-                    if 0 <= third <= quotas[2] and all(
-                        circles >= selected_circles and squares >= quota - selected_circles
-                        for (squares, circles), quota, selected_circles in zip(
-                            pools, quotas, candidates
-                        )
-                    ):
-                        income_tensor[requested_circles] = 1
-                        break
-                if income_tensor[requested_circles]:
-                    break
+        for circles in range(3):
+            income_tensor[circles] = int(plan_britannia_place_two(game, circles) is not None)
         return income_tensor
 
     if game.pending_route_piece_choices:
@@ -666,6 +609,10 @@ def mask_bm_upgrade_ability(game):
 
 def mask_end_turn(game):
     end_turn_tensor = _empty_mask(1)
+
+    if game.pending_britannia_place2:
+        end_turn_tensor[0] = 1
+        return end_turn_tensor
 
     if (
         game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2
