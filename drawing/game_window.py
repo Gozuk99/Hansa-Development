@@ -563,6 +563,12 @@ class GameWindow:
                         nearest_post = post_index, route_index
                         post_priority = priority
                 post_index += 1
+        # A visible city with an eligible action beats an invisible post margin.
+        if post_priority[0]:
+            city_action = self._city_action_for_click(position, button, legal_actions)
+            if city_action is not None:
+                return city_action
+
         if nearest_post is not None:
             post_index, route_index = nearest_post
             shape = PieceShape.MERCHANT if button == 3 else PieceShape.TRADER
@@ -572,6 +578,14 @@ class GameWindow:
             replacement = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_index, 0))
             return replacement if replacement in legal_actions else None
 
+        tile_rects = layout.tile_rects if layout is not None else {}
+        for tile, rect in tile_rects.items():
+            if rect.collidepoint(position):
+                action = DEFAULT_ACTION_CODEC.encode(TileInteraction(TILE_SLOT_BY_TYPE[tile]))
+                return action if action in legal_actions else None
+        return None
+
+    def _city_action_for_click(self, position, button, legal_actions):
         clicked_city = next(
             (
                 city
@@ -598,12 +612,6 @@ class GameWindow:
             if route_actions:
                 route = self._route_toward_click(clicked_city, position, list(route_actions))
                 return route_actions[route]
-
-        tile_rects = layout.tile_rects if layout is not None else {}
-        for tile, rect in tile_rects.items():
-            if rect.collidepoint(position):
-                action = DEFAULT_ACTION_CODEC.encode(TileInteraction(TILE_SLOT_BY_TYPE[tile]))
-                return action if action in legal_actions else None
         return None
 
     def _upgrade_action_for_click(self, position, legal_actions):
