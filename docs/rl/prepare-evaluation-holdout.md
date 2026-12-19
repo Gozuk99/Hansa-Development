@@ -50,11 +50,21 @@ candidate. Keep the existing files; do not regenerate them in place.
 
 Before playing matches, record the frozen model hashes, opponents, mode,
 and decision rules. Run `tools/evaluate_model_lineage.py` with
-`--evaluation-suite NEW_PRIVATE_FOLDER` and no head-to-head limit. Run
-`tools/report_paired_evaluation.py` with `--holdout-manifest` pointed at
-that folder's manifest. Require the registered digest and complete mirrored
-coverage. Note gaps in historical exposure; this preparation step alone
-does not authorize promoting a model.
+`--evaluation-suite NEW_PRIVATE_FOLDER` and no head-to-head limit. Then
+report the saved results:
+
+```text
+python tools/report_paired_evaluation.py LINEAGE_RUN/game_details.csv --archive ARCHIVE_NAME --mode T0 --holdout-manifest NEW_PRIVATE_FOLDER/manifest.json
+```
+
+Use the opponent's `archived_model` value from the CSV as `ARCHIVE_NAME`.
+Choose `T0` or `T5` to match the games you want to report. Keep the
+evaluator's `run_config.json` next to `game_details.csv`.
+
+Require the registered digest and look for `"coverage_complete": true`
+in the report. The command can run successfully even if some games are
+missing. Note gaps in historical exposure; this step alone does not
+authorize promoting a model.
 
 ## Optional: lock synthetic endgame positions
 
