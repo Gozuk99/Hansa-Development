@@ -32,6 +32,7 @@ from tools.capture_close_calls import (
 )
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
+from training.practice_positions import trusted_close_call_input
 
 
 @cache
@@ -867,6 +868,92 @@ class CaptureCloseCallTests(unittest.TestCase):
             start = load_game(save_game(start, root / "expected.hansa"), restore_ai_model=False)
             self.assertEqual(state_fingerprint(saved), state_fingerprint(start))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_batch_capture_keeps_only_bounded_review_positions(self):
+        witness = deepcopy(_score_witness())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self._archive(root, witness.game, witness.action_indices)
+            duplicate = archive.with_name("game-copy-" + archive.name.rsplit("-", 1)[1])
+            duplicate.write_bytes(archive.read_bytes())
+            unfinished = self._archive(root, witness.game, witness.action_indices[:-1])
+            weights = root / "synthetic.pth"
+            weights.write_bytes(b"synthetic fixture")
+            before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            model = FrozenQ(witness.game)
+            model.output.fill_(0)
+            model.load_model, model.eval = Mock(), Mock()
+            options = [
+                "--save-close-steps",
+                "--max-inputs",
+                "2",
+                "--max-states",
+                "1",
+                "--max-archives",
+                "3",
+                "--trusted-mature-model",
+                str(weights),
+                "--engine-revision",
+                "a" * 40,
+                "--max-q-gap",
+                "0",
+            ]
+            for item in (archive, duplicate, unfinished):
+                options.extend(("--evaluation-record", str(item)))
+            with (
+                patch("tools.capture_close_calls.ROOT", root),
+                patch("ai.ai_model.HansaNN", return_value=model),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(main(options), 1)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["summary"]["archives_rejected"], 1)
+            self.assertEqual(report["summary"]["positions_scored"], 4)
+            review = root / "training_output" / "review_only_close_calls"
+            self.assertEqual(
+                report["storage"],
+                dict(directory=str(review), saved=1, duplicate=1, invalid=0, cap_skipped=2),
+            )
+            (metadata,) = review.glob("state-*/capture.json")
+            saved = json.loads(metadata.read_text())
+            self.assertEqual(saved["encounter_count"], 2)
+            self.assertEqual(saved["source_evaluation"]["after_interactions"], 0)
+            self.assertEqual(saved["source_evaluation"]["record"], archive.name)
+            self.assertFalse((root / "training_data").exists())
+            with self.assertRaisesRegex(ValueError, "Evaluation or unverified capture"):
+                trusted_close_call_input(metadata.with_name("position.hansa"))
+            self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_batch_counts_a_display_variant_of_an_existing_capture(self):
+        game = Game(1, 3, seed=8, interactive_errors=True)
+        game.players[0].score = GAME_END_SCORE - 1
+        quiet = deepcopy(game)
+        quiet.set_interactive_errors(False)
+        model = FrozenQ(game)
+        ranked = candidate_record(game, model, top=3, max_q_gap=2, min_best_q=None)
+        self.assertIsNotNone(ranked)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "captures"
+            controller = Random(1234).getstate()
+            original = save_game(game, root / "first.hansa", controller_rng_state=controller)
+            variant = save_game(quiet, root / "quiet.hansa", controller_rng_state=controller)
+            original_args = self.args(output, [original])
+            self.assertEqual(run(original_args, model, "b" * 64)["saved"], 1)
+            known_positions = {}
+            with patch("tools.capture_close_calls.candidate_record") as score:
+                for args in (original_args, self.args(output, [variant])):
+                    result = run(
+                        args,
+                        model,
+                        "b" * 64,
+                        ranked=ranked,
+                        known_positions=known_positions,
+                    )
+                    self.assertEqual((result["saved"], result["duplicate"]), (0, 1))
+            score.assert_not_called()
+            (metadata,) = output.glob("state-*/capture.json")
+            self.assertEqual(json.loads(metadata.read_text())["encounter_count"], 3)
 
     def test_late_step_cli_reads_compressed_archive_once(self):
         witness = deepcopy(_score_witness())
