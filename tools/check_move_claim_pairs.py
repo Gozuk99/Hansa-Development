@@ -17,11 +17,19 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
-from game.game_config import GameConfiguration, human_players  # noqa: E402
 from game.structured_actions import PostInteraction, RouteInteraction  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
+from tools.generate_move_claim_early import (  # noqa: E402
+    MAX_INTERACTIONS,
+    MAX_ROUND,
+    board_fingerprint,
+    claimable_routes,
+    generate_case,
+    start_board,
+)
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import save_move_claim_practice_position  # noqa: E402
+from training.practice_selection import select_practice_positions  # noqa: E402
 
 
 # Map, seats, seed, phase, legal prefix, [pickup, fill, claim, other placement].
@@ -60,35 +68,13 @@ CASES = (
         86, 85,
      ), (65, 56, 274, 0)),
 )
-PRACTICE_CASES = (
-    (1, 3, 921161, "early", (54, 194, 148, 17, 92, 35, 86, 5, 100, 16, 61, 90), (5, 85, 283, 5)),
-    (2, 4, 921271, "early", (71, 78, 25, 73, 91, 133, 202, 92), (71, 77, 281, 71)),
-    (
-        3, 5, 921381, "early",
-        (186, 88, 44, 172, 207, 50, 63, 160, 177, 84, 67, 92, 48, 52, 62, 106, 53, 85, 101, 71),
-        (88, 66, 279, 88),
-    ),
-)
 # fmt: on
 SCORE_BANDS = {"early": (0, 4), "mid": (5, 10), "late": (13, 17)}
 
 
-def _claimable(game):
-    return {
-        action.route_slot
-        for action in game.get_legal_actions()
-        if isinstance(action, RouteInteraction)
-    }
-
-
 def _verify_pair(case):
     board, seats, seed, phase, prefix, suffix = case
-    game = GameConfiguration(
-        map_num=board, player_count=seats, player_controls=human_players(seats), seed=seed
-    ).create_game()
-    game.set_interactive_errors(False)
-    for player in game.players:
-        player.messages_enabled = False
+    game = start_board(board, seats, seed)
     for index in prefix:
         game.apply_ai_action(index)
     leader = max(player.score for player in game.players)
@@ -118,7 +104,7 @@ def _verify_pair(case):
     ):
         raise ValueError("Expected owned pickup and legal destination posts.")
 
-    before = _claimable(game)
+    before = claimable_routes(game)
     if claim.route_slot in before:
         raise ValueError("The target route is already claimable.")
     seat = game.current_player.order
@@ -132,7 +118,7 @@ def _verify_pair(case):
             branch.current_player is not actor
             or branch.turn_number != game.turn_number
             or actor.paid_actions_spent_this_turn != spent + 1
-            or _claimable(branch) != before | new
+            or claimable_routes(branch) != before | new
         ):
             raise ValueError("Move did not produce the expected new claim options.")
         if new:
@@ -165,30 +151,95 @@ def verify_pair(case):
     return _verify_pair(case)[1]
 
 
-def save_practice_pairs(*, root=None):
-    diagnostic_seeds = {case[2] for case in CASES}
-    if any(case[2] in diagnostic_seeds for case in PRACTICE_CASES):
-        raise ValueError("Practice and diagnostic seeds must differ.")
-    positions = [_verify_pair(case) for case in PRACTICE_CASES]
-    verify_practice_disjoint(game for game, _pair in positions)
-    return [
-        str(save_move_claim_practice_position(game, stage=pair["phase"], discovery=pair, root=root))
-        for game, pair in positions
-    ]
+DEFAULT_PRACTICE_SEED = 921800
+MAX_PER_COMBINATION = 12
+ATTEMPTS_PER_POSITION = 4
+MAX_EXISTING = 1000
+
+
+def save_practice_pairs(*, seed=DEFAULT_PRACTICE_SEED, count=1, root=None, held_out_suites=()):
+    """Generate up to count distinct early positions per map and player count."""
+    if not 1 <= count <= MAX_PER_COMBINATION or seed < 0:
+        raise ValueError(f"Choose a nonnegative seed and a count from 1 to {MAX_PER_COMBINATION}.")
+    prior = select_practice_positions(pool="move_claims", root=root, limit=MAX_EXISTING)
+    if len(prior) == MAX_EXISTING:
+        raise ValueError("Review or retire existing Move→Claim positions before generating more.")
+    existing = {board_fingerprint(game): game.seed for _path, game in prior}
+    reserved = {case[2] for case in CASES}
+    seen = set()
+    positions = []
+    missing = []
+    for board in (1, 2, 3):
+        for seats in (3, 4, 5):
+            found = 0
+            for candidate_seed in range(seed, seed + count * ATTEMPTS_PER_POSITION):
+                if candidate_seed in reserved:
+                    continue
+                case = generate_case(board, seats, candidate_seed)
+                if case is None:
+                    continue
+                game, pair = _verify_pair(case)
+                if (
+                    game.round_number > MAX_ROUND
+                    or len(pair["prefix"]) > MAX_INTERACTIONS
+                    or any(player.score or player.actions_index for player in game.players)
+                ):
+                    raise ValueError(
+                        "Generated opening exceeds its score, action, or round limits."
+                    )
+                fingerprint = board_fingerprint(game)
+                if (
+                    fingerprint in seen
+                    or existing.get(fingerprint, candidate_seed) != candidate_seed
+                ):
+                    continue
+                seen.add(fingerprint)
+                pair["board_fingerprint"] = fingerprint
+                positions.append((game, pair))
+                found += 1
+                if found == count:
+                    break
+            if found < count:
+                missing.append({"map": board, "players": seats, "found": found, "requested": count})
+    verify_practice_disjoint((game for game, _pair in positions), held_out_suites)
+    return {
+        "purpose": "move_claim_practice",
+        "saved": [
+            str(
+                save_move_claim_practice_position(
+                    game, stage=pair["phase"], discovery=pair, root=root
+                )
+            )
+            for game, pair in positions
+        ],
+        "missing": missing,
+    }
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seed", type=int, choices=[case[2] for case in CASES])
+    parser.add_argument("--seed", type=int, help="Diagnostic seed, or first practice seed")
+    parser.add_argument(
+        "--count", type=int, help="Maximum practice boards per map and player count"
+    )
+    parser.add_argument("--held-out-suite", type=Path, action="append", default=[])
     parser.add_argument("--save-practice", action="store_true")
     args = parser.parse_args(argv)
     if args.save_practice:
-        if args.seed is not None:
-            parser.error("--seed is only for read-only diagnostics")
-        print(
-            json.dumps({"purpose": "move_claim_practice", "saved": save_practice_pairs()}, indent=2)
-        )
+        try:
+            result = save_practice_pairs(
+                seed=DEFAULT_PRACTICE_SEED if args.seed is None else args.seed,
+                count=1 if args.count is None else args.count,
+                held_out_suites=args.held_out_suite,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(result, indent=2))
         return
+    if args.count is not None or args.held_out_suite:
+        parser.error("--count and --held-out-suite require --save-practice")
+    if args.seed is not None and args.seed not in {case[2] for case in CASES}:
+        parser.error("Choose a known diagnostic seed, or add --save-practice to generate boards")
     cases = [case for case in CASES if args.seed is None or case[2] == args.seed]
     pairs = [verify_pair(case) for case in cases]
     print(json.dumps({"purpose": "move_claim_diagnostic", "pairs": pairs}, indent=2))
