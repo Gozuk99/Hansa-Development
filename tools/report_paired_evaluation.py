@@ -114,16 +114,13 @@ def report(rows, archive, mode, *, expected=None):
         ):
             continue
         state = row["evaluation_state"]
-        if expected is not None:
-            current_models.add(row["current_model"])
+        current_models.add(row["current_model"])
         by_state.setdefault(state, []).append(row)
     if not by_state and expected is None:
         raise ValueError(f"No {mode} head-to-head results for archive {archive!r}")
 
-    if expected is not None and (
-        len(current_models) > 1 or any(not name for name in current_models)
-    ):
-        raise ValueError("Holdout rows must identify one current model")
+    if len(current_models) > 1 or any(not name for name in current_models):
+        raise ValueError("Selected rows must identify one current model")
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
     completed_lengths, timeout_lengths, win_shares = [], [], []
