@@ -270,7 +270,8 @@ def draw_office_awards_points(win, office, center_x, center_y):
 
 def draw_square_office(win, office, start_x, start_y):
     # Draw the square office
-    draw_shape(win, "rectangle", office.color, start_x, start_y, SQUARE_SIZE, SQUARE_SIZE)
+    color = office.controller.color if office.controller is not None else office.color
+    draw_shape(win, "rectangle", color, start_x, start_y, SQUARE_SIZE, SQUARE_SIZE)
     # Calculate the center of the square
     center_x = start_x + SQUARE_SIZE // 2
     center_y = start_y + SQUARE_SIZE // 2
@@ -283,7 +284,8 @@ def draw_circle_office(win, office, start_x, start_y):
     center_x = start_x + CIRCLE_RADIUS
     center_y = start_y + CIRCLE_RADIUS
     # Draw the circle office
-    draw_shape(win, "circle", office.color, center_x, center_y, CIRCLE_RADIUS)
+    color = office.controller.color if office.controller is not None else office.color
+    draw_shape(win, "circle", color, center_x, center_y, CIRCLE_RADIUS)
     # Draw the points text centered in the circle
     draw_office_awards_points(win, office, center_x, center_y)
 
@@ -359,6 +361,7 @@ def draw_route_post(win, post):
 
 def draw_actions_remaining(win, game):
     padding = 5
+    banner_player = game.current_player
     if game.waiting_for_displaced_player:
         displaced_color = COLOR_NAMES[game.displaced_player.player.color]
         text_str = (
@@ -366,10 +369,13 @@ def draw_actions_remaining(win, game):
             f"waiting for {displaced_color} to place "
             f"{game.displaced_player.total_pieces_to_place} pieces!"
         )
+    elif game.pending_tribute_income_owners and game.active_player != game.current_player_index:
+        banner_player = game.players[game.active_player]
+        text_str = f"{COLOR_NAMES[banner_player.color]}: Choose Tribute income"
     else:
         text_str = f"Actions: {game.current_player.actions_remaining}"
 
-    combined_text = FONT_LARGE.render(text_str, True, COLOR_NAMES[game.current_player.color])
+    combined_text = FONT_LARGE.render(text_str, True, banner_player.color)
     text_width = combined_text.get_width() + 2 * padding  # Add padding to width
     text_height = combined_text.get_height() + 2 * padding  # Add padding to height
     text_x = game.selected_map.map_width // 2 - text_width // 2
