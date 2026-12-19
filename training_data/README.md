@@ -47,3 +47,16 @@ When you choose to train, use `--pool upgrade_claims` with
 `tools/train_saved_positions.py`. The existing `--pool all` still means manual
 and close-call positions only. Claiming is not forced; the model still chooses
 among legal moves and learns only from finished games.
+
+## Practice moving to claim a route
+
+`python tools/check_move_claim_pairs.py` checks three example boards without
+loading a model or saving anything. On each board, both Moves start with the
+same pickup. One opens a claim on the next paid action; the other doesn't.
+
+Add `--save-practice` to save three separate early positions, one on each
+map. To use them, explicitly select `--pool move_claims` with
+`tools/train_saved_positions.py`. These positions are not in `--pool all`
+or evaluation. The trainer still tries the model's own top choices; it
+doesn't force the recorded Move or Claim. Use different boards to measure
+whether this skill carries over to positions the model hasn't practiced.
