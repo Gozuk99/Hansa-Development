@@ -3,8 +3,8 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ from training.practice_positions import (  # noqa: E402
     load_practice_position,
     message_neutral_position_key,
 )
-from training.practice_selection import select_practice_positions  # noqa: E402
+from training.practice_selection import PRACTICE_POOLS, select_practice_positions  # noqa: E402
 from training.self_play import (  # noqa: E402
     IncompleteGameError,
     InsufficientPracticeChoices,
@@ -69,7 +69,7 @@ def practice(trainer, starts, *, choices, seed, show=print):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("positions", nargs="*", type=Path, help="Trusted managed .hansa saves")
-    parser.add_argument("--pool", choices=("manual", "close_calls", "all"))
+    parser.add_argument("--pool", choices=PRACTICE_POOLS)
     parser.add_argument("--map", dest="map_num", type=int, choices=(1, 2, 3))
     parser.add_argument("--players", type=int, choices=(3, 4, 5))
     parser.add_argument("--stage", choices=PRACTICE_STAGES)
