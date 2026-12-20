@@ -83,6 +83,7 @@ class SavedCloseCallDetailsTests(unittest.TestCase):
             game.players[0].score = 19
 
         for prefer_closest, chosen_step in ((False, 0), (True, 1)):
+
             def scan(_args, _model, *, keep, prefer_closest):
                 for name, digest, step, game, gap in (
                     ("original.json", "a", 0, games[0], 0.5),
