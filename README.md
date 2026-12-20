@@ -98,6 +98,9 @@ checkpoint.
   the route without claiming an office (endpoint controllers still score).
 - Drawn upgrade or Special Prestige box: left-click the desired upgrade or
   prestige value.
+- Malmö–Visby permanent bonus: left-click an eligible green city to place a
+  Trader (square) from Personal Supply, or click **Skip Bonus**. The app skips
+  the bonus automatically if no square placement is legal.
 - Displacement: left-click to place a displaced Trader and right-click to place
   a displaced Merchant. After placing the displaced piece, use **Finish
   Displacement** when optional pieces are unavailable or declined. Additional
@@ -114,8 +117,11 @@ The score panel is always visible. Click a player to see their breakdown.
 It shows each seat's projected
 score from public information. Press the seat number to inspect its breakdown.
 Hidden Mission Card points are excluded until the official final totals are
-available. The left sidebar always shows the board outlook or final points.
-The outlook does not interpret move scores as win probabilities.
+available. The left sidebar stays visible. A new game starts at 1.0 per player.
+In outlook mode, 1.0 is an even share and values total the player count before
+rounding, not win probabilities. A found current-turn win or completed game
+shows projected or official final points respectively. With no estimate, it
+shows `…` while computing or `—` when unavailable.
 
 **Suggested moves** automatically lists up to three distinct legal choices for
 human decisions when a trusted model is available. Equivalent posts on
