@@ -1392,6 +1392,8 @@ class CurriculumRunner:
             with self.csv_path.open(newline="", encoding="utf-8-sig") as source:
                 reader = csv.DictReader(source)
                 existing_fields = tuple(reader.fieldnames or ())
+                if any(field in existing_fields for field in DETAILED_PROFILING_FIELDS):
+                    fields = csv_fields(detailed_profiling=True)
                 if existing_fields != fields:
                     with tempfile.NamedTemporaryFile(
                         "w",

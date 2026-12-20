@@ -210,9 +210,10 @@ official co-winners; other players get no credit. An exact tie is not an
 advantage. Unfinished games do not train the model. The default run keeps
 diagnostic files under `training_data/failures/`.
 
-Normal runs retain only high-level generation, play, and learning timers. Pass
-`--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
-metrics for a diagnostic run; detailed profiling is disabled by default.
+By default, runs collect only generation, play, and learning times. Pass
+`--detailed-profiling` to record nine more timings from the game's action loop.
+If you turn profiling off again, earlier detailed timings stay in `results.csv`
+and new rows leave those columns blank.
 
 For a separate curriculum run, pass `--full-income-square-green-city` with a
 non-default `--checkpoint`. Self-play still decides whether to take Income,
