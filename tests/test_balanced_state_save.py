@@ -54,6 +54,23 @@ class BalancedStateSaveTests(unittest.TestCase):
                 generator.save_balanced_state(self.sample(), directory)
             self.assertFalse(list(Path(directory).rglob("*.json")))
 
+    def test_generated_acceptance_computes_projected_scores_once(self):
+        for score, expected in ((0, True), (4, False)):
+            with self.subTest(score=score):
+                sample = self.sample()
+                game = sample.game
+                game.current_player.score = score
+                with patch.object(
+                    type(game),
+                    "projected_scores",
+                    autospec=True,
+                    side_effect=type(game).projected_scores,
+                ) as project:
+                    self.assertIs(
+                        generator._is_valid_generated_state(game, sample.request), expected
+                    )
+                    project.assert_called_once_with(game)
+
     def test_invalid_state_is_still_rejected_before_writing(self):
         invalid = self.sample()
         invalid.game.current_player.general_stock_squares = -1
