@@ -6,8 +6,8 @@ Use one shared Hansa model for every AI-controlled seat. Each decision and rewar
 
 ## Model Ownership
 
-`HansaNN` accepts the fixed player-visible observation. Its existing
-`4724 -> 2048 -> 1024 -> 1024` trunk feeds two independent `1024 -> 768` outputs.
+`HansaNN` accepts the fixed player-visible observation. Its
+`4869 -> 2048 -> 1024 -> 1024` trunk feeds two independent `1024 -> 768` outputs.
 The final shared layer is initialized as an exact identity transform with zero
 bias so migrated models initially preserve their prior representation:
 
