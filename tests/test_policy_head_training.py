@@ -580,7 +580,7 @@ class PolicyHeadTrainingTests(unittest.TestCase):
 
         self.assertEqual([record.action_index for record in records], [20])
 
-    def test_shadow_filter_audit_does_not_change_trace_and_skips_evaluation(self):
+    def test_shadow_filter_audit_default_trace_and_evaluation_behavior(self):
         enabled = SelfPlayTrainer(
             config=TrainingConfig(
                 seed=991,
@@ -591,39 +591,37 @@ class PolicyHeadTrainingTests(unittest.TestCase):
         disabled = SelfPlayTrainer(config=TrainingConfig(seed=991, max_actions=100))
 
         enabled_trajectory = enabled.collect_game(STATE)
-        disabled_trajectory = disabled.collect_game(STATE)
-        evaluation = SelfPlayTrainer(
-            config=TrainingConfig(
-                seed=991,
-                max_actions=100,
-                shadow_filter_audit_enabled=True,
-            )
-        ).collect_game(
-            STATE,
-            evaluation=True,
-            capture_action_limit=True,
-        )
-
-        self.assertEqual(enabled_trajectory.action_trace, disabled_trajectory.action_trace)
-        self.assertEqual(enabled_trajectory.final_scores, disabled_trajectory.final_scores)
-        self.assertEqual(evaluation.shadow_filter_records, ())
-        self.assertEqual(evaluation.shadow_filter_selected_count, 0)
-
-    def test_shadow_filter_audit_is_disabled_by_default_without_hot_path_calculation(self):
-        trainer = SelfPlayTrainer(config=TrainingConfig(seed=991, max_actions=100))
-
         with (
             mock.patch.object(ShadowFilterAudit, "record") as record,
             mock.patch("training.self_play.semantic_group_logits") as group_logits,
         ):
-            trajectory = trainer.collect_game(STATE)
+            disabled_trajectory = disabled.collect_game(STATE)
+        with self.subTest("disabled by default"):
+            self.assertFalse(disabled.config.shadow_filter_audit_enabled)
+            record.assert_not_called()
+            group_logits.assert_not_called()
+            self.assertEqual(disabled_trajectory.shadow_filter_records, ())
+            self.assertEqual(disabled_trajectory.shadow_filter_selected_count, 0)
+            self.assertEqual(disabled_trajectory.shadow_filter_epsilon_selected_count, 0)
 
-        self.assertFalse(trainer.config.shadow_filter_audit_enabled)
-        record.assert_not_called()
-        group_logits.assert_not_called()
-        self.assertEqual(trajectory.shadow_filter_records, ())
-        self.assertEqual(trajectory.shadow_filter_selected_count, 0)
-        self.assertEqual(trajectory.shadow_filter_epsilon_selected_count, 0)
+        with self.subTest("same trace with audit enabled"):
+            self.assertEqual(enabled_trajectory.action_trace, disabled_trajectory.action_trace)
+            self.assertEqual(enabled_trajectory.final_scores, disabled_trajectory.final_scores)
+
+        with self.subTest("evaluation skips audit"):
+            evaluation = SelfPlayTrainer(
+                config=TrainingConfig(
+                    seed=991,
+                    max_actions=100,
+                    shadow_filter_audit_enabled=True,
+                )
+            ).collect_game(
+                STATE,
+                evaluation=True,
+                capture_action_limit=True,
+            )
+            self.assertEqual(evaluation.shadow_filter_records, ())
+            self.assertEqual(evaluation.shadow_filter_selected_count, 0)
 
     def test_shadow_filter_flag_does_not_change_q_or_policy_training(self):
         enabled = terminal_claim_trainer(seed=992)

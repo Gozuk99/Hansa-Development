@@ -34,6 +34,7 @@ from notation.export_file import write_htn
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from run_headless_game import main
+from tests.htn_fixtures import base_seed_124_record
 
 
 def play_supported_match(map_num=1, players=3, seed=124):
@@ -495,7 +496,7 @@ class BaseHTNExportTests(unittest.TestCase):
 
     def test_completed_base_cli_exports_displacement_and_protects_mission_privacy(self):
         root = Path(__file__).resolve().parents[1]
-        trace = run_game(1, 3, 124).replay_record()
+        trace = base_seed_124_record()
         expected = trace.replay()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "game.htn"

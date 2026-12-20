@@ -2294,16 +2294,18 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(should_fully_validate(1, 50, 3, TurnPhase.ACTIONS, game))
         self.assertTrue(should_fully_validate(1, 50, 4, TurnPhase.DISPLACEMENT, game))
 
-    def trainer(self, seed=124):
-        return SelfPlayTrainer(
-            config=TrainingConfig(
-                learning_rate=0.0001,
-                max_actions=100,
-                disable_move_action=True,
-                move_general_stock_threshold=0,
-                seed=seed,
-            )
+    @staticmethod
+    def trainer_config(seed=124):
+        return TrainingConfig(
+            learning_rate=0.0001,
+            max_actions=100,
+            disable_move_action=True,
+            move_general_stock_threshold=0,
+            seed=seed,
         )
+
+    def trainer(self, seed=124):
+        return SelfPlayTrainer(config=self.trainer_config(seed))
 
     def test_move_filter_leaves_the_winning_route_interaction(self):
         game = load_game(STATE)
@@ -4754,7 +4756,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
     def test_pointless_move_attribution_audit_does_not_change_seeded_gameplay(self):
         enabled_config = replace(
-            self.trainer(seed=199).config,
+            self.trainer_config(seed=199),
             disable_move_action=False,
             pointless_move_attribution_audit_enabled=True,
         )
@@ -4800,7 +4802,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
     def test_pointless_final_ranking_capture_does_not_change_seeded_action_selection(self):
         config = replace(
-            self.trainer(seed=102).config,
+            self.trainer_config(seed=102),
             disable_move_action=False,
             max_actions=200,
         )

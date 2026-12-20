@@ -8,8 +8,7 @@ from ai.ai_model import HansaNN
 from drawing.htn_review import HTNReview, ReviewWindow
 from drawing.new_game_menu import NewGameMenu
 from game.action_validation import state_fingerprint
-from game.game_runner import run_game
-from notation.export_base import export_base_game
+from tests.htn_fixtures import base_seed_124_htn
 from tests.test_htn import HEADER
 
 
@@ -124,7 +123,7 @@ class HTNReviewTests(unittest.TestCase):
         self.assertEqual(review.result.game.current_player.actions_remaining, 1)
 
     def test_item_keys_from_completed_game_review_dont_play_the_game(self):
-        review = HTNReview.open(export_base_game(run_game(1, 3, 124).replay_record()))
+        review = HTNReview.open(base_seed_124_htn())
         original = review.result.game
         display = Mock()
         display.canvas = pygame.Surface((3180, 1255))
@@ -155,7 +154,7 @@ class HTNReviewTests(unittest.TestCase):
         self.assertEqual([p.final_score for p in original.players], [22, 9, 3])
 
     def test_latest_click_restores_the_last_action_in_the_final_turn(self):
-        review = HTNReview.open(export_base_game(run_game(1, 3, 124).replay_record()))
+        review = HTNReview.open(base_seed_124_htn())
         final_turn = review.through
         pygame.display.init()
         self.addCleanup(pygame.display.quit)

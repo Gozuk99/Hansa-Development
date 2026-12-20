@@ -1,5 +1,7 @@
 import random
 import unittest
+from copy import deepcopy
+from functools import cache
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_runner import ReplayRecord, create_headless_game, select_progress_action
@@ -19,6 +21,13 @@ from tests.test_htn_export_base import board_ownership
 
 
 def completed_rotation_game():
+    record, finished = _completed_rotation_game()
+    # Preserve the original played board; each caller gets an independent copy.
+    return record, deepcopy(finished)
+
+
+@cache
+def _completed_rotation_game():
     game = create_headless_game(2, 3, 125)
     # Reach turn 10 through ordinary legal actions. Seat 1 has upgraded Book
     # and filled Malmö–Visby with a merchant, trader, and merchant.

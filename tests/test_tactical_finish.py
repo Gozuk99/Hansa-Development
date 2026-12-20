@@ -14,6 +14,7 @@ from game.structured_actions import (
 )
 from game.tactical_finish import _prove, _stock_line, find_tactical_finish
 from map_data.map_attributes import BonusMarker
+from tests.near_term_fixtures import shared_near_term_win
 from training.balanced_state_generator import EndingCondition
 from training.near_term_win import generate_near_term_win
 
@@ -54,7 +55,7 @@ class TacticalFinishTests(unittest.TestCase):
         self.assertFalse(game.game_end)
 
     def test_empty_marker_pool_turns_a_move_and_claim_into_a_verified_finish(self):
-        fixture = generate_near_term_win(
+        fixture = shared_near_term_win(
             10, ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1
         )
         game = fixture.game
@@ -108,7 +109,7 @@ class TacticalFinishTests(unittest.TestCase):
         self.assertEqual(game.rng.getstate(), rng)
 
     def test_move_then_office_can_fill_the_last_city(self):
-        game = generate_near_term_win(
+        game = shared_near_term_win(
             8, ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1
         ).game
         game.set_interactive_errors(False)

@@ -8,15 +8,16 @@ import torch
 
 from ai.observation_encoder import ObservationEncoder
 from game.action_groups import unmasked_action_groups
-from game.game_runner import create_headless_game, legal_action_indices, run_game
+from game.game_runner import create_headless_game, legal_action_indices
 from game.persistence import _serialize_snapshot
 from game.turn_state import TurnPhase
+from tests.htn_fixtures import base_seed_124_record
 from training.archive_examples import archive_example
 
 
 class ArchiveExampleTests(unittest.TestCase):
     def test_real_trace_alias_and_displacement_response_keep_board_unchanged(self):
-        record = run_game(1, 3, 124).replay_record()
+        record = base_seed_124_record()
         game = create_headless_game(record.map_num, record.num_players, record.seed)
         encoder = ObservationEncoder()
         checked = set()

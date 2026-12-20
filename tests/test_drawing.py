@@ -25,7 +25,7 @@ from drawing.drawing_utils import (
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
-from drawing.win_odds import WIN_ODDS_WIDTH
+from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_schema import ActionSchemaCompatibilityError
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
@@ -313,7 +313,7 @@ class DrawingTests(unittest.TestCase):
                     window.display.window.get_rect().contains(window.display.presentation_rect())
                 )
 
-    def test_score_panel_keyboard_toggle_and_select(self):
+    def test_score_panel_keyboard_selects_without_hiding_or_spending_actions(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
         window = GameWindow(GameConfiguration(seed=124).create_game())
@@ -323,16 +323,24 @@ class DrawingTests(unittest.TestCase):
             return pygame.event.Event(pygame.KEYDOWN, key=code)
 
         before = window.game.current_player.actions_remaining
-        with patch(
-            "pygame.event.get",
-            side_effect=[
-                [key(pygame.K_3), key(pygame.K_p), key(pygame.K_2)],
-                [key(pygame.K_4), key(pygame.K_p), pygame.event.Event(pygame.QUIT)],
-            ],
+        font = Mock(wraps=window.font)
+        window.font = font
+        with (
+            patch(
+                "pygame.event.get",
+                side_effect=[
+                    [key(pygame.K_3), key(pygame.K_p), key(pygame.K_v), key(pygame.K_2)],
+                    [key(pygame.K_4), key(pygame.K_p), pygame.event.Event(pygame.QUIT)],
+                ],
+            ),
+            patch("drawing.game_window.draw_win_odds", wraps=draw_win_odds) as outlook,
         ):
             window.run()
         self.assertEqual(window.score_panel_seat, 1)
         self.assertEqual(window.game.current_player.actions_remaining, before)
+        labels = [call.args[0] for call in font.render.call_args_list]
+        self.assertEqual(labels.count("Click a player for details"), 2)
+        self.assertEqual(outlook.call_count, 2)
 
     def test_score_rows_select_players_with_mouse_at_normal_and_narrow_sizes(self):
         pygame.display.init()

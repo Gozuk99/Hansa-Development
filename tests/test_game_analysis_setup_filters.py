@@ -1,3 +1,4 @@
+from functools import cache
 from itertools import permutations
 from types import SimpleNamespace
 import unittest
@@ -6,27 +7,28 @@ from unittest.mock import Mock, patch
 import pygame
 
 from drawing import game_analysis
-from game.game_runner import create_headless_game, run_game
-from notation.export_base import export_base_game
+from game.game_runner import create_headless_game
 from notation.game_archive import CompletedGame, GameArchive, GameFilter, _completed_facts
 from notation.htn import parse
 from notation.replay import replay
 from notation.setup import board_addresses
-from tests.test_htn_favour_export import play_ef_fixture
+from tests.htn_fixtures import base_seed_124_htn, favour_htn
 
 
-def completed(record):
-    parsed = parse(export_base_game(record))
+@cache
+def completed(text):
+    """Share immutable derived facts; callers never share a mutable replay board."""
+    parsed = parse(text)
     result = replay(parsed)
     assert result.game.game_end
-    return parsed, _completed_facts(parsed, result)
+    return _completed_facts(parsed, result)
 
 
 class GameAnalysisSetupFilterTests(unittest.TestCase):
     def test_verified_favour_display_and_purchases_are_distinct(self):
-        _, bought = completed(play_ef_fixture(185, True)[0])
-        _, not_bought = completed(play_ef_fixture(193, False)[0])
-        _, disabled = completed(run_game(1, 3, 124).replay_record())
+        bought = completed(favour_htn(185, True))
+        not_bought = completed(favour_htn(193, False))
+        disabled = completed(base_seed_124_htn())
         unavailable = CompletedGame(1, 3, True, ())
 
         self.assertEqual(bought.offered_tiles, ("IT", "DA", "CS"))
@@ -49,7 +51,9 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
             self.assertEqual(tuple(game for game in games if scope.matches(game)), expected)
 
     def test_starter_assignments_match_exact_marker_route_and_map(self):
-        parsed, game = completed(run_game(1, 3, 124).replay_record())
+        text = base_seed_124_htn()
+        parsed = parse(text)
+        game = completed(text)
         expected = tuple(
             sorted(
                 (route, marker[:2])
@@ -138,7 +142,14 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
         display = SimpleNamespace(canvas=pygame.Surface((2110, 1449)))
         view = {"view_map": 1, "view_seats": 3, "metric": "displacements"}
         scope = GameFilter()
-        for field in ("starter_ap", "starter_m3", "starter_ex", "offered_tile", "purchased_tile"):
+        for field in (
+            "metric",
+            "starter_ap",
+            "starter_m3",
+            "starter_ex",
+            "offered_tile",
+            "purchased_tile",
+        ):
             labels, choices = game_analysis._draw_controls(display, scope, view, field, archive)
             self.assertTrue(choices)
             self.assertTrue(all(display.canvas.get_rect().contains(rect) for rect, *_ in choices))
@@ -154,7 +165,8 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
                 )
             for row, *_ in choices:
                 self.assertEqual(sum(rect.collidepoint(row.center) for rect, *_ in choices), 1)
-            self.assertTrue(any(item[2] is None for item in choices))
+            if field != "metric":
+                self.assertTrue(any(item[2] is None for item in choices))
 
 
 if __name__ == "__main__":

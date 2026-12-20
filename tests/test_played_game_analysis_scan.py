@@ -3,9 +3,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from game.game_runner import run_game
-from notation.export_base import export_base_game
 from notation.game_archive import ArchiveScanCancelled, GameFilter, read_game_archive
+from tests.htn_fixtures import base_seed_124_htn, east_seed_185_htn
 
 
 class PlayedGameAnalysisScanTests(unittest.TestCase):
@@ -17,12 +16,8 @@ class PlayedGameAnalysisScanTests(unittest.TestCase):
             stray = root / "arbitrary" / "3p"
             for folder in (base, east, stray):
                 folder.mkdir(parents=True)
-            (base / "base.htn").write_text(
-                export_base_game(run_game(1, 3, 124).replay_record()), encoding="utf-8"
-            )
-            (east / "east.htn").write_text(
-                export_base_game(run_game(2, 3, 185).replay_record()), encoding="utf-8"
-            )
+            (base / "base.htn").write_text(base_seed_124_htn(), encoding="utf-8")
+            (east / "east.htn").write_text(east_seed_185_htn(), encoding="utf-8")
             (stray / "ignored.htn").write_text("not opened", encoding="utf-8")
             (base / "base.json").write_text("not opened", encoding="utf-8")
             (root / "flat.htn").write_text("not a nested game", encoding="utf-8")

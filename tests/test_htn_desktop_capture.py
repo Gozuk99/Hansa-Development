@@ -27,6 +27,7 @@ from map_data.constants import PRIVILEGE_COLORS
 from notation.export_base import _public_outcome
 from notation.htn import parse
 from notation.replay import replay
+from tests.htn_fixtures import base_seed_124_record
 from tests.test_htn_export_base import play_supported_match
 
 
@@ -315,7 +316,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_finished_export_refuses_a_different_displayed_winner(self):
-        record = run_game(1, 3, 124).replay_record()
+        record = base_seed_124_record()
         window = GameWindow.__new__(GameWindow)
         window._htn_favours = None
         window.game = record.replay()
@@ -333,7 +334,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
         self.assertIn("does not match the finished game", window.htn_status)
 
     def test_desktop_export_refuses_incomplete_unsupported_and_divergent_sessions(self):
-        run = run_game(1, 3, 124)
+        record = base_seed_124_record()
         window = GameWindow.__new__(GameWindow)
         window._htn_favours = None
         with patch("drawing.game_window.choose_htn_file") as dialog:
@@ -342,7 +343,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             window.export_completed_htn()
             self.assertIn("requires a finished game", window.htn_status)
 
-            window.game = run.replay_record().replay()
+            window.game = record.replay()
             window._htn_actions = None
             window.export_completed_htn()
             self.assertEqual(window.htn_status, "No verified move history to export")
@@ -367,7 +368,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             )
             window.game = supported_game
 
-            window._htn_actions = list(run.action_trace)
+            window._htn_actions = list(record.action_trace)
             window.game.players[0].general_stock_squares += 1
             window.export_completed_htn()
             self.assertIn("does not match the finished game", window.htn_status)

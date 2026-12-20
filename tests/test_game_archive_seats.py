@@ -3,16 +3,15 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from game.game_runner import run_game
-from notation.export_base import export_base_game
 from notation.game_archive import GameArchive, GameFilter, _completed_facts, read_game_archive
 from notation.htn import parse
 from notation.replay import replay
+from tests.htn_fixtures import base_seed_124_htn
 
 
 class ArchiveSeatFactsTests(unittest.TestCase):
     def test_rotated_game_keeps_turn_owner_separate_from_winner_and_responder(self):
-        text = export_base_game(run_game(1, 3, 124).replay_record())
+        text = base_seed_124_htn()
         text = text.replace('[StartSeat "1"]', '[StartSeat "3"]')
 
         def rotate_seat(match):
@@ -63,7 +62,7 @@ class ArchiveSeatFactsTests(unittest.TestCase):
         )
 
     def test_response_whitespace_deduplicates_without_merging_rotated_seats(self):
-        original = export_base_game(run_game(1, 3, 124).replay_record())
+        original = base_seed_124_htn()
         compact = re.sub(r"\(([1-5]): (.*?)\)", r"(\1:\2)", original)
         padded = re.sub(r"\(([1-5]): (.*?)\)", r"(\1: \2 )", original)
         self.assertNotEqual(compact, original)

@@ -10,7 +10,6 @@ import pygame
 
 from drawing import game_analysis
 from drawing.new_game_menu import WINDOW_SIZE, NewGameMenu
-from game.game_runner import run_game
 from notation.export_base import export_base_game
 from notation.game_archive import (
     CompletedGame,
@@ -19,7 +18,7 @@ from notation.game_archive import (
     read_game_archive,
 )
 from notation.setup import board_addresses, city_code
-from tests.test_htn_favour_export import play_ef_fixture
+from tests.htn_fixtures import base_seed_124_htn, east_seed_185_htn, favour_htn
 from tests.test_htn_rotation_export import completed_rotation_game
 
 
@@ -40,7 +39,7 @@ class GameAnalysisTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def _check_child_view(self):
-        text = export_base_game(run_game(1, 3, 124).replay_record())
+        text = base_seed_124_htn()
         with TemporaryDirectory() as directory:
             saved = Path(directory) / "completed.htn"
             saved.write_text(text, encoding="utf-8")
@@ -129,15 +128,15 @@ class GameAnalysisTests(unittest.TestCase):
             self.assertEqual({path: path.read_bytes() for path in (saved, tied)}, before)
 
     def test_rendered_tiles_and_map_filters_use_only_matching_finished_games(self):
-        base = run_game(1, 3, 124).replay_record()
-        tiles, _ = play_ef_fixture(185, True)
-        east = run_game(2, 3, 185).replay_record()
+        base = base_seed_124_htn()
+        tiles = favour_htn(185, True)
+        east = east_seed_185_htn()
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, record in (("base", base), ("tiles", tiles), ("east", east)):
-                (root / f"{name}.htn").write_text(export_base_game(record), encoding="utf-8")
+            for name, text in (("base", base), ("tiles", tiles), ("east", east)):
+                (root / f"{name}.htn").write_text(text, encoding="utf-8")
             archive = read_game_archive(root)
         make_font = pygame.font.Font
         for map_num, enabled, games, events, rings, score in (

@@ -361,6 +361,8 @@ class BalancedCurriculumTests(unittest.TestCase):
                     self.assertTrue(any(not post.is_owned() for post in legal_posts))
                 self.assertTrue(validate_game(game))
                 self.assertTrue(validate_loaded_game(game))
+                if scenario is MoveContinuationScenario.PRODUCTIVE_PLACEMENT:
+                    self._assert_mid_move_save_load(generated)
 
     def test_move_to_claim_state_starts_unclaimable_and_can_legally_complete_route(self):
         generated = generate_balanced_state(
@@ -407,18 +409,7 @@ class BalancedCurriculumTests(unittest.TestCase):
         )
         self.assertTrue(validate_game(game))
 
-    def test_mid_move_state_survives_save_load_with_workflow_context(self):
-        generated = generate_balanced_state(
-            self._move_continuation_request(
-                12_348,
-                1,
-                4,
-                MoveContinuationScenario.PRODUCTIVE_PLACEMENT,
-                4,
-                2,
-            ),
-            max_attempts=300,
-        )
+    def _assert_mid_move_save_load(self, generated):
         with tempfile.TemporaryDirectory() as directory:
             state_path, metadata_path = save_balanced_state(generated, Path(directory))
             loaded = load_game(state_path)
