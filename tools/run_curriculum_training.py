@@ -152,6 +152,11 @@ def parse_args(argv=None):
         help="Collect fine-grained action-loop timings (disabled by default)",
     )
     parser.add_argument(
+        "--full-income-square-green-city",
+        action="store_true",
+        help="For a separate self-play run, take full ordinary Income and use only squares for green offices",
+    )
+    parser.add_argument(
         "--shadow-filter-audit",
         action="store_true",
         help="Collect the expensive per-action shadow-filter audit (disabled by default)",
@@ -255,6 +260,7 @@ def _mixed_experiment(args):
             args.opening_backup,
             args.opening_upgrade_bonus,
             args.shadow_filter_audit,
+            args.full_income_square_green_city,
         )
     ):
         raise ValueError("Start the mixed run without other experimental switches")
@@ -274,6 +280,8 @@ def _mixed_experiment(args):
         write_evaluation_records=not args.no_evaluation_records,
         stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
     )
+    if runner.trainer.config.full_income_square_green_city:
+        raise ValueError("Mixed training requires its original action-selection policy")
     runner.trainer.config = replace(
         runner.trainer.config, detailed_profiling=args.detailed_profiling
     )
@@ -305,6 +313,10 @@ def main(argv=None):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
+    if args.full_income_square_green_city and (default_run or args.learn_opening_placement):
+        raise SystemExit(
+            "--full-income-square-green-city requires a separate run without opening-placement learning."
+        )
     if args.opening_upgrade_bonus and (default_run or not checkpoint.is_file()):
         raise SystemExit("Opening upgrade experiments require a separate existing checkpoint copy.")
     if args.learn_opening_placement and (
@@ -386,8 +398,14 @@ def main(argv=None):
                 raise SystemExit(
                     "Pass --opening-backup pointing to the original completed backup folder."
                 )
+        income_green_policy = (
+            args.full_income_square_green_city or trainer.config.full_income_square_green_city
+        )
+        if income_green_policy and (default_run or learn_opening):
+            raise SystemExit("The Income and green-office policy requires its own separate run.")
         trainer.config = replace(
             trainer.config,
+            full_income_square_green_city=income_green_policy,
             opening_placement_preference=learn_opening,
             detailed_profiling=args.detailed_profiling,
             shadow_filter_audit_enabled=args.shadow_filter_audit,
@@ -410,6 +428,7 @@ def main(argv=None):
             model=HansaNN(model_file=model_seed),
             config=TrainingConfig(
                 seed=args.seed,
+                full_income_square_green_city=args.full_income_square_green_city,
                 detailed_profiling=args.detailed_profiling,
                 shadow_filter_audit_enabled=args.shadow_filter_audit,
             ),
