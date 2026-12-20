@@ -142,8 +142,18 @@ def _stock_line(actor, legal, route_slot, empty, *, claim_slot=0, need_merchant=
     if cost > actor.actions_remaining:
         grant = _grant_for(legal, actor.actions_remaining, cost)
         if grant is None:
-            return ()
-        prefix = (grant,)
+            # A full four-post stock fill plus Claim can need five paid actions.
+            # Use two +3 markers only when neither single grant can cover the cost.
+            grant = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["3Actions"])
+            if (
+                grant not in legal
+                or actor.actions_remaining + 6 < cost
+                or sum(marker.type == "3Actions" for marker in actor.bonus_markers) < 2
+            ):
+                return ()
+            prefix = (grant, grant)
+        else:
+            prefix = (grant,)
     fill = _stock_fill(actor, empty, need_merchant=need_merchant)
     return (*prefix, *fill, RouteInteraction(route_slot, claim_slot)) if fill else ()
 
@@ -357,7 +367,7 @@ def _double_green(game, stopped, can_expand):
 
 
 def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.4):
-    """Try a Claim, one Move, or a stock fill before Claim, with at most one grant."""
+    """Try a same-turn Claim, Move/Claim, or stock fill, with bounded action grants."""
     if game.game_end or game.turn_phase is not TurnPhase.ACTIONS or game.use_mission_cards:
         return None
     deadline = monotonic() + max_seconds

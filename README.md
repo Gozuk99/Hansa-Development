@@ -141,6 +141,10 @@ add up to 100%.
 python run_headless_game.py --map 2 --players 3 --seed 124
 ```
 
+This is a rules test, not a neural-network simulation. It uses a seeded
+legal-action baseline that favors finishing the game; it does not load or
+train the model or run the desktop's tactical outlook.
+
 Optional setup modules are disabled unless explicitly requested:
 
 ```console
@@ -183,7 +187,8 @@ folder with those files: each distinct starting save is archived once, including
 the exact marker supply and in-progress position. These are **trusted local
 files only**, not portable HTN, clipboard data or public game positions.
 
-To review the latest evaluation in PowerShell:
+To review the latest evaluation from the default run in PowerShell (replace
+the directory on the `Get-ChildItem` line for a separate run):
 
 ```powershell
 $record = Get-ChildItem training_output/curriculum/evaluation_records -Recurse -Filter 'game-*.json.gz' |
@@ -192,11 +197,13 @@ python tools/review_evaluation.py $record.FullName
 python tools/review_evaluation.py $record.FullName --step 0 --top 5
 ```
 
-The first command prints the interactions and verifies scores and winners.
-The second shows five legal next choices from the start without playing one.
+The first Python command replays the recorded interactions and verifies scores
+and winners without loading a model. The second uses the model to rank up to
+five distinct legal next choices at the starting position without applying one.
 `--step N` stops after N interactions (a Move can take several). Q scores
-come from the current local model or a trusted `--model PATH`, not necessarily
-the original evaluator. Post numbers follow this engine's route order.
+come from `hansa_nn_model.pth` in the repository root or a trusted `--model PATH`,
+not necessarily the original evaluator. Neither command trains the model.
+Post numbers follow this engine's route order.
 
 Fresh records start at setup; generated scenarios start at their saved
 position. A retained interaction-limit game is marked unfinished. Training

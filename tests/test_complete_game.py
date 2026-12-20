@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from game.action_schema import action_schema_metadata
+from game.game_info import Game
 from game.game_runner import ReplayRecord, run_game
 from map_data.map_attributes import Map
 from run_headless_game import main
@@ -12,9 +13,15 @@ from run_headless_game import main
 
 class CompleteGameTests(unittest.TestCase):
     def test_known_seed_finishes_and_is_deterministic(self):
-        with contextlib.redirect_stdout(io.StringIO()):
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(
+                Game, "get_legal_actions", autospec=True, side_effect=Game.get_legal_actions
+            ) as legal,
+        ):
             first = run_game(map_num=2, num_players=3, seed=124)
             second = run_game(map_num=2, num_players=3, seed=124)
+        self.assertEqual(legal.call_count, first.action_count + second.action_count)
         self.assertEqual(first.terminal_reason, "game_end")
         self.assertEqual(first.action_trace, second.action_trace)
         self.assertEqual(first.final_scores, second.final_scores)
@@ -84,7 +91,11 @@ class CompleteGameTests(unittest.TestCase):
             self.assertTrue(record.use_mission_cards)
             self.assertTrue(record.use_emperors_favour)
             self.assertEqual(record.bonus_marker_supply, tuple(supply))
-            game = record.replay()
+            with patch.object(
+                Game, "get_legal_actions", autospec=True, side_effect=Game.get_legal_actions
+            ) as legal:
+                game = record.replay()
+            self.assertEqual(legal.call_count, len(record.action_trace))
         self.assertTrue(game.game_end)
         self.assertTrue(game.use_mission_cards)
         self.assertTrue(game.use_emperors_favour)

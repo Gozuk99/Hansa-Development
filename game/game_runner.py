@@ -128,7 +128,10 @@ def create_headless_game(
 
 
 def legal_action_indices(game):
-    mask = game.ai_action_mask()
+    return _legal_indices_from_mask(game.ai_action_mask())
+
+
+def _legal_indices_from_mask(mask):
     if len(mask) != ACTION_SPACE_SIZE:
         raise GameRunError(f"Expected a {ACTION_SPACE_SIZE}-entry action mask, got {len(mask)}")
     return tuple(index for index, enabled in enumerate(mask) if enabled)
@@ -153,14 +156,16 @@ def replay_game(
         bonus_marker_supply=bonus_marker_supply,
     )
     for step, action_index in enumerate(action_trace):
-        if not is_recorded_green_city_skip(
-            game, action_index
-        ) and action_index not in legal_action_indices(game):
-            raise GameRunError(
-                f"Replay action {action_index} is illegal at step {step}; "
-                f"player={game.current_player_index}, phase={game.turn_phase.value}"
-            )
-        apply_replay_action(game, action_index)
+        if is_recorded_green_city_skip(game, action_index):
+            apply_replay_action(game, action_index)
+        else:
+            mask = game.ai_action_mask()
+            if action_index not in _legal_indices_from_mask(mask):
+                raise GameRunError(
+                    f"Replay action {action_index} is illegal at step {step}; "
+                    f"player={game.current_player_index}, phase={game.turn_phase.value}"
+                )
+            game._apply_prevalidated_ai_action(action_index, mask)
         validate_game(game)
     return game
 
@@ -251,7 +256,8 @@ def run_game(
     action_trace = []
 
     for _ in range(max_actions):
-        legal_actions = legal_action_indices(game)
+        mask = game.ai_action_mask()
+        legal_actions = _legal_indices_from_mask(mask)
         if not legal_actions:
             raise GameRunError(
                 f"No legal actions after {len(action_trace)} actions; "
@@ -260,7 +266,7 @@ def run_game(
 
         action_index = select_progress_action(game, legal_actions, policy_rng)
         action_trace.append(action_index)
-        game.apply_ai_action(action_index)
+        game._apply_prevalidated_ai_action(action_index, mask)
         validate_game(game)
         if game.game_end:
             return GameRunResult(
