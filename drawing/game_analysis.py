@@ -47,6 +47,8 @@ _OPTIONS = (
             ("marker_acquisition", "Marker acquisition"),
             ("winner_offices", "Winner office ownership"),
             ("prestige_claims", "Extra VP claims"),
+            ("route_arrivals", "Route piece arrivals"),
+            ("upgrade_progression", "Upgrade progression"),
         ),
     ),
 )
@@ -204,6 +206,33 @@ def _draw_prestige_claims(canvas, matching, unknown, counts):
     )
 
 
+def _draw_upgrade_progression(canvas, matching, unknown, counts):
+    known = matching - unknown
+    rows = tuple(
+        (
+            ability,
+            str(count) if known else "n/a",
+            f"{mean:.1f}" if mean is not None else "n/a",
+            str(winners) if known else "n/a",
+            f"{winner_mean:.1f}" if winner_mean is not None else "n/a",
+        )
+        for ability, count, mean, winners, winner_mean in counts
+    )
+    _draw_analysis_table(
+        canvas,
+        "Completed upgrade progression",
+        f"{known} matching games with verified upgrade facts; {unknown} unavailable",
+        (
+            ("Ability", 100),
+            ("Steps", 430),
+            ("Avg turn", 610),
+            ("Winner steps", 900),
+            ("Winner avg turn", 1220),
+        ),
+        rows,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -224,6 +253,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "favour_acquisition",
         "marker_acquisition",
         "prestige_claims",
+        "upgrade_progression",
     ):
         draw_upgrades(canvas, board)
         draw_cities_and_offices(canvas, board.cities)
@@ -257,6 +287,11 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         _draw_prestige_claims(canvas, matching, unknown, counts)
         rates = ()
         summary = "Special prestige only; ordinary route and city-control points excluded."
+    elif metric == "upgrade_progression":
+        matching, unknown, counts = archive.upgrade_progression_counts(board_filter)
+        _draw_upgrade_progression(canvas, matching, unknown, counts)
+        rates = ()
+        summary = "Average numbered turn (all seats); marker/automatic upgrades included."
     elif metric in ("winner_cities", "winner_offices"):
         if metric == "winner_offices":
             matching, unknown, rates = archive.winner_office_rates(board_filter)
@@ -280,6 +315,9 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         if metric == "winner_first_routes":
             events = "winner first route actions"
             heat = archive.winner_first_route_activity(board_filter)
+        elif metric == "route_arrivals":
+            events = "route piece arrivals"
+            unknown, heat = archive.route_arrival_activity(board_filter)
         else:
             claims = metric == "claims"
             events = "route claims" if claims else "displacements"
@@ -296,6 +334,12 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         )
         if metric == "winner_first_routes" and rates:
             summary = "Ring share: first ordinary placement or displacement by each winner."
+        elif metric == "route_arrivals":
+            summary = "Ring share of actual piece arrivals, including moves and forced placements."
+            if matching == unknown:
+                summary = "Verified route arrival facts are unavailable for this view."
+            elif not rates:
+                summary = "No route piece arrivals in the matching games with verified facts."
     count_text = f"{matching} of {len(archive.games)} verified games match this view"
     if metric not in (
         "winner_cities",
@@ -304,10 +348,13 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "favour_acquisition",
         "marker_acquisition",
         "prestige_claims",
+        "upgrade_progression",
     ):
         count_text += f"; {heat.total_events} {events}"
     if metric == "winner_offices" and unknown:
         count_text += f"; {unknown} office records unavailable"
+    elif metric == "route_arrivals" and unknown:
+        count_text += f"; {unknown} route records unavailable"
     count_text += "."
     if not matching:
         summary = "No verified games match this view."
