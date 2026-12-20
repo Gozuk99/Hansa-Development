@@ -58,8 +58,9 @@ python tools/report_paired_evaluation.py LINEAGE_RUN/game_details.csv --archive 
 ```
 
 Use the opponent's `archived_model` value from the CSV as `ARCHIVE_NAME`.
-Choose `T0` or `T5` to match the games you want to report. Keep the
-evaluator's `run_config.json` next to `game_details.csv`.
+Choose `T0` or `T5` to match the games you want to report. Use
+`game_details.csv`, `run_config.json`, and the holdout suite from the same
+run. Keep the CSV and config together; don't combine rows from different runs.
 
 Compare the registered suite digest with `evaluation_suite_sha256` in
 `run_config.json`. The command also checks the digest against the holdout
