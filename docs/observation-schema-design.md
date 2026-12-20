@@ -25,24 +25,29 @@ The observer is always `game.players[game.active_player]`, and the legal mask
 belongs to that same player. GUI and headless AI use this one builder. Drawing
 code does not filter private information.
 
-`features` is a fixed 4,724-value `int16` tensor. Its groups are laid out in
-this order: `game`, `players`, `cities`, `routes`, `optional_components`, then
-`workflow`, `pre_move_board`, `paid_action_history`, then `route_reward_history`.
-A model adapter may cast or normalize the values but must preserve that layout.
+`features` is a fixed 4,869-value `int16` tensor. The first 4,724 values
+keep their version 5 layout: `game`, `players`, `cities`, `routes`,
+`optional_components`, `workflow`, `pre_move_board`, `paid_action_history`,
+and `route_reward_history`. Version 6 appends the following groups:
 
-Schema versions and fingerprints are checkpoint/file compatibility metadata.
-They are never neural-network features.
+| Offsets (zero-based) | Slots | Values per slot |
+| --- | --- | --- |
+| 4724–4843 | Forty existing route slots | Acting player's owned posts, empty posts, and empty posts that player can legally fill now with ordinary placement |
+| 4844–4868 | Five relative players | Largest connected office count, current network points, immediate extra network points from the next Keys level, city-control points, and public points if the game ended now |
 
-The implemented observation contract is version 5. Version 3 added the immutable
-pre-Move route/post occupancy needed to distinguish restoration from legitimate
-cross-route movement. Version 4 adds three current-turn paid-action-history
-features. Version 5 adds per-route Move-to-Claim and Move-focus history. Shared
-model checkpoints store the version, 4,724-value size, and fingerprint alongside
-the action-schema metadata. Version-1/version-2 4,241-input, version-3
-4,641-input, and version-4 4,644-input model/training checkpoints are explicitly
-migrated by copying their old first-layer columns and zero-initializing the new
-columns. Unknown schemas are rejected. Old observation datasets are not
-silently reinterpreted.
+An unoccupied player or route slot is all zero. Networks count connected offices,
+not just their cities. The Keys field uses the actual next multiplier, so a
+repeated level or a maxed-out track adds zero. Public scores exclude Mission
+Cards. Placement counts an empty post once even if both shapes fit, and does
+not include movement, responses, or any search of future decisions.
+
+The observation version, size, and fingerprint are compatibility metadata, not
+features. The action mask and both action outputs retain their 768 established
+positions. Existing models migrate by copying their original first-layer
+columns and setting new columns to zero. Version 6 therefore starts with the
+same predictions from a version 5 model; using the added information requires
+learning from new games. Unknown schemas are rejected, and old observation
+datasets are not silently reinterpreted.
 
 ## Relative players
 
@@ -356,8 +361,7 @@ Tests must prove:
 - capacity overflow fails clearly;
 - GUI and headless AI receive the same observation.
 
-The previous 4,241-value encoder was first expanded to 4,641 values for the
-pre-Move snapshot, then to 4,644 values for paid-action history, and finally to
-this 4,724-value player-visible encoder for per-route reward history. `HansaNN`
-consumes this input directly, and model and training checkpoints store its exact
-schema identity.
+Earlier layouts used 4,241 values (versions 1–2), 4,641 (version 3, pre-Move
+snapshot), 4,644 (version 4, paid-action history), and 4,724 (version 5,
+per-route reward history). `HansaNN` consumes the current layout directly.
+Model and training checkpoints store its exact schema identity.

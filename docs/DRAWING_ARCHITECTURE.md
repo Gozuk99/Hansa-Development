@@ -2,8 +2,9 @@
 
 The Pygame layer presents the game and passes player choices to the engine.
 Ordinary actions must appear in `Game.get_legal_actions()` and use the central
-768-entry codec. Custom Income splits without a codec index go through
-`Game.apply_exact_income()`, which validates the split before applying it.
+768-entry codec. Live desktop play filters normal Income choices to full
+Bank capacity or all available stock. Replays can still apply older exact
+Income splits through `Game.apply_exact_income()`.
 
 ## Responsibilities
 
