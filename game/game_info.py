@@ -730,7 +730,9 @@ class Game:
     def projected_scores(self):
         """Return final-score projections in seat order without ending the game."""
         britannia = self.calculate_britannia_region_points() if self.map_num == 3 else {}
-        controlled_cities = Counter(city.determine_controller() for city in self.selected_map.cities)
+        controlled_cities = Counter(
+            city.determine_controller() for city in self.selected_map.cities
+        )
         return tuple(
             sum(
                 self.projected_score_breakdown(
