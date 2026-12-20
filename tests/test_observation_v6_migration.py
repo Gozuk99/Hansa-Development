@@ -17,6 +17,7 @@ from ai.observation_schema import (
     OBSERVATION_SIZE,
 )
 from game.action_schema import ACTION_SPACE_SIZE, action_schema_metadata
+from tools.evaluate_model_lineage import ModelArtifact, _load_frozen_model
 from tools.migrate_observation_v6 import main
 from training.self_play import SelfPlayTrainer
 
@@ -67,7 +68,8 @@ class ObservationV6MigrationTests(unittest.TestCase):
 
             candidate = HansaNN(model_file=output)
             self.assertFalse(candidate.migrated_observation_schema)
-            legacy_runtime = HansaNN(model_file=source)
+            legacy_runtime = _load_frozen_model(ModelArtifact("legacy", source, before.hex()))
+            self.assertFalse(legacy_runtime.training)
             self.assertTrue(legacy_runtime.migrated_observation_schema)
             self.assertTrue(torch.equal(candidate.layer1.weight, legacy_runtime.layer1.weight))
             with torch.no_grad():

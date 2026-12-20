@@ -131,8 +131,28 @@ def _sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def _load_model(path):
-    return HansaNN(model_file=path)
+def _load_model(path_or_stream):
+    model = HansaNN()
+    model.load_model(path_or_stream)
+    return model
+
+
+def _load_frozen_model(artifact):
+    """Load the recorded checkpoint through the same verified open file."""
+
+    def verify(source):
+        source.seek(0)
+        if hashlib.file_digest(source, "sha256").hexdigest() != artifact.sha256:
+            raise RuntimeError(
+                f"Model {artifact.name!r} changed since discovery; start a new evaluation"
+            )
+        source.seek(0)
+
+    with artifact.path.open("rb") as source:
+        verify(source)
+        model = _load_model(source)
+        verify(source)
+        return model
 
 
 def discover_models(archive_directory, current_model, *, model_loader=_load_model):
@@ -178,8 +198,11 @@ def discover_models(archive_directory, current_model, *, model_loader=_load_mode
             continue
         path = candidates[0].resolve()
         try:
+            artifact_hash = _sha256(path)
             loaded_model = model_loader(path)
             del loaded_model
+            if _sha256(path) != artifact_hash:
+                raise RuntimeError("Model changed during discovery")
         except Exception as error:
             rows.append(
                 {
@@ -191,7 +214,7 @@ def discover_models(archive_directory, current_model, *, model_loader=_load_mode
                 }
             )
             continue
-        artifact = ModelArtifact(name, path, _sha256(path))
+        artifact = ModelArtifact(name, path, artifact_hash)
         artifacts.append(artifact)
         rows.append(
             {
@@ -252,7 +275,7 @@ def evaluate_standard_model(
     entries = load_evaluation_manifest(evaluation_suite, limit=limit)
     subset = Path(work_directory) / "fixed_suite"
     _materialize_evaluation_subset(evaluation_suite, entries, subset)
-    trainer = _evaluation_trainer(_load_model(artifact.path))
+    trainer = _evaluation_trainer(_load_frozen_model(artifact))
     config = CurriculumConfig(iterations=1, training_games_per_batch=1)
     runner = BalancedCurriculumRunner(
         trainer,
@@ -500,8 +523,8 @@ def evaluate_head_to_head_pair(
         for entry in load_evaluation_manifest(evaluation_suite, limit=limit)
         if entry["name"] not in skipped_states
     )
-    current_model = _load_model(current_artifact.path)
-    archived_model = _load_model(archived_artifact.path)
+    current_model = _load_frozen_model(current_artifact)
+    archived_model = _load_frozen_model(archived_artifact)
     try:
         trainer_class = HEAD_TO_HEAD_TRAINERS[selection_mode]
     except KeyError as error:
