@@ -185,7 +185,9 @@ class ObservationEncoder:
         route_reward_history_start = paid_action_history_start + self.PAID_ACTION_HISTORY_SIZE
         features[player_start:city_start] = self._player_features(game, relative_players)
         self._write_dynamic_city_features(features, city_start, game, owner_ids)
-        self._write_dynamic_route_features(features, route_start, game, owner_ids)
+        route_facts = self._write_dynamic_route_features(
+            features, route_start, game, owner_ids, relative_players[0], legal_actions
+        )
         self._write_dynamic_optional_features(features, optional_start, game, owner_ids)
         features[workflow_start:move_snapshot_start] = self._workflow_features(
             game, relative_players[0], owner_ids
@@ -199,9 +201,7 @@ class ObservationEncoder:
         features[route_reward_history_start : self.ROUTE_FACTS_START] = (
             self._route_reward_history_features(game)
         )
-        features[self.ROUTE_FACTS_START : self.SEAT_FACTS_START] = self._route_facts(
-            game, relative_players[0], legal_actions
-        )
+        features[self.ROUTE_FACTS_START : self.SEAT_FACTS_START] = route_facts
         by_seat = dict(zip(game.players, public_seat_facts(game), strict=True))
         seat_facts = [value for player in relative_players for value in by_seat[player]]
         features[self.SEAT_FACTS_START : self.SEAT_FACTS_START + len(seat_facts)] = seat_facts
@@ -303,7 +303,17 @@ class ObservationEncoder:
                     self.PIECE_TYPE_TO_ID[office.owner_piece_shape],
                 )
 
-    def _write_dynamic_route_features(self, features, start, game, owner_ids):
+    def _write_dynamic_route_features(
+        self, features, start, game, owner_ids, observer, legal_actions
+    ):
+        """Write route and post features, collecting the public route facts in the same pass."""
+        legal_placement_slots = (
+            {action.post_slot for action in legal_actions if isinstance(action, PostInteraction)}
+            if game.turn_phase is TurnPhase.ACTIONS and observer is game.current_player
+            else set()
+        )
+        facts = [0] * self.ROUTE_FACTS_SIZE
+        post_slot = 0
         for route_index, route in enumerate(game.selected_map.routes):
             if len(route.posts) > self.MAX_POSTS_PER_ROUTE:
                 raise ValueError(
@@ -328,30 +338,20 @@ class ObservationEncoder:
                     f"{len(block_owners)}"
                 )
             features[base + 13 : base + 18] = block_owners + [0] * (5 - len(block_owners))
+            owned = vacant = placeable = 0
             for post_index, post in enumerate(route.posts):
                 post_base = base + 18 + post_index * 4
-                features[post_base + 2] = owner_ids.get(post.owner, 0)
+                owner = post.owner
+                features[post_base + 2] = owner_ids.get(owner, 0)
                 features[post_base + 3] = self.PIECE_TYPE_TO_ID[post.owner_piece_shape]
-
-    def _route_facts(self, game, observer, legal_actions):
-        legal_placement_slots = (
-            {action.post_slot for action in legal_actions if isinstance(action, PostInteraction)}
-            if game.turn_phase is TurnPhase.ACTIONS and observer is game.current_player
-            else set()
-        )
-        facts = [0] * self.ROUTE_FACTS_SIZE
-        post_slot = 0
-        for route_slot, route in enumerate(game.selected_map.routes):
-            owned = vacant = placeable = 0
-            for post in route.posts:
-                if not post.is_owned():
+                if owner is None:
                     vacant += 1
                     placeable += post_slot in legal_placement_slots
-                elif post.owner is observer:
+                elif owner is observer:
                     owned += 1
                 post_slot += 1
-            start = route_slot * 3
-            facts[start : start + 3] = owned, vacant, placeable
+            fact_start = route_index * 3
+            facts[fact_start : fact_start + 3] = owned, vacant, placeable
         return facts
 
     def _write_dynamic_optional_features(self, features, start, game, owner_ids):

@@ -28,6 +28,15 @@ class ExhaustiveActionValidationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return validate_action_state(game)
 
+    def test_conservation_diagnostic_precedes_later_owner_missing_shape(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.players[0].personal_supply_squares += 1
+        post = game.selected_map.routes[0].posts[0]
+        post.owner = game.players[1]
+        del post.owner_piece_shape
+        with self.assertRaisesRegex(GameInvariantError, "player 1 trader conservation failed: 28"):
+            validate_game(game)
+
     def test_normal_actions_income_mask_codec_and_execution_agree(self):
         game = create_headless_game(2, 3, seed=124)
         result = self.validate_quietly(game)

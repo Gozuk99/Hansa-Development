@@ -143,6 +143,8 @@ def mask_post_action(game):
     total_supply = supply_squares + supply_circles
     move_feasibility = None
     displacement_feasibility = {}
+    # Placement already requires a nearest target; fallback pickup may be elsewhere.
+    displacement_targets = set(game.all_empty_posts) if game.waiting_for_displaced_player else ()
 
     post_idx = 0
     for route in game.selected_map.routes:
@@ -160,7 +162,7 @@ def mask_post_action(game):
                     # actual shape becomes the placement requirement.
                     post_tensor[post_idx] = 1
                     post_tensor[MAX_POSTS + post_idx] = 1
-                else:
+                elif post in displacement_targets:
                     for available_shape in ("square", "circle"):
                         if can_place_displacement_piece(game, post, available_shape):
                             shape_offset = MAX_POSTS if available_shape == "circle" else 0
