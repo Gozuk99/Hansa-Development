@@ -53,9 +53,7 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
         expected = tuple(
             sorted(
                 (route, marker[:2])
-                for route, marker in (
-                    item.split("=") for item in parsed.headers["Markers"].split()
-                )
+                for route, marker in (item.split("=") for item in parsed.headers["Markers"].split())
             )
         )
         self.assertEqual(game.starter_markers, expected)
