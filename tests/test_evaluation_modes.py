@@ -14,32 +14,24 @@ class EvaluationModesTests(TestCase):
         pygame.font.init()
         self.addCleanup(pygame.display.quit)
 
-    def test_modes_cycle_through_actual_window_events_without_touching_play(self):
+    def test_scores_and_outlook_stay_visible_when_old_shortcuts_are_pressed(self):
         game = GameConfiguration(seed=124).create_game()
         window = GameWindow(game, fresh_game=True)
         before = (tuple(window.legal_actions()), game.rng.getstate())
-        observed_modes = []
-        present = window.display.present
-
-        def record_mode():
-            present()
-            observed_modes.append((window.show_score_panel, window.show_outlook))
-
         key = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_v)
+        old_score_key = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p)
         quit_event = pygame.event.Event(pygame.QUIT)
         with (
-            patch.object(window.display, "present", side_effect=record_mode),
-            patch("pygame.event.get", side_effect=[[key]] * 4 + [[quit_event]]),
+            patch(
+                "pygame.event.get",
+                side_effect=[[old_score_key], [key], [old_score_key], [key], [quit_event]],
+            ),
             patch("drawing.game_window.draw_win_odds") as draw_outlook,
             patch.object(window, "score_panel_lines", wraps=window.score_panel_lines) as details,
         ):
             window.run()
-        self.assertEqual(
-            observed_modes,
-            [(False, True), (True, True), (False, False), (True, False), (False, True)],
-        )
-        self.assertEqual(draw_outlook.call_count, 3)
-        self.assertEqual(details.call_count, 2)
+        self.assertEqual(draw_outlook.call_count, 5)
+        self.assertEqual(details.call_count, 5)
         self.assertEqual(before, (tuple(window.legal_actions()), game.rng.getstate()))
         self.assertEqual(window.screen.get_offset(), (WIN_ODDS_WIDTH, 0))
 
@@ -48,7 +40,6 @@ class EvaluationModesTests(TestCase):
 
         game = GameConfiguration(seed=124).create_game()
         window = GameWindow(game)
-        window.show_score_panel = True
 
         def advance_game():
             if not game.game_end:

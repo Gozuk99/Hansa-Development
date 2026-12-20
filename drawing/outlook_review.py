@@ -61,22 +61,26 @@ def compare_outlook(game, snapshot):
 
 
 def draw_outlook_review(canvas, font, comparison, *, left, top):
-    """Draw a 136 px wide scoreboard inside the caller's expanded panel."""
+    """Draw the paired review and return its selectable rows."""
     ink = (30, 25, 20)
 
     def label(text, x, y):
         canvas.blit(font.render(text, True, ink), (left + x, top + y))
 
-    label("Last vs. final", 9, 0)
+    label("Previous outlook vs. final points", 9, 0)
     label(comparison.prior_heading, 9, 20)
-    label("Last", 53, 40)
-    label("Final", 91, 40)
+    label("Previous", 157, 40)
+    label("Final", 226, 40)
+    targets = []
     for index, row in enumerate(comparison.rows):
         y = 62 + index * 23
+        rect = pygame.Rect(left + 5, top + y, 270, 21)
+        targets.append((rect, row.seat - 1))
         if row.won:
-            pygame.draw.rect(canvas, (223, 215, 185), (left + 5, top + y, 125, 21))
+            pygame.draw.rect(canvas, (223, 215, 185), rect)
         pygame.draw.rect(canvas, row.color, (left + 9, top + y + 3, 11, 13))
-        color = COLOR_NAMES.get(row.color, f"P{row.seat}")
-        label(color[:3].title(), 24, y)
-        label(row.prior, 53, y)
-        label(str(row.final_score), 91, y)
+        color = COLOR_NAMES[row.color].title()
+        label(f"Player {row.seat} · {color}", 24, y)
+        label(row.prior, 157, y)
+        label(str(row.final_score), 226, y)
+    return targets

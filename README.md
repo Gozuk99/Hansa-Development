@@ -110,14 +110,15 @@ AI and headless play. Custom Income splits without a codec index are validated
 directly by the engine. When multiple routes or outcomes share a location, the
 click position selects among them.
 
-Press `P` to toggle the optional score panel. It shows each seat's projected
+The score panel is always visible. Click a player to see their breakdown.
+It shows each seat's projected
 score from public information. Press the seat number to inspect its breakdown.
 Hidden Mission Card points are excluded until the official final totals are
-available. Press `V` to cycle between the outlook bar, both displays, neither,
-and the score panel alone. These displays do not interpret move scores as win
-probabilities.
+available. The left sidebar always shows the board outlook or final points.
+The outlook does not interpret move scores as win probabilities.
 
-**Suggest Move** lists up to three distinct legal choices. Equivalent posts on
+**Suggested moves** automatically lists up to three distinct legal choices for
+human decisions when a trusted model is available. Equivalent posts on
 a route count as one choice, scored by averaging their finite model scores. The
 suggestion names the best-scored post in that group. Model preference is a share
 across all scored choices, not a chance of winning. It uses a fixed scale of

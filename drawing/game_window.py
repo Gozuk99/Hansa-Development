@@ -46,17 +46,10 @@ from game.structured_actions import (
 )
 from game.turn_state import TurnPhase
 from game.win_rollout import LiveRollouts
-from map_data.constants import TAN
+from map_data.constants import COLOR_NAMES, TAN
 from training.practice_positions import PRACTICE_STAGES, save_practice_position
 
 CONTEXT_ROWS = 9
-
-EVALUATION_MODES = (
-    ("Outlook only", False, True),
-    ("Both", True, True),
-    ("Hidden", False, False),
-    ("Score only", True, False),
-)
 
 
 class GameWindow:
@@ -103,13 +96,18 @@ class GameWindow:
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
         self.learning_rect = pygame.Rect(0, 0, 0, 0)
         self.htn_status = ""
-        self.suggest_rect = pygame.Rect(0, 0, 0, 0)
         self.suggestion = ()
         self.suggestion_model = None
         self.layout = None
-        self.show_score_panel = False
-        self.show_outlook = True
-        self.score_panel_seat = 0
+        self.score_panel_seat = next(
+            (
+                index
+                for index, player in enumerate(game.players)
+                if getattr(player, "control", PlayerControl.HUMAN).is_human
+            ),
+            0,
+        )
+        self.score_rows = []
 
     def _apply_action(self, index, *, hold_human_income=False):
         game = self.game
@@ -150,6 +148,7 @@ class GameWindow:
         )
 
     def _record_action(self, event):
+        self.suggestion = ()
         self.opening_odds = False
         self.live_rollouts.changed()
         if self._htn_actions is not None:
@@ -214,12 +213,15 @@ class GameWindow:
                 (self.save_rect.right + 8, self.save_rect.y + 5),
             )
 
-        self.suggest_rect = pygame.Rect(0, 0, 0, 0)
-        if actions and control.is_human and not self.game.game_end:
-            self.suggest_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
-            pygame.draw.rect(self.screen, (70, 110, 75), self.suggest_rect, border_radius=5)
-            label = self.font.render("Suggest Move", True, (255, 255, 255))
-            self.screen.blit(label, label.get_rect(center=self.suggest_rect.center))
+        if self.game.game_end:
+            self.draw_suggestions(panel, ("Suggested moves: game over",))
+        elif not control.is_human:
+            self.draw_suggestions(
+                panel, (f"Suggested moves: Player {self.acting_player.order} is thinking",)
+            )
+        elif not actions:
+            self.draw_suggestions(panel, ("Suggested moves: no legal moves",))
+        else:
             self.draw_suggestions(panel)
 
         self.practice_rect = pygame.Rect(0, 0, 0, 0)
@@ -229,7 +231,7 @@ class GameWindow:
             and not self.game.game_end
             and self.game.turn_phase == TurnPhase.ACTIONS
         ):
-            self.practice_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
+            self.practice_rect = pygame.Rect(panel.x + 10, panel.y + 434, 130, 26)
             self.draw_choice_button(self.practice_rect, "Use for training")
         if self.practice_status and not self.game.game_end:
             status = fit_text(self.font, self.practice_status, panel.width - 20)
@@ -263,10 +265,11 @@ class GameWindow:
             panel, actions if control.is_human and not self.income_picker.is_open else ()
         )
 
-    def draw_suggestions(self, panel):
+    def draw_suggestions(self, panel, lines=None):
         width = panel.width - 20
         font = self.font
-        lines = self.suggestion
+        if lines is None:
+            lines = self.suggestion
         spacing = 18
         if any(" · " in line and font.size(line)[0] > width for line in lines):
             # Three suggestions can each use two compact lines between the choices and Save.
@@ -330,17 +333,6 @@ class GameWindow:
             return phase in (TurnPhase.BUY_TILE_PAYMENT, TurnPhase.INCOME_FAVOUR_RESPONSE)
         return isinstance(action, RouteInteraction) and phase == TurnPhase.PLACE_ADJACENT_ROUTE
 
-    def evaluation_mode(self):
-        return next(
-            index
-            for index, (_, score, outlook) in enumerate(EVALUATION_MODES)
-            if (score, outlook) == (self.show_score_panel, self.show_outlook)
-        )
-
-    def cycle_evaluation_mode(self):
-        next_index = (self.evaluation_mode() + 1) % len(EVALUATION_MODES)
-        _, self.show_score_panel, self.show_outlook = EVALUATION_MODES[next_index]
-
     def score_panel_lines(self):
         game = self.game
         details = score_details(game)
@@ -353,11 +345,11 @@ class GameWindow:
             ]
         )
         lines.extend(
-            f"Player {player.order}: {row.total}"
+            f"Player {player.order} · {COLOR_NAMES[player.color].title()}: {row.total}"
             for player, row in zip(game.players, details, strict=True)
         )
         player = game.players[self.score_panel_seat]
-        lines.append(f"Details: Player {player.order} (keys 1–{len(game.players)})")
+        lines.append(f"Details: Player {player.order} · {COLOR_NAMES[player.color].title()}")
         categories = details[self.score_panel_seat].categories
         lines.extend(f"  {category}: {points}" for category, points in categories.items())
         network = categories.get("Largest Network Points", 0)
@@ -366,25 +358,15 @@ class GameWindow:
         return lines
 
     def draw_score_panel(self, estimate=None):
-        lines = (
-            ["P: Hide score panel", *self.score_panel_lines()]
-            if self.show_score_panel
-            else ["P: Show score panel"]
-        )
-        lines.insert(0, f"V: Cycle views ({EVALUATION_MODES[self.evaluation_mode()][0]})")
-        if self.show_outlook:
-            if self.game.game_end:
-                hint = "Bar: final points"
-            elif estimate is not None and estimate.finish is not None:
-                hint = "Bar: final points if this turn wins"
-            else:
-                hint = "Bar: outlook (even = 1.0)"
-            lines.insert(1, hint)
-        review = (
-            compare_outlook(self.game, self.last_outlook)
-            if self.game.game_end and self.show_score_panel and self.show_outlook
-            else None
-        )
+        self.score_rows.clear()
+        if self.game.game_end:
+            hint = "Left sidebar: final points"
+        elif estimate is not None and estimate.finish is not None:
+            hint = "Left sidebar: points if this turn wins"
+        else:
+            hint = "Left sidebar: outlook (even = 1.0)"
+        lines = [hint, "Click a player for details", *self.score_panel_lines()]
+        review = compare_outlook(self.game, self.last_outlook) if self.game.game_end else None
         spacing = self.font.get_linesize()
         text_height = len(lines) * spacing + 16
         review_height = 70 + 23 * len(review.rows) if review else 0
@@ -393,14 +375,34 @@ class GameWindow:
         )
         pygame.draw.rect(self.screen, (245, 238, 218), panel)
         pygame.draw.rect(self.screen, (45, 38, 30), panel, 2)
+        seat_start = 3 + int(not self.game.game_end)
         for index, line in enumerate(lines):
-            line = fit_text(self.font, line, panel.width - 20)
-            text = self.font.render(line, True, (30, 25, 20))
-            self.screen.blit(text, (panel.x + 10, panel.y + 8 + index * spacing))
+            x, y = panel.x + 10, panel.y + 8 + index * spacing
+            seat = index - seat_start
+            if 0 <= seat < len(self.game.players):
+                rect = pygame.Rect(panel.x + 5, y, panel.width - 10, spacing)
+                self.score_rows.append((rect, seat))
+                if seat == self.score_panel_seat:
+                    pygame.draw.rect(self.screen, (221, 208, 174), rect)
+                pygame.draw.rect(
+                    self.screen, self.game.players[seat].color, (x, y + 2, 12, spacing - 4)
+                )
+                x += 18
+            line = fit_text(self.font, line, panel.right - x - 10)
+            self.screen.blit(self.font.render(line, True, (30, 25, 20)), (x, y))
         if review is not None:
-            draw_outlook_review(
-                self.screen, self.font, review, left=panel.x, top=panel.y + text_height
+            self.score_rows.extend(
+                draw_outlook_review(
+                    self.screen, self.font, review, left=panel.x, top=panel.y + text_height
+                )
             )
+
+    def select_score_row(self, point):
+        for rect, seat in self.score_rows:
+            if rect.collidepoint(point):
+                self.score_panel_seat = seat
+                return True
+        return False
 
     def _rank_legal_actions(self, model, legal_actions):
         state = public_game_state(self.observation_encoder, self.game, self.acting_player).float()
@@ -441,7 +443,10 @@ class GameWindow:
                     try:
                         model_path = ai_model_path()
                     except ValueError:
-                        self.suggestion = ("Install trusted hansa_nn_model.pth",)
+                        self.suggestion = (
+                            "Suggested moves unavailable",
+                            "Add hansa_nn_model.pth to Hansa.",
+                        )
                         return
                     model = HansaNN()
                     model.load_model(model_path)
@@ -452,7 +457,7 @@ class GameWindow:
                 if math.isfinite(score)
             }
             if not scores:
-                self.suggestion = ("No finite suggestion scores",)
+                self.suggestion = ("Suggested moves: no finite scores",)
                 return
             groups = unmasked_action_groups(self.game, tuple(scores))
             group_scores = group_mean_scores(scores, groups)
@@ -460,7 +465,7 @@ class GameWindow:
             best = max(group_scores)
             weights = [math.exp((score - best) / 10.0) for score in group_scores]
             total = math.fsum(weights)
-            lines = ["Model preference (not win odds)"]
+            lines = ["Suggested moves (not win odds)"]
             for group_index in rank_group_positions(group_scores, 3):
                 action = max(groups[group_index], key=scores.__getitem__)
                 percent = 100 * weights[group_index] / total
@@ -468,7 +473,7 @@ class GameWindow:
                 lines.append(f"{share}: {action_label(action, self.game)}")
             self.suggestion = tuple(lines)
         except Exception:
-            self.suggestion = ("Couldn't use the suggestion model",)
+            self.suggestion = ("Suggested moves: model could not run",)
 
     def save_current_game(self):
         try:
@@ -804,9 +809,6 @@ class GameWindow:
         return max(routes, key=alignment)
 
     def draw_evaluation(self):
-        if not self.show_outlook:
-            self.display.canvas.fill(TAN, (0, 0, WIN_ODDS_WIDTH, self.height))
-            return None
         status, estimate = "unavailable", None
         if not self.opening_odds and not self.game.game_end:
             status, estimate = self.live_rollouts.poll(self.game)
@@ -834,6 +836,8 @@ class GameWindow:
                 self._apply_action(GREEN_CITY_SKIP_INDEX)
                 actions = self.legal_actions()
             control = getattr(self.acting_player, "control", PlayerControl.HUMAN)
+            if control.is_human and actions and not self.game.game_end and not self.suggestion:
+                self.suggest_move(actions)
             self.screen.fill(TAN)
             self.layout = redraw_window(self.screen, self.game, actions)
             self.draw_turn_panel(actions)
@@ -856,16 +860,16 @@ class GameWindow:
                     break
                 elif event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_v:
-                    self.cycle_evaluation_mode()
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
-                    self.show_score_panel = not self.show_score_panel
-                elif (
-                    event.type == pygame.KEYDOWN
-                    and self.show_score_panel
-                    and pygame.K_1 <= event.key < pygame.K_1 + len(self.game.players)
+                elif event.type == pygame.KEYDOWN and pygame.K_1 <= event.key < pygame.K_1 + len(
+                    self.game.players
                 ):
                     self.score_panel_seat = event.key - pygame.K_1
+                elif (
+                    event.type == pygame.MOUSEBUTTONUP
+                    and event.button == 1
+                    and self.select_score_row(self.map_position(event.pos))
+                ):
+                    continue  # A score row changes the view, never the board.
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
                     and event.button == 1
@@ -919,9 +923,6 @@ class GameWindow:
                         self.save_practice_position()
                         page_changed = True  # Ignore queued gameplay clicks after the dialog.
                         continue
-                    if event.button == 1 and self.suggest_rect.collidepoint(position):
-                        self.suggest_move(actions)
-                        continue
                     if event.button == 1:
                         page = next(
                             (
@@ -942,9 +943,6 @@ class GameWindow:
                         else:
                             self._apply_action(action)
                         action_applied = True
-
-            if action_applied:
-                self.suggestion = ()
 
             if running and not control.is_human and not self.game.game_end and actions:
                 self._apply_action(self.choose_ai_action(actions))

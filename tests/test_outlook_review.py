@@ -58,7 +58,7 @@ class OutlookReviewTests(TestCase):
         self.assertEqual([row.won for row in comparison.rows], [True, True, False])
 
         pygame.font.init()
-        canvas = pygame.Surface((136, 200))
+        canvas = pygame.Surface((280, 200))
         draw_outlook_review(canvas, pygame.font.Font(None, 16), comparison, left=0, top=0)
         self.assertEqual(canvas.get_at((10, 66))[:3], BLUE)
         self.assertEqual(canvas.get_at((6, 63))[:3], (223, 215, 185))
