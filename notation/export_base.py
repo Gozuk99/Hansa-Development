@@ -22,7 +22,7 @@ from game.turn_state import TurnPhase
 from notation.export_favours import FavourChoices, favour_state, set_initial_favours
 from notation.export_markers import OrdinaryMarkerChoices
 from notation.htn import HTNError, parse
-from notation.recorded_action import exact_income_counts
+from notation.recorded_action import exact_income_counts, is_recorded_green_city_skip
 from notation.replay import _ABILITY, replay
 from notation.setup import BOARDS, MARKERS, board_addresses, city_code
 
@@ -177,7 +177,7 @@ class _PermanentClaim:
                 self.placements.append(placement)
         elif not (
             action == ControlInteraction(0)
-            and (self.marker == "MoveAny2" or game.pending_britannia_place2)
+            and (self.marker in {"MoveAny2", "ClaimGreenCity"} or game.pending_britannia_place2)
         ):
             raise HTNError(f"Unsupported follow-up for permanent marker {self.marker}")
         return None
@@ -337,7 +337,8 @@ def export_base_game(record, *, initial_favours=None):
             raise HTNError(f"Invalid action index at decision {number}: {index}") from error
         if exact and exact not in game.ordinary_income_choices():
             raise HTNError(f"Exact Income at decision {number} is not legal")
-        if exact is None and action not in game.get_legal_actions():
+        skipped_green = is_recorded_green_city_skip(game, index)
+        if exact is None and not skipped_green and action not in game.get_legal_actions():
             raise HTNError(f"Decision {number} is not legal")
         phase = game.turn_phase
         turn = game.turn_number
@@ -446,6 +447,8 @@ def export_base_game(record, *, initial_favours=None):
         squares, circles = actor.general_stock_squares, actor.general_stock_circles
         if exact:
             game.apply_exact_income(*exact)
+        elif skipped_green:
+            game.decline_green_city_bonus()
         else:
             game.apply_structured_action(action)
         if additional_office:
