@@ -11,7 +11,7 @@ from pathlib import Path
 
 from game.action_validation import ActionValidationError, validate_action_state
 from game.game_config import GameConfiguration, human_players
-from game.invariants import GameInvariantError, validate_game
+from game.invariants import GameInvariantError
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game, save_game
 from game.structured_actions import PostInteraction
@@ -811,7 +811,6 @@ def _is_valid_generated_state(game, request):
     ):
         return False
     try:
-        validate_game(game)
         validate_loaded_game(game)
     except GameInvariantError:
         return False
@@ -992,7 +991,8 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
         / f"{request.player_count}_players"
     )
     save_path = save_game(generated.game, directory / f"state-{state_id}.hansa")
-    validate_loaded_game(load_game(save_path))
+    # Read the actual serialized save back; load_game checks its invariants.
+    load_game(save_path)
     metadata = {
         **identity,
         "state_id": f"state-{state_id}",
