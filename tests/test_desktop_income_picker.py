@@ -90,7 +90,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
         marker = DEFAULT_ACTION_CODEC.encode(
             BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
         )
-        for clicks, expected in (([576], (3, 0)), (["open", (1, 0), "take"], (1, 0))):
+        for clicks, expected in (([576], (3, 0)), (["open", (1, 0), "take"], (1, 0)), (None, None)):
             with self.subTest(clicks=clicks):
                 window = self.make_window()
                 game = window.game
@@ -106,6 +106,12 @@ class DesktopIncomePickerTests(unittest.TestCase):
                 post.claim(opponent, "square")
                 opponent.personal_supply_squares -= 1
                 actor.bonus_markers.append(BonusMarker("Move3"))
+
+                if clicks is None:
+                    window._apply_action(576)
+                    self.assertIs(game.current_player, opponent)
+                    self.assertEqual(window._htn_actions, [576])
+                    continue
 
                 self.click_sequence(window, clicks)
 
@@ -135,8 +141,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
             legacy = Path(directory) / "legacy.hansa"
             legacy_window = self.make_window(map_num=1)
             for action in record.action_trace[:44]:
-                legacy_window.game.apply_action(action)
-                legacy_window._htn_actions.append(action)
+                legacy_window._apply_action(action)
             with patch("drawing.game_window.choose_save_file", return_value=legacy):
                 legacy_window.save_current_game()
             advanced = load_game(legacy, restore_ai_model=False, restore_desktop_htn=True)
