@@ -345,7 +345,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             window.game = run.replay_record().replay()
             window._htn_actions = None
             window.export_completed_htn()
-            self.assertIn("fresh standard game", window.htn_status)
+            self.assertEqual(window.htn_status, "No verified move history to export")
 
             marker = DEFAULT_ACTION_CODEC.encode(
                 BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])

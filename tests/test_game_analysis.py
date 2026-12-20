@@ -162,9 +162,15 @@ class GameAnalysisTests(unittest.TestCase):
                     patch.object(pygame.font, "Font", side_effect=record_font),
                 ):
                     game_analysis.render_heat_board(archive, scope, view_map=3, view_seats=5)
+                labels = [call.args[0] for font in fonts for call in font.render.call_args_list]
+                self.assertIn(f"Average final score: {score}.", labels)
                 self.assertIn(
-                    f"Average final score: {score}.",
-                    [call.args[0] for font in fonts for call in font.render.call_args_list],
+                    f"{games} of 3 verified games match this view; {events} displacements.",
+                    labels,
+                )
+                self.assertIn(
+                    "Skipped in full scan: 0 other exclusions; 0 unfinished; 0 duplicates.",
+                    labels,
                 )
                 self.assertEqual(
                     sum(call.args[1] == (215, 48, 66) for call in draw.call_args_list), rings
