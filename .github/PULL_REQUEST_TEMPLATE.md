@@ -1,6 +1,7 @@
 ## Linked Issue
 
-Closes #
+Use `Closes #123` only if this PR completes the issue. Use `Refs #123`
+for partial work, or write "None" for an untracked change.
 
 ## Summary
 
@@ -8,10 +9,8 @@ Describe what changed and why.
 
 ## Validation
 
-- [ ] `python tools/validate_pr.py` passes
-- [ ] Unit and integration tests pass
-- [ ] Formatting passes
-- [ ] Linting passes
+- [ ] `python tools/validate_pr.py` passes (syntax, lint, changed-file formatting, and tests)
+- [ ] GitHub checks passed on the current PR head
 - [ ] Type checks pass, where configured
 - [ ] Manual smoke test completed, where appropriate
 
