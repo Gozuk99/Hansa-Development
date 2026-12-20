@@ -30,6 +30,7 @@ from game.structured_actions import (
     TileInteraction,
 )
 from game.turn_state import TurnPhase
+from map_data.constants import COLOR_NAMES
 
 BONUS_MARKER_LABELS = dict(
     zip(
@@ -120,15 +121,7 @@ def action_label(index: int, game=None) -> str:
     """Describe one action index using its decoded structured interaction."""
     action = DEFAULT_ACTION_CODEC.decode(index)
     if isinstance(action, PostInteraction):
-        shape = action.shape.value.title()
-        if game is not None:
-            post_slot = action.post_slot
-            for route in game.selected_map.routes:
-                if post_slot < len(route.posts):
-                    first, second = (city.name for city in route.cities)
-                    return f"{first}–{second} #{post_slot + 1}: {shape}"
-                post_slot -= len(route.posts)
-        return f"Post {action.post_slot}: {shape}"
+        return _post_action_label(action, game)
     if isinstance(action, RouteInteraction):
         return _route_action_label(action, game)
     if isinstance(action, IncomeInteraction):
@@ -161,7 +154,7 @@ def action_label(index: int, game=None) -> str:
             return f"Upgrade {upgrade.upgrade_type}"
         return f"Ability choice {action.ability_slot + 1}"
     if isinstance(action, ControlInteraction):
-        if game is not None and game.pending_britannia_place2:
+        if game is not None and (game.pending_britannia_place2 or game.green_city_bonus_active):
             return "Skip permanent bonus"
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:
             return "Finish displacement (decline optional pieces)"
@@ -173,6 +166,45 @@ def action_label(index: int, game=None) -> str:
             return f"Place optional {piece} before displaced piece"
         return "Select player supply"
     return f"Action {index}"
+
+
+def _post_action_label(action, game) -> str:
+    piece = action.shape.value
+    context = game.post_context(action.post_slot) if game is not None else None
+    if context is None:
+        return f"Post {action.post_slot}: {piece.title()}"
+    route, post = context
+    first, second = (city.name for city in route.cities)
+    route_name = f"{first}–{second}"
+    address = f"{route_name} #{route.posts.index(post) + 1}"
+    if game.waiting_for_bm_tribute_trading_post:
+        return f"Establish tribute · {route_name}"
+    if game.waiting_for_bm_block_trade_route:
+        return f"Block route · {route_name}"
+    if post.owner is not None:
+        if (
+            post.owner is game.current_player
+            or game.waiting_for_displaced_player
+            or game.waiting_for_bm_move3
+            or game.waiting_for_bm_move_any_2
+        ):
+            held_piece = "merchant" if post.owner_piece_shape == "circle" else "trader"
+            return f"Pick up {held_piece} · {address}"
+        color = COLOR_NAMES[post.owner.color].replace("_", " ").title()
+        return f"Displace {color} with a {piece} · {address}"
+    if game.waiting_for_displaced_player:
+        displaced = game.displaced_player
+        displaced_piece = "merchant" if displaced.displaced_shape == "circle" else "trader"
+        if (
+            not displaced.played_displaced_shape
+            and not displaced.use_optional_displaced_shape
+            and piece == displaced_piece
+        ):
+            return f"Relocate displaced {piece} · {address}"
+        return f"Place extra {piece} · {address}"
+    if game.current_player.holding_pieces:
+        return f"Move {piece} here · {address}"
+    return f"Place {piece} · {address}"
 
 
 def _income_action_label(action, game) -> str:
