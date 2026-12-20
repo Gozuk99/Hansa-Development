@@ -41,9 +41,52 @@ _OPTIONS = (
             ("displacements", "Displacements"),
             ("claims", "Route claims"),
             ("winner_cities", "Winner city control"),
+            ("winner_first_routes", "Winner first route action"),
         ),
     ),
 )
+_TILE_CHOICES = (
+    ("DA", "Displace anywhere"),
+    ("XA", "+1 action"),
+    ("IT", "Income on others' Income"),
+    ("DC", "Extra displaced piece"),
+    ("CS", "4 pts per owned city"),
+    ("AS", "7 pts per max ability"),
+)
+
+
+def _archive_options(archive):
+    marker_options = []
+    for marker, field, title in (
+        ("AP", "starter_ap", "Starting Place Adjacent"),
+        ("M3", "starter_m3", "Starting Move 3"),
+        ("EX", "starter_ex", "Starting Swap Office"),
+    ):
+        routes = sorted(
+            {
+                (game.map_num, route)
+                for game in archive.games
+                for route, code in game.starter_markers or ()
+                if code == marker
+            }
+        )
+        marker_options.append(
+            (
+                field,
+                title,
+                ((None, "Any"), *((value, f"Map {value[0]}: {value[1]}") for value in routes)),
+            )
+        )
+    return (
+        *_OPTIONS,
+        *marker_options,
+        ("offered_tile", "Starting tile offered", ((None, "Any"), *_TILE_CHOICES)),
+        (
+            "purchased_tile",
+            "Tile purchased",
+            ((None, "Any"), ("none", "None bought"), *_TILE_CHOICES),
+        ),
+    )
 
 
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
@@ -77,9 +120,13 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         if not rates:
             summary = "No cities were controlled by winners in the matching games."
     else:
-        claims = metric == "claims"
-        events = "route claims" if claims else "displacements"
-        heat = archive.route_activity(board_filter, claims=claims)
+        if metric == "winner_first_routes":
+            events = "winner first route actions"
+            heat = archive.winner_first_route_activity(board_filter)
+        else:
+            claims = metric == "claims"
+            events = "route claims" if claims else "displacements"
+            heat = archive.route_activity(board_filter, claims=claims)
         matching, rates = heat.matching_games, heat.rates
         routes, _ = board_addresses(game)
         for _, route, share in rates:
@@ -90,6 +137,8 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
             if rates
             else f"No {events} in the matching games."
         )
+        if metric == "winner_first_routes" and rates:
+            summary = "Ring share: first ordinary placement or displacement by each winner."
     count_text = f"{matching} of {len(archive.games)} verified games match this view"
     if metric != "winner_cities":
         count_text += f"; {heat.total_events} {events}"
@@ -120,7 +169,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     return display
 
 
-def _draw_controls(display, scope, view, opened):
+def _draw_controls(display, scope, view, opened, archive, options=None):
     canvas = display.canvas
     width, height = canvas.get_size()
     panel = pygame.Rect(width - _SIDEBAR_WIDTH, 0, _SIDEBAR_WIDTH, height)
@@ -132,7 +181,9 @@ def _draw_controls(display, scope, view, opened):
     def label(text, x, y):
         canvas.blit(font.render(text, True, (255, 255, 255)), (x, y))
 
-    for index, (field, title, values) in enumerate(_OPTIONS):
+    if options is None:
+        options = _archive_options(archive)
+    for index, (field, title, values) in enumerate(options):
         y = 20 + index * 68
         value = view[field] if field in view else getattr(scope, field)
         filter_field = _VIEW_FILTERS.get(field)
@@ -151,8 +202,8 @@ def _draw_controls(display, scope, view, opened):
         if opened == field:
             for offset, (option, text) in enumerate(values, 1):
                 choices.append((rect.move(0, offset * rect.height), field, option, text))
-    label("Mission Cards: not verified", panel.x + 15, 438)
-    label("Promo markers: not verified", panel.x + 15, 467)
+    label("Mission Cards: not verified", panel.x + 15, 778)
+    label("Promo markers: not verified", panel.x + 15, 807)
     for rect, _, _, text in choices:
         canvas.fill((103, 94, 78), rect)
         pygame.draw.rect(canvas, (170, 151, 120), rect, width=1)
@@ -164,8 +215,9 @@ def play_view(archive, scope, *, view_map, view_seats):
     view = {"view_map": view_map, "view_seats": view_seats, "metric": "displacements"}
     display = render_heat_board(archive, scope, **view)
     opened = None
+    options = _archive_options(archive)
     while True:
-        labels, choices = _draw_controls(display, scope, view, opened)
+        labels, choices = _draw_controls(display, scope, view, opened, archive, options)
         display.present()
         event = pygame.event.wait()
         if event.type == pygame.QUIT or (
@@ -183,6 +235,12 @@ def play_view(archive, scope, *, view_map, view_seats):
                     view[field] = option
                 else:
                     scope = replace(scope, **{field: option})
+                    if (
+                        field in ("starter_ap", "starter_m3", "starter_ex")
+                        and option is not None
+                        and scope.map_num is None
+                    ):
+                        view["view_map"] = option[0]
                 size = display.window.get_size()
                 display = render_heat_board(archive, scope, **view)
                 display.resize(size)
