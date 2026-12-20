@@ -681,8 +681,45 @@ class Game:
 
         return largest_network
 
+    def _largest_network_sizes(self):
+        """Count each seat's largest office-weighted component for this position."""
+        sizes = {}
+        cities_by_player = {player: {} for player in self.players}
+        for city in self.selected_map.cities:
+            counts = Counter(office.controller for office in city.offices)
+            for player, count in counts.items():
+                if player in cities_by_player:
+                    cities_by_player[player][city] = count
+        for player, counts in cities_by_player.items():
+            largest = 0
+            seen = set()
+            for city in counts:
+                if city in seen:
+                    continue
+                pending = [city]
+                component = {city}
+                size = 0
+                while pending:
+                    current = pending.pop()
+                    size += counts[current]
+                    for route in current.routes:
+                        for neighbor in route.cities:
+                            if neighbor in counts and neighbor not in component:
+                                component.add(neighbor)
+                                pending.append(neighbor)
+                seen.update(component)
+                largest = max(largest, size)
+            sizes[player] = largest
+        return sizes
+
     def projected_score_breakdown(
-        self, player, britannia_region_points=None, *, include_missions=True, controlled_cities=None
+        self,
+        player,
+        britannia_region_points=None,
+        *,
+        include_missions=True,
+        controlled_cities=None,
+        largest_network=None,
     ):
         """Calculate one player's authoritative score if the game ended now."""
         if britannia_region_points is None:
@@ -714,13 +751,16 @@ class Game:
             4 if self.FourPtsPerOwnedCityOwner == player else 2
         )
 
+        if largest_network is None:
+            largest_network = self.calculate_largest_network(player)
+
         breakdown = {
             "Initial Points": player.score,
             "Ability Points": ability_points,
             "Bonus Marker Points": self.get_bonus_marker_points(total_bms),
             "Special Prestige Points": special_prestige_points,
             "City Control Points": city_control_points,
-            "Largest Network Points": self.calculate_largest_network(player) * player.keys,
+            "Largest Network Points": largest_network * player.keys,
             "Britannia Region Points": britannia_region_points.get(player, 0),
         }
         if include_missions and self.use_mission_cards and player.mission_card:
@@ -733,10 +773,14 @@ class Game:
         controlled_cities = Counter(
             city.determine_controller() for city in self.selected_map.cities
         )
+        network_sizes = self._largest_network_sizes()
         return tuple(
             sum(
                 self.projected_score_breakdown(
-                    player, britannia, controlled_cities=controlled_cities[player]
+                    player,
+                    britannia,
+                    controlled_cities=controlled_cities[player],
+                    largest_network=network_sizes[player],
                 ).values()
             )
             for player in self.players
