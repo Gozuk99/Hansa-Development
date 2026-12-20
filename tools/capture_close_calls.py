@@ -35,6 +35,7 @@ from training.evaluation_records import load_evaluation_record_with_digest  # no
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import (  # noqa: E402
     PRACTICE_STAGES,
+    RetiredPracticePositionError,
     message_neutral_position_key,
     retire_practice_position,
     save_close_call_practice,
@@ -619,7 +620,9 @@ def show_capture(folder):
 
 
 def capture_practice(args, inputs, model, model_sha256):
-    summary = dict(examined=0, positions_scored=0, ineligible=0, not_close=0, duplicate=0, saved=0)
+    summary = dict(
+        examined=0, positions_scored=0, ineligible=0, not_close=0, duplicate=0, retired=0, saved=0
+    )
     seen = set()
     for game, document in inputs:
         if summary["saved"] >= args.max_states:
@@ -648,18 +651,22 @@ def capture_practice(args, inputs, model, model_sha256):
             summary["not_close"] += 1
             continue
         stage = selected_stage or "late"
-        _, created = save_close_call_practice(
-            game,
-            document,
-            stage=stage,
-            discovery={
-                "engine_revision": args.engine_revision,
-                "model_sha256": model_sha256,
-                "max_q_gap": args.max_q_gap,
-                "late_game_reasons": reasons,
-                **ranking,
-            },
-        )
+        try:
+            _, created = save_close_call_practice(
+                game,
+                document,
+                stage=stage,
+                discovery={
+                    "engine_revision": args.engine_revision,
+                    "model_sha256": model_sha256,
+                    "max_q_gap": args.max_q_gap,
+                    "late_game_reasons": reasons,
+                    **ranking,
+                },
+            )
+        except RetiredPracticePositionError:
+            summary["retired"] += 1
+            continue
         summary["saved" if created else "duplicate"] += 1
     summary["inputs_skipped_at_input_limit"] = len(args.saves) - len(inputs)
     summary["loaded_inputs_skipped_at_save_limit"] = len(inputs) - summary["examined"]

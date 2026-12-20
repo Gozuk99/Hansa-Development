@@ -20,6 +20,10 @@ _SOURCES = ("manual", "close_calls", "upgrade_claims", "move_claims")
 _FORMAT = "hansa-practice-v1"
 
 
+class RetiredPracticePositionError(ValueError):
+    """An exact practice position has already been retired."""
+
+
 def message_neutral_position_key(game):
     """Compare loaded engine state and both RNGs, ignoring only message settings."""
     quiet = deepcopy(game)
@@ -102,7 +106,8 @@ def _publish(document, game, *, source, stage, root, discovery=None):
     retired = root / "retired" / target.relative_to(root)
     _require_unlinked(retired)
     if retired.exists():
-        raise ValueError("This exact practice position was retired")
+        load_practice_position(retired, root=root / "retired")
+        raise RetiredPracticePositionError("This exact practice position was retired")
     document["practice"] = {
         "format": _FORMAT,
         "source": source,

@@ -84,6 +84,70 @@ class PracticePositionTests(unittest.TestCase):
                     self.assertEqual(len(list(root.rglob("*.hansa"))), 1)
             self.assertEqual({path: path.read_bytes() for path in saves}, original)
 
+    def test_close_call_cli_skips_retired_positions_and_continues(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            root = folder / "training"
+            games = [GameConfiguration(seed=seed).create_game() for seed in (9011, 9012, 9013)]
+            saves = [save_game(game, folder / f"{game.seed}.hansa") for game in games]
+            model = FrozenQ(games[0])
+            model.output.fill_(0)
+            model.load_model = Mock()
+            model.eval = Mock()
+            weights = folder / "stub.pth"
+            weights.write_bytes(b"not a checkpoint")
+            options = [
+                "--trusted-non-eval-practice",
+                "--practice-stage",
+                "late",
+                "--engine-revision",
+                "a" * 40,
+                "--trusted-mature-model",
+                str(weights),
+                "--max-q-gap",
+                "0",
+                "--max-states",
+                "1",
+            ]
+            with (
+                patch("training.practice_positions.PRACTICE_ROOT", root),
+                patch("ai.ai_model.HansaNN", return_value=model),
+            ):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main([str(saves[0]), *options]), 0)
+                (active,) = (root / "close_calls/map1/3p").glob("*.hansa")
+                before = active.read_bytes()
+                retired = retire_practice_position(active, root=root)
+
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main([str(saves[0]), *options]), 0)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["retired"], 1)
+                self.assertEqual(report["saved"], 0)
+
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main([*map(str, saves), *options]), 0)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["retired"], 1)
+                self.assertEqual(report["saved"], 1)
+                self.assertEqual(report["examined"], 2)
+                self.assertEqual(report["positions_scored"], 2)
+                self.assertFalse(active.exists())
+                self.assertEqual(retired.read_bytes(), before)
+                self.assertEqual(len(list((root / "close_calls").rglob("*.hansa"))), 1)
+
+                retired.write_text("invalid snapshot", encoding="utf-8")
+                with (
+                    redirect_stderr(io.StringIO()) as errors,
+                    self.assertRaises(SystemExit) as failure,
+                ):
+                    main([str(saves[0]), str(saves[2]), *options])
+                self.assertEqual(failure.exception.code, 1)
+                self.assertIn("Capture stopped:", errors.getvalue())
+                self.assertFalse(active.exists())
+                self.assertEqual(len(list((root / "close_calls").rglob("*.hansa"))), 1)
+                self.assertEqual(retired.read_text(encoding="utf-8"), "invalid snapshot")
+
     def test_manual_round_trip_is_lazy_and_retirement_keeps_bytes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory) / "training"

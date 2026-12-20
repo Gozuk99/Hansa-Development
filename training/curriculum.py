@@ -679,6 +679,7 @@ class CurriculumRunner:
         self.progress_callback = progress_callback
         self.stop_after_evaluation_callback = stop_after_evaluation_callback
         self.stopped_after_evaluation = False
+        self._reported_generated_evaluation = False
         self._captured_errors = set()
         self._latest_descriptor = None
         saved = trainer.curriculum_state or {}
@@ -1737,6 +1738,12 @@ class CurriculumRunner:
                     for item in manifest
                 ]
             else:
+                if not self._reported_generated_evaluation:
+                    self._report(
+                        f"Warning: no fixed evaluation manifest at {manifest_path}. "
+                        "Using generated evaluation boards (suite version 0), not the fixed suite."
+                    )
+                    self._reported_generated_evaluation = True
                 evaluation_states = []
                 evaluation_set_sizes = {"mid_late_end": self.config.evaluation_games_per_batch}
                 evaluation_suite_version = 0
