@@ -7,7 +7,7 @@ from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
 from notation.htn import HTNError, parse
 from notation.replay import replay
-from notation.setup import city_code
+from notation.setup import TILES, city_code
 
 MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
@@ -26,6 +26,10 @@ class CompletedGame:
     final_scores: tuple[int, ...] = ()  # Ordered by HTN seat (seat 1 first).
     winner_seats: tuple[int, ...] = ()
     ending_seat: int | None = None
+    winner_first_routes: tuple[tuple[int, str, int], ...] = ()
+    starter_markers: tuple[tuple[str, str], ...] | None = None  # Route, marker code.
+    offered_tiles: tuple[str, ...] | None = None
+    purchased_tiles: tuple[tuple[int, str], ...] | None = None  # HTN seat, tile code.
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,11 @@ class GameFilter:
     map_num: int | None = None
     player_count: int | None = None
     tiles: bool | None = None
+    starter_ap: tuple[int, str] | None = None
+    starter_m3: tuple[int, str] | None = None
+    starter_ex: tuple[int, str] | None = None
+    offered_tile: str | None = None
+    purchased_tile: str | None = None
 
     def __post_init__(self):
         if self.map_num is not None and (
@@ -45,12 +54,58 @@ class GameFilter:
             raise ValueError("Choose 3, 4, or 5 players.")
         if self.tiles is not None and type(self.tiles) is not bool:
             raise ValueError("Use on or off for the tiles filter.")
+        for assignment in (self.starter_ap, self.starter_m3, self.starter_ex):
+            if assignment is not None and (
+                not isinstance(assignment, tuple)
+                or len(assignment) != 2
+                or type(assignment[0]) is not int
+                or assignment[0] not in (1, 2, 3)
+                or not isinstance(assignment[1], str)
+                or not assignment[1]
+            ):
+                raise ValueError("Choose a map and recorded starting marker route.")
+        if self.offered_tile is not None and (
+            type(self.offered_tile) is not str or self.offered_tile not in TILES
+        ):
+            raise ValueError("Choose a recorded starting tile.")
+        if self.purchased_tile is not None and (
+            type(self.purchased_tile) is not str or self.purchased_tile not in (*TILES, "none")
+        ):
+            raise ValueError("Choose a purchased tile or none.")
 
     def matches(self, game):
         return (
             (self.map_num is None or self.map_num == game.map_num)
             and (self.player_count is None or self.player_count == game.player_count)
             and (self.tiles is None or self.tiles == game.tiles)
+            and all(
+                assignment is None
+                or (
+                    game.starter_markers is not None
+                    and assignment[0] == game.map_num
+                    and (assignment[1], marker) in game.starter_markers
+                )
+                for assignment, marker in (
+                    (self.starter_ap, "AP"),
+                    (self.starter_m3, "M3"),
+                    (self.starter_ex, "EX"),
+                )
+            )
+            and (
+                self.offered_tile is None
+                or (game.offered_tiles is not None and self.offered_tile in game.offered_tiles)
+            )
+            and (
+                self.purchased_tile is None
+                or (
+                    game.purchased_tiles is not None
+                    and (
+                        game.tiles and not game.purchased_tiles
+                        if self.purchased_tile == "none"
+                        else any(code == self.purchased_tile for _, code in game.purchased_tiles)
+                    )
+                )
+            )
         )
 
 
@@ -82,14 +137,21 @@ class GameArchive:
         return self.route_activity(query)
 
     def route_activity(self, query: GameFilter, *, claims=False) -> RouteActivity:
+        field = "claims_by_seat" if claims else "displacements_by_seat"
+        return self._route_activity(query, field)
+
+    def winner_first_route_activity(self, query: GameFilter) -> RouteActivity:
+        """Count each official winner’s first ordinary placement or displacement."""
+        return self._route_activity(query, "winner_first_routes")
+
+    def _route_activity(self, query, field):
         matching = 0
         counts = Counter()
         for game in self.games:
             if not query.matches(game):
                 continue
             matching += 1
-            events = game.claims_by_seat if claims else game.displacements_by_seat
-            for _, route, count in events:
+            for _, route, count in getattr(game, field):
                 counts[game.map_num, route] += count
         return RouteActivity(
             matching,
@@ -125,14 +187,23 @@ def _completed_facts(record, result):
     game = result.game
     displacements = Counter()
     claims = Counter()
+    first_routes = {}
+    purchased_tiles = []
     for turn in record.turns:
         for item in turn.items:
             parts = item.text.split()
+            if parts[0] in ("Pt", "Pm", "Dt", "Dm"):
+                first_routes.setdefault(turn.seat, parts[1].partition(".")[0])
             if parts[0] in ("Dt", "Dm"):
                 displacements[turn.seat, parts[1].partition(".")[0]] += 1
             elif parts[0] == "C":
                 claims[turn.seat, parts[1]] += 1
+            elif parts[0] == "F":
+                purchased_tiles.append((turn.seat, parts[1][:2]))
     winners = game.end_the_game()
+    winner_seats = tuple(
+        result.seat(index) for index, player in enumerate(game.players) if player in winners
+    )
     return CompletedGame(
         game.map_num,
         len(game.players),
@@ -147,6 +218,16 @@ def _completed_facts(record, result):
             )
         ),
         ending_seat=record.turns[-1].seat,
+        starter_markers=tuple(
+            sorted(
+                (route, marker[:2])
+                for route, marker in (
+                    assignment.split("=", 1) for assignment in record.headers["Markers"].split()
+                )
+            )
+        ),
+        offered_tiles=tuple(record.headers.get("Favours", "").split()),
+        purchased_tiles=tuple(purchased_tiles),
         final_scores=tuple(
             score
             for _, score in sorted(
@@ -154,8 +235,9 @@ def _completed_facts(record, result):
                 for index, player in enumerate(game.players)
             )
         ),
-        winner_seats=tuple(
-            result.seat(index) for index, player in enumerate(game.players) if player in winners
+        winner_seats=winner_seats,
+        winner_first_routes=tuple(
+            (seat, first_routes[seat], 1) for seat in sorted(winner_seats) if seat in first_routes
         ),
     )
 
