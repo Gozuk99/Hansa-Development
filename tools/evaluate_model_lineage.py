@@ -876,7 +876,9 @@ def _validate_resume_discovery(saved_rows, current_rows):
         )
 
 
-def _completed_head_to_head_states(details, expected_entries, current_name, archived_name):
+def _completed_head_to_head_states(
+    details, expected_entries, current_name, archived_name, selection_mode
+):
     pairs = {}
     for row in details:
         state = row["evaluation_state"]
@@ -885,12 +887,31 @@ def _completed_head_to_head_states(details, expected_entries, current_name, arch
                 f"Cannot resume: head-to-head details contain unexpected state {state!r}"
             )
         pairs.setdefault(state, []).append(row)
+    tier = HEAD_TO_HEAD_TRAINERS[selection_mode]._selection_tier.number
+    configuration = HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[selection_mode]
     for state, rows in pairs.items():
-        if len(rows) != 2 or not matches_lineage_mirrors(
-            rows, expected_entries[state], current_name, archived_name
+        fixture = expected_entries[state]
+        expected_tiers = [tier] * fixture["player_count"]
+        try:
+            matching_selection = all(
+                row["selection_mode"] == selection_mode
+                and row["selection_configuration"] == configuration
+                and tiers == expected_tiers
+                and all(type(value) is int for value in tiers)
+                for row, tiers in zip(
+                    rows, (json.loads(row["seat_tiers"]) for row in rows), strict=True
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            matching_selection = False
+        if (
+            len(rows) != 2
+            or not matches_lineage_mirrors(rows, fixture, current_name, archived_name)
+            or not matching_selection
         ):
             raise RuntimeError(
-                f"Cannot resume: state {state!r} must contain both mirrors with matching fixture and seeds"
+                f"Cannot resume: state {state!r} must contain both mirrors with matching fixture, "
+                "seeds and selection configuration"
             )
     return frozenset(pairs)
 
@@ -957,6 +978,18 @@ def run_lineage_evaluation(
         run_config_path.write_text(json.dumps(run_config, indent=2) + "\n", encoding="utf-8")
     else:
         _validate_resume_config(run_config_path, run_config)
+        archived_names = {artifact.name for artifact in artifacts if artifact.name != "current"}
+        for row in game_details:
+            if (
+                row["comparison"] == "head_to_head"
+                and row["current_model"] == current.name
+                and row["archived_model"] in archived_names
+                and row.get("selection_mode") not in HEAD_TO_HEAD_SELECTION_MODES
+            ):
+                raise RuntimeError(
+                    "Cannot resume: head-to-head details contain an unknown or missing "
+                    f"selection mode {row.get('selection_mode')!r}"
+                )
 
     entries = all_entries[:standard_limit]
     summaries_by_model = {row["model"]: row for row in summary_rows}
@@ -1046,7 +1079,11 @@ def run_lineage_evaluation(
                 and row["selection_mode"] == selection_mode
             ]
             completed_states = _completed_head_to_head_states(
-                existing_details, expected_head_to_head_entries, current.name, archived.name
+                existing_details,
+                expected_head_to_head_entries,
+                current.name,
+                archived.name,
+                selection_mode,
             )
 
             def save_completed_pair(pair_details):

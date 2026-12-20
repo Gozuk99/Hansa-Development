@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import unittest
 
 from game.game_runner import run_game
@@ -60,3 +61,33 @@ class ArchiveSeatFactsTests(unittest.TestCase):
         self.assertEqual(
             (excluded.matching_games, excluded.total_events, excluded.rates), (0, 0, ())
         )
+
+    def test_response_whitespace_deduplicates_without_merging_rotated_seats(self):
+        original = export_base_game(run_game(1, 3, 124).replay_record())
+        compact = re.sub(r"\(([1-5]): (.*?)\)", r"(\1:\2)", original)
+        padded = re.sub(r"\(([1-5]): (.*?)\)", r"(\1: \2 )", original)
+        self.assertNotEqual(compact, original)
+        self.assertNotEqual(padded, original)
+
+        def rotate_seat(match):
+            seat = (int(match[2]) + 1) % 3 + 1
+            return f"{match[1]}{seat}:"
+
+        rotated = re.sub(
+            r"(?m)(^\d+\. |\()([1-3]):",
+            rotate_seat,
+            original.replace('[StartSeat "1"]', '[StartSeat "3"]'),
+        )
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name, text in (
+                ("original", original),
+                ("compact", compact + "\n{annotation}\n"),
+                ("padded", padded),
+                ("rotated", rotated),
+            ):
+                (folder / f"{name}.htn").write_text(text, encoding="utf-8")
+            archive = read_game_archive(folder)
+        self.assertEqual((len(archive.games), archive.duplicates, archive.excluded), (2, 2, 0))
+        self.assertEqual({game.winner_seats for game in archive.games}, {(1,), (3,)})
+        self.assertEqual(archive.route_activity(GameFilter(map_num=1)).matching_games, 2)

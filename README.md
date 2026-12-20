@@ -65,7 +65,8 @@ save, browse to the project's `saves/` folder. Existing files aren't moved.
 **Game Analysis** opens a separate, read-only window for completed HTN games
 in a local folder you select. It opens on the displacement heat map; switch
 views to see route claims, which cities the winners controlled, or their first
-ordinary route placements/displacements. Filter by map, player count, recorded
+ordinary route placements/displacements, plus first-upgrade frequencies and
+Favour tile acquisition tables. Filter by map, player count, recorded
 starting marker assignments, and Emperor's Favour (including offered and
 purchased tiles). See
 [Game Analysis](notation/README.md#game-analysis) for supported games and scan
