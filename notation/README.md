@@ -154,11 +154,22 @@ all selected events on the displayed map and player count, not the chance of
 the event in a particular game. **Winner city control** shows how often an
 official winner controlled each city at the end, out of all matching games.
 If the game has co-winners, either winner can count, once per city per game.
+**Winner first route action** counts the first ordinary placement or displacement
+by each official winner, once per winner. Co-winners count separately; seats
+without a recorded ordinary placement/displacement do not contribute. Rings show
+the share of these first actions, not win probabilities or the effect of choosing
+a route. Forced responses and other board interactions are not counted in this view.
 The footer also shows the average final score per player for the displayed
-map, player count, and tile filter. Switching layers or changing filters does
+board and all active filters. Switching layers or changing filters does
 not rescan the folder.
 Filters use supported, unique completed games only. The tiles filter means
 the Emperor's Favour module was enabled, not that a player bought a tile.
+Starting marker filters select the recorded type and route on the three canonical
+starter locations. Randomized starter locations are not supported here. A
+starting tile filter means a tile was offered at setup; a purchased tile filter
+means the completed record shows an actual purchase. **None bought** counts
+Favour-enabled games with no recorded purchase, not games with Favour disabled
+or unavailable setup facts. These filters use the same verified records.
 Mission Card and experimental promo replays are not counted in this view.
 **Ask about games** remains a separate, unchanged feature. Game Analysis
 opens no model or external service.
