@@ -151,7 +151,12 @@ does not show partial results.
 The heat map starts with **Displacements**. Choose **Route claims** to show
 which routes were completed instead. Each ring shows that route's share of
 all selected events on the displayed map and player count, not the chance of
-the event in a particular game. **Winner city control** shows how often an
+the event in a particular game. **Route piece arrivals** includes actual
+post entries in the verified replay: placements, displacements, Move, marker
+moves and forced response placements. It counts arrivals, not pickups or route
+claims, and counts the replayed net relocations rather than textual swap legs.
+The share is over all arrivals in matching games with verified route facts;
+unavailable records are reported separately. **Winner city control** shows how often an
 official winner controlled each city at the end, out of all matching games.
 If the game has co-winners, either winner can count, once per city per game.
 **Winner office ownership** highlights each city where any official winner
@@ -170,7 +175,12 @@ matching games on the displayed map and player count. Each seat contributes
 once, including non-winners. **No upgrade** means a verified seat never advanced
 an ability; **Unknown** means the upgrade facts are unavailable or their first
 order is ambiguous. Shares use all matching seats as the denominator, not just
-those who upgraded.
+those who upgraded. **Upgrade progression** shows the number and average numbered turn in the game
+(counting all seats) for every completed ability track step, and the corresponding counts and
+averages for official winners. A Keys step counts even if its displayed multiplier
+stays the same. Multiple upgrades at one item boundary share the recorded turn;
+no order is inferred. Games with no upgrades contribute zero and unavailable
+facts are reported separately.
 Choose a map analysis layer to return to the map.
 **Tile acquisition** shows each Favour tile's offered-game count, bought-game
 count, and buy percentage among games where it was offered. First counts games
@@ -194,8 +204,12 @@ count as zero; unavailable facts are reported separately.
 The footer also shows the average final score per player for the displayed
 board and all active filters. Switching layers or changing filters does
 not rescan the folder.
-Filters use supported, unique completed games only. The tiles filter means
-the Emperor's Favour module was enabled, not that a player bought a tile.
+Filters count each supported, completed portable HTN replay once. Two completed
+games with different setup seeds or exact interaction histories can produce
+identical HTN and count as one replay here; the learning archive preserves
+their separate IDs in the JSON sidecars that Game Analysis does not read.
+The tiles filter means the Emperor's Favour module was enabled, not that a
+player bought a tile.
 Starting marker filters select the recorded type and route on the three canonical
 starter locations. Randomized starter locations are not supported here. A
 starting tile filter means a tile was offered at setup; a purchased tile filter

@@ -31,6 +31,7 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 from notation.export_base import _move_item, export_base_game
 from notation.export_file import write_htn
+from notation.game_archive import _completed_facts, _observe_upgrade_steps
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from run_headless_game import main
@@ -239,7 +240,14 @@ class BaseHTNExportTests(unittest.TestCase):
         text = export_base_game(record)
         self.assertIn("(2: At HIL-PAD.3 Rt HIL-PAD.2)", text)
         self.assertIn("(3: Rt GOS-MAG.1 At GOS-MAG.2<BRE-MIN.2)", text)
-        imported = replay(parse(text)).game
+        arrivals = []
+        imported = replay(parse(text), on_post_entry=lambda *event: arrivals.append(event)).game
+        # Both pieces arrive during the responding seat's turn-context, even for board fallback.
+        self.assertIn((3, 2, "HIL-PAD.3", 2), arrivals)
+        self.assertIn((3, 2, "HIL-PAD.2", 2), arrivals)
+        self.assertIn((64, 3, "GOS-MAG.1", 3), arrivals)
+        self.assertIn((64, 3, "GOS-MAG.2", 3), arrivals)
+        self.assertNotIn((64, 3, "BRE-MIN.2", 3), arrivals)
         self.assertEqual(board_ownership(imported), board_ownership(game))
         self.assertEqual(tuple(p.final_score for p in imported.players), (15, 30, 12))
         self.assertEqual([p.order for p in imported.end_the_game()], [2])
@@ -367,8 +375,25 @@ class BaseHTNExportTests(unittest.TestCase):
         parsed = parse(text)
         self.assertEqual(parsed.headers["Board"], "HT-EAST")
         self.assertIn(" +DP", text)
-        imported = replay(parsed).game
+        previous, first, steps = {}, {}, []
+        item_number = 0
+
+        def observe(current, item):
+            nonlocal item_number
+            item_number += 1
+            _observe_upgrade_steps(current, item, item_number, 1, previous, first, steps)
+
+        verified = replay(parsed, after_item=observe)
+        imported = verified.game
         self.assertTrue(imported.game_end)
+        facts = _completed_facts(parsed, verified, upgrade_steps=steps)
+        self.assertIsNotNone(facts.upgrade_steps)
+        by_turn = {
+            (seat, turn, ability, step) for seat, turn, _, ability, step in facts.upgrade_steps
+        }
+        self.assertIn((1, 19, "Keys", 1), by_turn)
+        self.assertIn((1, 34, "Keys", 2), by_turn)
+        self.assertIn((1, 109, "Privilege", 1), by_turn)
         self.assertEqual(board_ownership(imported), board_ownership(game))
         self.assertEqual(tuple(player.final_score for player in imported.players), scores)
         self.assertEqual([player.order for player in imported.end_the_game()], [2])

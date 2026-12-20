@@ -71,7 +71,12 @@ class OrdinaryMarkerExportTests(unittest.TestCase):
         text = export_base_game(record)
         for token in tokens:
             self.assertIn(token, text)
-        imported = replay(parse(text)).game
+        arrivals = []
+        imported = replay(parse(text), on_post_entry=lambda *event: arrivals.append(event)).game
+        if any(token.startswith("B M3") for token in tokens):
+            # The acting marker user moves an opponent's piece, not their own.
+            self.assertIn((8, 2, "EMD-GRO.3", 1), arrivals)
+            self.assertIn((28, 1, "EMD-GRO.2", 2), arrivals)
         self.assertTrue(imported.game_end)
         self.assertEqual(_public_outcome(imported), _public_outcome(original))
         self.assertEqual(

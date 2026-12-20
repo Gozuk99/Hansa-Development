@@ -58,8 +58,10 @@ class Replay:
 
 class _Translator:
     marker_types = MARKERS
+    on_post_entry = None
 
-    def __init__(self, headers, missions):
+    def __init__(self, headers, missions, *, on_post_entry=None):
+        self.on_post_entry = on_post_entry
         self.game, self.start, self.routes, self.posts = setup(headers, missions)
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
         self.original = {key: list(city.offices) for key, city in self.cities.items()}
@@ -78,13 +80,20 @@ class _Translator:
         return self.game.post_context(self.posts[address])[1]
 
     def click(self, address, shape):
-        self.post(address)
+        post = self.post(address)
+        observer = self.on_post_entry
+        if observer is not None:
+            before = post.owner
+            actor, turn = self.seat(), self.game.turn_number
         try:
             self.apply(PostInteraction(self.posts[address], _PIECE[shape]))
         except InvalidActionError as e:
             raise HTNError(
                 f"Engine rejects {shape} on {address} during {self.game.turn_phase.value}"
             ) from e
+        if observer is not None and post.owner is not None and post.owner is not before:
+            owner = (self.game.players.index(post.owner) + self.start - 1) % len(self.game.players)
+            observer(turn, actor, address, owner + 1)
 
     def place(self, parts):
         game = self.game
@@ -480,12 +489,22 @@ class _Translator:
         return Replay(game, self.start)
 
 
-def replay(record: Record, *, through_turn=None, missions=None, after_item=None) -> Replay:
-    """Replay a prefix on a fresh game. Never apply a suggestion or update a model."""
+def replay(
+    record: Record, *, through_turn=None, missions=None, after_item=None, on_post_entry=None
+) -> Replay:
+    """Replay a prefix on a fresh game; optionally observe verified post arrivals.
+
+    on_post_entry receives (turn, acting HTN seat, post address, owning HTN seat).
+    It is supported for standard replay only, and never receives source pickups.
+    """
     if record.profile is not None:
+        if on_post_entry is not None:
+            raise HTNError("Post-entry observation is unavailable for experimental profiles")
         from notation.promo import replay_promo
 
         return replay_promo(record, through_turn=through_turn, after_item=after_item)
     if through_turn is not None and not 0 <= through_turn <= len(record.turns):
         raise HTNError("Turn outside record")
-    return _Translator(record.headers, missions).run(record.turns[:through_turn], after_item)
+    return _Translator(record.headers, missions, on_post_entry=on_post_entry).run(
+        record.turns[:through_turn], after_item
+    )

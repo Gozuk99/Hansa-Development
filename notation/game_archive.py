@@ -15,7 +15,8 @@ MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
-FIRST_UPGRADE_LABELS = ("Actions", "Bank", "Book", "Keys", "Privilege", "No upgrade", "Unknown")
+UPGRADE_ABILITIES = ("Actions", "Bank", "Book", "Keys", "Privilege")
+FIRST_UPGRADE_LABELS = (*UPGRADE_ABILITIES, "No upgrade", "Unknown")
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,10 @@ class CompletedGame:
     winner_office_cities: tuple[str, ...] | None = None
     # HTN seat, turn, route, special prestige VP; None means unavailable.
     prestige_claims: tuple[tuple[int, int, str, int], ...] | None = None
+    # Turn, acting HTN seat, canonical post address, owning HTN seat.
+    route_arrivals: tuple[tuple[int, int, str, int], ...] | None = None
+    # HTN seat, turn, replay item number, ability, completed track step.
+    upgrade_steps: tuple[tuple[int, int, int, str, int], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +156,25 @@ class GameArchive:
     unfinished: int
     excluded: int
     duplicates: int
+
+    def route_arrival_activity(self, query: GameFilter):
+        """Count actual successful post entries, regardless of the owning player."""
+        matching = unknown = 0
+        counts = Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if game.route_arrivals is None:
+                unknown += 1
+                continue
+            for _, _, address, _ in game.route_arrivals:
+                counts[game.map_num, address.partition(".")[0]] += 1
+        return unknown, RouteActivity(
+            matching,
+            counts.total(),
+            tuple((*key, count) for key, count in sorted(counts.items())),
+        )
 
     def route_displacements(self, query: GameFilter) -> RouteActivity:
         return self.route_activity(query)
@@ -264,6 +288,41 @@ class GameArchive:
             ),
         )
 
+    def upgrade_progression_counts(self, query: GameFilter):
+        """Counts and average global turn of every completed ability track step."""
+        matching = unknown = 0
+        totals, winner_totals = Counter(), Counter()
+        turns, winner_turns = Counter(), Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if game.upgrade_steps is None or (game.upgrade_steps and not game.winner_seats):
+                unknown += 1
+                continue
+            for seat, turn, _item, ability, _step in game.upgrade_steps:
+                totals[ability] += 1
+                turns[ability] += turn
+                if seat in game.winner_seats:
+                    winner_totals[ability] += 1
+                    winner_turns[ability] += turn
+        return (
+            matching,
+            unknown,
+            tuple(
+                (
+                    ability,
+                    totals[ability],
+                    turns[ability] / totals[ability] if totals[ability] else None,
+                    winner_totals[ability],
+                    winner_turns[ability] / winner_totals[ability]
+                    if winner_totals[ability]
+                    else None,
+                )
+                for ability in UPGRADE_ABILITIES
+            ),
+        )
+
     def first_upgrade_counts(self, query: GameFilter):
         """Count every seat in matching completed games, including no upgrade and unknown."""
         matching = 0
@@ -314,26 +373,41 @@ class GameArchive:
         return games_by_map.total() + unknown, unknown, rates
 
 
-def _observe_first_upgrades(game, first_upgrades):
+def _track_steps(player):
+    return (
+        player.actions_index,
+        BANK_MAX_VALUES.index(player.bank),
+        BOOK_OF_KNOWLEDGE_MAX_VALUES.index(player.book),
+        player.keys_index,
+        PRIVILEGE_COLORS.index(player.privilege),
+    )
+
+
+def _observe_first_upgrades(game, first_upgrades, *, tracks=None):
     """Record the first actually advanced ability track for each engine seat."""
-    # Canonical archive replays start every track at index zero.
-    for index, player in enumerate(game.players):
+    if tracks is None:
+        tracks = tuple(_track_steps(player) for player in game.players)
+    for index, steps in enumerate(tracks):
         if first_upgrades.get(index) is not None:
             continue
-        advanced = [
-            ability
-            for ability, changed in (
-                ("Actions", player.actions_index != 0),
-                ("Bank", player.bank != BANK_MAX_VALUES[0]),
-                ("Book", player.book != BOOK_OF_KNOWLEDGE_MAX_VALUES[0]),
-                ("Keys", player.keys_index != 0),
-                ("Privilege", player.privilege != PRIVILEGE_COLORS[0]),
-            )
-            if changed
-        ]
+        advanced = [ability for ability, step in zip(UPGRADE_ABILITIES, steps, strict=True) if step]
         first_upgrades[index] = (
             None if not advanced else advanced[0] if len(advanced) == 1 else "Unknown"
         )
+
+
+def _observe_upgrade_steps(game, item, item_number, start_seat, previous, first_upgrades, upgrades):
+    """Record completed track steps at the HTN item boundary, without inferring sub-order."""
+    tracks = tuple(_track_steps(player) for player in game.players)
+    _observe_first_upgrades(game, first_upgrades, tracks=tracks)
+    for index, current in enumerate(tracks):
+        seat = (index + start_seat - 1) % len(game.players) + 1
+        before = previous.get(index, (0,) * len(UPGRADE_ABILITIES))
+        for ability, old, new in zip(UPGRADE_ABILITIES, before, current, strict=True):
+            upgrades.extend(
+                (seat, item.turn, item_number, ability, step) for step in range(old + 1, new + 1)
+            )
+        previous[index] = current
 
 
 def _observe_marker_acquisitions(game, item, start_seat, seen, acquisitions):
@@ -348,7 +422,15 @@ def _observe_marker_acquisitions(game, item, start_seat, seen, acquisitions):
             acquisitions.append((item.seat, item.turn, parts[1], marker.type))
 
 
-def _completed_facts(record, result, *, first_upgrades=None, marker_acquisitions=None):
+def _completed_facts(
+    record,
+    result,
+    *,
+    first_upgrades=None,
+    marker_acquisitions=None,
+    route_arrivals=None,
+    upgrade_steps=None,
+):
     game = result.game
     displacements = Counter()
     claims = Counter()
@@ -386,6 +468,18 @@ def _completed_facts(record, result, *, first_upgrades=None, marker_acquisitions
         recorded = {(seat, value) for seat, _, _, value in prestige_claims}
         if recorded == owners and len(recorded) == len(prestige_claims):
             verified_prestige = tuple(prestige_claims)
+    verified_upgrades = None
+    if upgrade_steps is not None:
+        expected = Counter(
+            {
+                (result.seat(index), ability): step
+                for index, player in enumerate(game.players)
+                for ability, step in zip(UPGRADE_ABILITIES, _track_steps(player), strict=True)
+            }
+        )
+        observed = Counter((seat, ability) for seat, _, _, ability, _ in upgrade_steps)
+        if observed == expected:
+            verified_upgrades = tuple(upgrade_steps)
     return CompletedGame(
         game.map_num,
         len(game.players),
@@ -407,6 +501,8 @@ def _completed_facts(record, result, *, first_upgrades=None, marker_acquisitions
             )
         ),
         ending_seat=record.turns[-1].seat,
+        route_arrivals=tuple(route_arrivals) if route_arrivals is not None else None,
+        upgrade_steps=verified_upgrades,
         prestige_claims=verified_prestige,
         starter_markers=tuple(
             sorted(
@@ -562,17 +658,34 @@ def read_game_archive(
             if record.profile is not None:
                 raise HTNError("Experimental replay profiles are not yet supported in analysis")
             first_upgrades = {}
+            previous_steps = {}
+            upgrade_steps = []
+            route_arrivals = []
             marker_acquisitions = []
             seen_markers = set()
             start_seat = record.headers.get("StartSeat", "1")
+            item_number = 0
 
             def observe(game, item):
-                _observe_first_upgrades(game, first_upgrades)
+                nonlocal item_number
+                item_number += 1
+                _observe_upgrade_steps(
+                    game,
+                    item,
+                    item_number,
+                    int(start_seat),
+                    previous_steps,
+                    first_upgrades,
+                    upgrade_steps,
+                )
                 _observe_marker_acquisitions(
                     game, item, int(start_seat), seen_markers, marker_acquisitions
                 )
 
-            result = replay(record, after_item=observe)
+            def arrival(turn, actor, address, owner):
+                route_arrivals.append((turn, actor, address, owner))
+
+            result = replay(record, after_item=observe, on_post_entry=arrival)
             key = _replay_key(record)
         except (OSError, UnicodeError, HTNError):
             excluded += 1
@@ -594,6 +707,8 @@ def read_game_archive(
                 record,
                 result,
                 first_upgrades=first_upgrades,
+                route_arrivals=route_arrivals if previous_steps else None,
+                upgrade_steps=upgrade_steps if previous_steps else None,
                 marker_acquisitions=(
                     marker_acquisitions
                     if first_upgrades and seen_markers == final_markers

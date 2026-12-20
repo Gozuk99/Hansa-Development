@@ -221,7 +221,33 @@ class PermanentMarkerExportTests(TestCase):
                     self.assertNotIn("+M2", text)
                 else:
                     self.assertIn(suffix, text)
-                imported = replay(parse(text)).game
+                arrivals = []
+                observed = []
+
+                def check_arrivals(_game, item):
+                    if suffix is not None and suffix in item.text:
+                        observed.extend(arrivals)
+                    arrivals.clear()
+
+                imported = replay(
+                    parse(text),
+                    after_item=check_arrivals,
+                    on_post_entry=lambda *event: arrivals.append(event),
+                ).game
+                expected_posts = {
+                    ("ClaimGreenCity", 124): (),
+                    ("Place2TradesmenFromRoute", 124): ("LUB-WIS.1", "LUB-WIS.2"),
+                    ("MoveAny2", 125): ("CAR-IOM.1", "CAR-NEW.1"),
+                    ("MoveAny2", 129): (),
+                    ("MoveAny2", 142): ("CAR-IOM.1",),
+                    ("Place2ScotlandOrWales", 135): ("CON-IOM.1", "CON-IOM.2"),
+                }
+                self.assertEqual(tuple(event[2] for event in observed), expected_posts[kind, seed])
+                if (kind, seed) == ("MoveAny2", 125):
+                    self.assertEqual(
+                        observed,
+                        [(4, 1, "CAR-IOM.1", 2), (4, 1, "CAR-NEW.1", 2)],
+                    )
                 self.assertEqual(_public_outcome(imported), _public_outcome(finished))
                 self.assertEqual(tuple(p.final_score for p in imported.players), scores)
                 self.assertEqual([p.order for p in imported.end_the_game()], [winner])
