@@ -851,36 +851,57 @@ class GameConfigurationTests(unittest.TestCase):
                     self.assertTrue(expected)
                     self.assertTrue(expected.issubset(reached))
 
-    def test_left_click_on_special_prestige_box_exposes_all_four_values(self):
-        game = GameConfiguration(map_num=1, seed=124).create_game()
-        city = next(
-            city
-            for city in game.selected_map.cities
-            if "SpecialPrestigePoints" in city.upgrade_city_type
-        )
-        route = city.routes[0]
-        for post in route.posts:
-            post.owner = game.current_player
-            post.owner_piece_shape = "circle"
-        route_index = game.selected_map.routes.index(route)
-        base = 256 + 120 + route_index * 4
-        choices = list(range(base, base + 4))
-        window = GameWindow.__new__(GameWindow)
-        window.game = game
-        window.action_rects = []
-        prestige = game.selected_map.specialprestigepoints
-        positions = [
-            (
-                prestige.x_pos + int((index + 0.5) * prestige.width / 4),
-                prestige.y_pos + prestige.height // 2,
+    def test_left_click_on_special_prestige_box_respects_privilege_on_all_maps(self):
+        for map_num in (1, 2, 3):
+            game = GameConfiguration(map_num=map_num, seed=124).create_game()
+            player = game.current_player
+            city = next(
+                city
+                for city in game.selected_map.cities
+                if "SpecialPrestigePoints" in city.upgrade_city_type
             )
-            for index in range(4)
-        ]
-
-        self.assertEqual(
-            [window.action_for_click(position, 1, choices) for position in positions],
-            choices,
-        )
+            route = city.routes[0]
+            for index, post in enumerate(route.posts):
+                shape = "circle" if index == 0 else "square"
+                post.claim(player, shape)
+                supply = f"personal_supply_{shape}s"
+                setattr(player, supply, getattr(player, supply) - 1)
+            validate_game(game)
+            route_index = game.selected_map.routes.index(route)
+            choices = [
+                DEFAULT_ACTION_CODEC.encode(
+                    RouteInteraction(route_index, ROUTE_OUTCOME_SLOT_START + index)
+                )
+                for index in range(4)
+            ]
+            window = GameWindow.__new__(GameWindow)
+            window.game = game
+            window.action_rects = []
+            prestige = game.selected_map.specialprestigepoints
+            positions = [
+                (
+                    prestige.x_pos + int((index + 0.5) * prestige.width / 4),
+                    prestige.y_pos + prestige.height // 2,
+                )
+                for index in range(4)
+            ]
+            for unlocked in range(1, 5):
+                with self.subTest(map_num=map_num, privilege=player.privilege):
+                    legal_actions = legal_action_mask(game).nonzero(as_tuple=True)[0].tolist()
+                    self.assertEqual(
+                        [choice for choice in choices if choice in legal_actions],
+                        choices[:unlocked],
+                    )
+                    self.assertEqual(
+                        [
+                            window.action_for_click(position, 1, legal_actions)
+                            for position in positions
+                        ],
+                        choices[:unlocked] + [None] * (4 - unlocked),
+                    )
+                if unlocked < 4:
+                    self.assertTrue(player.perform_upgrade("Privilege"))
+                    validate_game(game)
 
     def test_additional_office_route_choices_have_contextual_labels(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()

@@ -1,6 +1,5 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
-from functools import cache
 import io
 import json
 from pathlib import Path
@@ -14,6 +13,7 @@ from game.action_schema import GREEN_CITY_SLOT_START, green_city_catalogue
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import save_game
 from game.structured_actions import CityInteraction, RouteInteraction
+from tests.near_term_fixtures import shared_near_term_win
 from tests.test_tactical_green_city import fixture as green_city_fixture
 from tools.evaluation_suite import suite_fingerprint
 from tools.report_endgame_conversion import batch_result, conversion_result, main
@@ -40,17 +40,12 @@ def record_from_actions(start, actions):
     }
 
 
-@cache
-def _conversion_witness(seed, ending):
-    witness = generate_near_term_win(seed, ending_condition=ending, max_attempts=1)
-    for player in witness.game.players:
-        player.messages_enabled = False
-    return witness
-
-
 class ReportEndgameConversionTests(unittest.TestCase):
     def position(self, seed, ending):
-        return deepcopy(_conversion_witness(seed, ending))
+        witness = shared_near_term_win(seed, ending_condition=ending, max_attempts=1)
+        for player in witness.game.players:
+            player.messages_enabled = False
+        return witness
 
     def test_locked_batch_refuses_missing_duplicate_or_changed_starts(self):
         with TemporaryDirectory() as directory:
@@ -280,14 +275,13 @@ class ArchivedConversionTests(unittest.TestCase):
         )
         records = []
         for map_num, seed, ending, trigger in cases:
-            witness = generate_near_term_win(
-                seed, map_num=map_num, ending_condition=ending, max_attempts=1
-            )
+            make_witness = shared_near_term_win if map_num == 1 else generate_near_term_win
+            witness = make_witness(seed, map_num=map_num, ending_condition=ending, max_attempts=1)
             start = witness.game
             actor = start.current_player.order
             records.append((start, witness.action_indices, "converted", 2, [actor], [trigger]))
 
-        sacrifice = generate_near_term_win(
+        sacrifice = shared_near_term_win(
             8, ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1
         )
         tied = sacrifice.game

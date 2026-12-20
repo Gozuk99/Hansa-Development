@@ -4,19 +4,18 @@ from unittest.mock import patch
 import pygame
 
 from drawing import game_analysis
-from game.game_runner import run_game
 from notation.game_archive import CompletedGame, GameArchive, GameFilter
+from tests.htn_fixtures import base_seed_124_htn, favour_htn
 from tests.test_game_analysis_setup_filters import completed
-from tests.test_htn_favour_export import play_ef_fixture
 
 
 class FavourAcquisitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        _, cls.bought = completed(play_ef_fixture(185, True)[0])
-        _, cls.not_bought = completed(play_ef_fixture(193, False)[0])
-        _, cls.disabled = completed(run_game(1, 3, 124).replay_record())
+        cls.bought = completed(favour_htn(185, True))
+        cls.not_bought = completed(favour_htn(193, False))
+        cls.disabled = completed(base_seed_124_htn())
 
     def test_offered_denominator_and_actual_purchases(self):
         unknown = CompletedGame(1, 3, True, ())

@@ -8,6 +8,7 @@ from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game, save_game
 from game.structured_actions import IncomeInteraction, RouteInteraction
 from game.turn_state import TurnPhase
+from tests.near_term_fixtures import shared_near_term_win
 from training.balanced_state_generator import EndingCondition
 from training.near_term_win import generate_near_term_win
 from training.targeted_state_generator import StateGenerationError
@@ -109,7 +110,7 @@ class NearTermWinTests(unittest.TestCase):
                 self.assertEqual([winner.order for winner in replay.end_the_game()], [seat])
 
     def test_empty_marker_pile_win_from_behind_in_two_paid_actions(self):
-        witness = generate_near_term_win(
+        witness = shared_near_term_win(
             10, ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1
         )
         game = witness.game
@@ -214,6 +215,28 @@ class NearTermWinTests(unittest.TestCase):
         self.assertEqual(tuple(player.final_score for player in game.players), (25, 26, 29))
         self.assertEqual(game.end_the_game(), [actor])
         validate_loaded_game(game)
+
+    def test_shared_witness_has_an_independent_game_and_rng(self):
+        options = dict(ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1)
+        witness = shared_near_term_win(10, **options)
+        other = shared_near_term_win(10, **options)
+        start = other.game
+        expected_scores = start.projected_scores()
+        expected_rng = start.rng.getstate()
+        expected_actions = start.get_legal_actions()
+
+        self.assertIsNot(witness.game, start)
+        self.assertEqual(witness.action_indices, other.action_indices)
+        witness.game.current_player.score += 1
+        witness.game.rng.random()
+        self.assertEqual(start.projected_scores(), expected_scores)
+        self.assertEqual(start.rng.getstate(), expected_rng)
+        self.assertEqual(start.get_legal_actions(), expected_actions)
+
+        restored = shared_near_term_win(10, **options)
+        self.assertEqual(restored.game.projected_scores(), expected_scores)
+        self.assertEqual(restored.game.rng.getstate(), expected_rng)
+        self.assertEqual(restored.action_indices, other.action_indices)
 
     def test_failed_bounded_search_does_not_emit_an_unverified_position(self):
         with self.assertRaisesRegex(StateGenerationError, "within 1 attempts"):
