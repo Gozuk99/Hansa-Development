@@ -29,6 +29,7 @@ from tools.evaluate_model_lineage import (
     TierFiveHeadToHeadTrainer,
     _completed_head_to_head_states,
     _lineage_run_config,
+    _load_frozen_model,
     _write_csv,
     _attempt_failure_recorder,
     captured_failed_attempts,
@@ -147,6 +148,53 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             broken = next(row for row in rows if row["model"] == "broken")
             self.assertEqual(broken["status"], "invalid")
             self.assertIn("incompatible", broken["detail"])
+
+    def test_frozen_model_requires_recorded_hash_before_and_after_load(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "synthetic.pth"
+            original = b"synthetic original"
+            path.write_bytes(original)
+            artifact = ModelArtifact("current", path, sha256(original).hexdigest())
+
+            with mock.patch(
+                "tools.evaluate_model_lineage._load_model", side_effect=lambda source: source.read()
+            ) as loader:
+                self.assertEqual(_load_frozen_model(artifact), original)
+                path.write_bytes(b"synthetic replacement")
+                with self.assertRaisesRegex(RuntimeError, "changed since discovery"):
+                    _load_frozen_model(artifact)
+                self.assertEqual(loader.call_count, 1)
+
+            path.write_bytes(original)
+
+            def change_during_load(source):
+                payload = source.read()
+                path.write_bytes(b"synthetic in-place replacement")
+                return payload
+
+            with mock.patch(
+                "tools.evaluate_model_lineage._load_model", side_effect=change_during_load
+            ):
+                with self.assertRaisesRegex(RuntimeError, "changed since discovery"):
+                    _load_frozen_model(artifact)
+
+    def test_discovery_rejects_model_bytes_that_change_during_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current = root / "synthetic.pth"
+            current.write_bytes(b"synthetic original")
+
+            def change_during_load(path):
+                path.write_bytes(b"synthetic replacement")
+                return object()
+
+            artifacts, rows = discover_models(
+                root / "archive", current, model_loader=change_during_load
+            )
+
+            self.assertFalse(artifacts)
+            self.assertEqual(rows[0]["status"], "invalid")
+            self.assertIn("changed during discovery", rows[0]["detail"])
 
     def test_mirrored_ownership_balances_every_supported_player_count(self):
         for player_count in (3, 4, 5):
@@ -323,7 +371,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model",
+                    "tools.evaluate_model_lineage._load_frozen_model",
                     side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
@@ -388,7 +436,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model",
+                    "tools.evaluate_model_lineage._load_frozen_model",
                     side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch("tools.evaluate_model_lineage.save_game", side_effect=fake_save),
@@ -483,7 +531,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model",
+                    "tools.evaluate_model_lineage._load_frozen_model",
                     side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
@@ -525,7 +573,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model",
+                    "tools.evaluate_model_lineage._load_frozen_model",
                     side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
@@ -564,7 +612,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model",
+                    "tools.evaluate_model_lineage._load_frozen_model",
                     side_effect=(_unused_model(), _unused_model()),
                 ),
                 mock.patch.object(
@@ -678,7 +726,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     "tools.evaluate_model_lineage.discover_models", return_value=((current,), ())
                 ),
                 mock.patch(
-                    "tools.evaluate_model_lineage._load_model", return_value=torch.nn.Linear(1, 1)
+                    "tools.evaluate_model_lineage._load_frozen_model",
+                    return_value=torch.nn.Linear(1, 1),
                 ),
                 mock.patch.object(SelfPlayTrainer, "collect_game", side_effect=stop_game),
             ):

@@ -65,6 +65,7 @@ class NearTermWinTests(unittest.TestCase):
             (1, 3, 11, 11, 3, 8, 3, 1),
             (1, 4, 17, 1_000_020, 4, 27, 2, 3),
             (1, 5, 20, 20, 4, 33, 3, 3),
+            (1, 3, 5, 5, 5, 14, 3, 2),
             (2, 3, 960_023_005, 960_023_005, 4, 12, 3, 1),
             (2, 4, 960_024_000, 962_024_006, 4, 20, 3, 2),
             (2, 5, 960_025_011, 962_025_017, 4, 20, 3, 2),
@@ -82,6 +83,8 @@ class NearTermWinTests(unittest.TestCase):
                 self.assertEqual(len(game.players), players)
                 self.assertEqual(game.seed, setup_seed)
                 self.assertEqual([player.score for player in game.players], [19] * players)
+                projected = game.projected_scores()
+                self.assertLessEqual(max(projected) - min(projected), 3)
                 self.assertEqual(game.current_player_index + 1, seat)
                 self.assertEqual(game.current_player.book, capacity)
                 self.assertEqual(witness.target_route_slot, route_slot)
