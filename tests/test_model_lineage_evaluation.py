@@ -18,6 +18,7 @@ from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
     GAME_DETAIL_FIELDS,
     HEAD_TO_HEAD_FIELDS,
+    HEAD_TO_HEAD_SELECTION_CONFIGURATIONS,
     RUN_CONFIG_FILENAME,
     STANDARD_FAILURE_DIRECTORY,
     SUMMARY_FIELDS,
@@ -28,6 +29,7 @@ from tools.evaluate_model_lineage import (
     T5_SELECTION_MODE,
     TierFiveHeadToHeadTrainer,
     _completed_head_to_head_states,
+    _head_to_head_detail,
     _lineage_run_config,
     _load_frozen_model,
     _write_csv,
@@ -915,21 +917,27 @@ class ModelLineageEvaluationTests(unittest.TestCase):
         )
 
     def test_resume_state_validation_requires_complete_mirrored_pairs(self):
-        first = {
-            "evaluation_state": "first",
-            "state_seed": "42",
-            "action_seed": str(42 + ACTION_SEED_OFFSET),
-            "retry_count": "0",
-            "seat_ownership": '["current", "v1", "current"]',
-            "map": "1",
-            "player_count": "3",
-            "evaluation_set": "mid_late_end",
-            "scenario": "",
-        }
-        second = {**first, "seat_ownership": '["v1", "current", "v1"]'}
-        entries = {"first": {"seed": 42, "map_num": 1, "player_count": 3}}
+        entry = {"name": "first", "seed": 42, "map_num": 1, "player_count": 3}
+        entries = {"first": entry}
+        current = ModelArtifact("current", Path("synthetic-current.pth"), "current-hash")
+        archive = ModelArtifact("v1", Path("synthetic-archive.pth"), "archive-hash")
+        first, second = (
+            _head_to_head_detail(
+                current,
+                archive,
+                entry,
+                ownership,
+                42 + ACTION_SEED_OFFSET,
+                0,
+                T0_SELECTION_MODE,
+                failure_reason="engine_dead_end",
+            )
+            for ownership in mirrored_seat_ownership(3, "current", "v1")
+        )
         self.assertEqual(
-            _completed_head_to_head_states((first, second), entries, "current", "v1"),
+            _completed_head_to_head_states(
+                (first, second), entries, "current", "v1", T0_SELECTION_MODE
+            ),
             {"first"},
         )
         for invalid in (
@@ -943,9 +951,28 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             (first, {**second, "evaluation_set": "fresh"}),
             # Even matching rows cannot override the fixture's identity.
             ({**first, "map": "3"}, {**second, "map": "3"}),
+            (first, {**second, "selection_mode": T5_SELECTION_MODE}),
+            (first, {**second, "selection_configuration": "different selection"}),
+            (
+                first,
+                {
+                    **second,
+                    "selection_configuration": HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[
+                        T5_SELECTION_MODE
+                    ],
+                    "seat_tiers": "[5, 5, 5]",
+                },
+            ),
+            (first, {**second, "seat_tiers": "[5, 5, 5]"}),
+            (first, {**second, "seat_tiers": "[0, 0]"}),
+            (first, {**second, "seat_tiers": "[0.0, 0, 0]"}),
+            (first, {**second, "seat_tiers": "[false, 0, 0]"}),
+            (first, {**second, "seat_tiers": ""}),
         ):
             with self.assertRaisesRegex(RuntimeError, "both mirrors"):
-                _completed_head_to_head_states(invalid, entries, "current", "v1")
+                _completed_head_to_head_states(
+                    invalid, entries, "current", "v1", T0_SELECTION_MODE
+                )
 
     def test_resume_skips_completed_standard_and_head_to_head_work(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1012,6 +1039,12 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             "evaluation_set": "mid_late_end",
                             "scenario": "",
                             "seat_ownership": ownership,
+                            "selection_configuration": HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[
+                                selection_mode
+                            ],
+                            "seat_tiers": json.dumps(
+                                [0 if selection_mode == T0_SELECTION_MODE else 5] * 3
+                            ),
                             "state_seed": 42,
                             "action_seed": 42 + ACTION_SEED_OFFSET,
                             "retry_count": 0,
@@ -1042,14 +1075,42 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     "tools.evaluate_model_lineage.evaluate_head_to_head_pair"
                 ) as evaluate_pair,
             ):
-                resumed_directory, _artifacts, _discovery = run_lineage_evaluation(
-                    archive_directory=root / "archive",
-                    current_model=root / "current.pth",
-                    evaluation_suite=suite,
-                    output_directory=root / "unused-output",
-                    resume_directory=run_directory,
-                    progress_callback=None,
+                def resume_run():
+                    return run_lineage_evaluation(
+                        archive_directory=root / "archive",
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        output_directory=root / "unused-output",
+                        resume_directory=run_directory,
+                        progress_callback=None,
+                    )
+
+                # An unknown-mode row must not disappear from the resume plan.
+                # Omit standard details too, so validation must happen before new work.
+                details_path = run_directory / "game_details.csv"
+                for invalid_mode in ("", "T9"):
+                    with self.subTest(invalid_mode=invalid_mode):
+                        _write_csv(
+                            details_path,
+                            GAME_DETAIL_FIELDS,
+                            (
+                                {**head_to_head_details[0], "selection_mode": invalid_mode},
+                                *head_to_head_details[1:],
+                            ),
+                        )
+                        previous = details_path.read_bytes()
+                        with self.assertRaisesRegex(RuntimeError, "unknown or missing selection mode"):
+                            resume_run()
+                        self.assertEqual(details_path.read_bytes(), previous)
+                        evaluate_standard.assert_not_called()
+                        evaluate_pair.assert_not_called()
+
+                _write_csv(
+                    details_path,
+                    GAME_DETAIL_FIELDS,
+                    standard_details + tuple(head_to_head_details),
                 )
+                resumed_directory, _artifacts, _discovery = resume_run()
 
             self.assertEqual(resumed_directory, run_directory.resolve())
             evaluate_standard.assert_not_called()

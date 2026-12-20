@@ -1,7 +1,9 @@
 import unittest
 from contextlib import redirect_stderr
+from functools import cache
 import io
 from pathlib import Path
+import pickle
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -11,7 +13,18 @@ from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import ACTION_SPACE_SIZE
 from notation.review import ranked_action_values
 from tools import check_move_readiness
+from training.near_term_win import generate_near_term_win
 from training.self_play import move_workflow_exploration_categories
+
+
+@cache
+def _witness_bytes(seed, **kwargs):
+    # Generate each test setup once; the report must get a fresh mutable game.
+    return pickle.dumps(generate_near_term_win(seed, **kwargs), protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def _fresh_witness(seed, **kwargs):
+    return pickle.loads(_witness_bytes(seed, **kwargs))
 
 
 class SyntheticModel:
@@ -30,6 +43,16 @@ class SyntheticModel:
 
 
 class MoveReadinessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.addClassCleanup(_witness_bytes.cache_clear)
+
+    def setUp(self):
+        self.enterContext(
+            patch.object(check_move_readiness, "generate_near_term_win", side_effect=_fresh_witness)
+        )
+
     def test_always_pick_up_is_not_ready_to_stop(self):
         model = SyntheticModel()
 
