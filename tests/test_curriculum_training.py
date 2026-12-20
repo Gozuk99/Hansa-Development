@@ -1150,14 +1150,13 @@ class CurriculumTrainingTests(unittest.TestCase):
                 root = Path(directory)
                 csv_path = root / "results.csv"
                 if legacy:
-                    csv_path.write_text("game#,run_type\n1,training\n", encoding="utf-8")
+                    csv_path.write_text("game#,batch#,run_type\n1,1,training\n", encoding="utf-8")
                 runner = self.runner(root, FakeTrainer())
                 timing = {field: "1.20" for field in DETAILED_PROFILING_FIELDS}
 
                 def append(game_number, *, profiled):
-                    runner.trainer.config = replace(
-                        runner.trainer.config, detailed_profiling=profiled
-                    )
+                    config = runner.trainer.config
+                    runner.trainer.config = replace(config, detailed_profiling=profiled)
                     row = {"game#": game_number, "run": "training_end", "play_seconds": "9.5"}
                     if profiled:
                         row.update(timing)
@@ -1176,9 +1175,8 @@ class CurriculumTrainingTests(unittest.TestCase):
 
                 with csv_path.open(newline="", encoding="utf-8") as source:
                     reader = csv.DictReader(source)
-                    self.assertEqual(
-                        tuple(reader.fieldnames), csv_fields(detailed_profiling=True)
-                    )
+                    expected_fields = csv_fields(detailed_profiling=True)
+                    self.assertEqual(tuple(reader.fieldnames), expected_fields)
                     rows = {row["game#"]: row for row in reader}
                 self.assertEqual(list(rows), list("12345" if legacy else "2345"))
                 for game_number, row in rows.items():
