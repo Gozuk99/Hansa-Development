@@ -23,6 +23,7 @@ from game.invariants import validate_game  # noqa: E402
 from game.persistence import load_game, save_game  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from tools.evaluation_suite import EVALUATION_STRATA, suite_fingerprint  # noqa: E402
+from training.balanced_state_generator import EndingCondition  # noqa: E402
 from training.near_term_win import generate_near_term_win  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.targeted_state_generator import StateGenerationError  # noqa: E402
@@ -57,8 +58,13 @@ def validate_plan(plan, monitoring_seeds, *, synthetic_endgame=False):
             raise ValueError(f"{name}: use a unique positive seed not already in use")
         if type(board) is not int or type(seats) is not int or (board, seats) not in STRATA:
             raise ValueError(f"{name}: invalid map or player count")
-        if synthetic_endgame and target is not None:
-            raise ValueError(f"{name}: do not specify a round for a synthetic endgame")
+        if synthetic_endgame:
+            if target is not None:
+                raise ValueError(f"{name}: do not specify a round for a synthetic endgame")
+            try:
+                EndingCondition(row.get("ending_condition", EndingCondition.NEAR_SCORE))
+            except ValueError as error:
+                raise ValueError(f"{name}: invalid ending_condition") from error
         if target is not None and (type(target) is not int or target < 2):
             raise ValueError(f"{name}: midgame round must be an integer of at least 2")
         names.add(name)
@@ -133,8 +139,13 @@ def played_start(plan, row):
 
 
 def synthetic_endgame_start(row):
+    condition = EndingCondition(row.get("ending_condition", EndingCondition.NEAR_SCORE))
     witness = generate_near_term_win(
-        row["seed"], map_num=row["map_num"], player_count=row["player_count"], max_attempts=1
+        row["seed"],
+        map_num=row["map_num"],
+        player_count=row["player_count"],
+        max_attempts=1,
+        ending_condition=condition,
     )
     game = witness.game
     return (
@@ -142,10 +153,14 @@ def synthetic_endgame_start(row):
         {
             "evaluation_set": "mid_late_end",
             "scenario": "endgame",
+            "ending_condition": condition.value,
             "setup_seed": game.seed,
             "starting_seat": game.current_player.order,
         },
-        {"policy": "synthetic_two_action_score_witness"},
+        {
+            "policy": f"synthetic_two_action_{condition.value.removeprefix('near_')}_witness",
+            "ending_condition": condition.value,
+        },
     )
 
 
@@ -240,7 +255,7 @@ def main(argv=None):
     parser.add_argument(
         "--synthetic-endgame",
         action="store_true",
-        help="Build synthetic two-action score witnesses, not a played-game holdout",
+        help="Build synthetic two-action ending witnesses, not a played-game holdout",
     )
     args = parser.parse_args(argv)
     try:

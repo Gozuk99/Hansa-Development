@@ -77,6 +77,12 @@ opponent and mode. `incomplete_pairs_by_reason` shows why other pairs
 could not be counted. An `unknown` reason means the CSV does not establish
 that a game finished.
 
+`by_seat_position` compares the models when each controls the same seat.
+The sample count is the number of complete mirror pairs containing that seat;
+seats 4 and 5 may have fewer samples in mixed-player-count reports. Win credit
+is split between official co-winners, and a positive score margin favors the
+current model.
+
 For an incomplete holdout, `null` in the score and win metrics means the
 report withheld those numbers, not that they were zero. Without
 `--holdout-manifest`, performance averages use only completed pairs.
@@ -89,7 +95,7 @@ promoting a model.
 ## Optional: lock synthetic endgame positions
 
 This is separate from the played-game holdout above. It creates synthetic
-positions with a legal two-action route to the winning score. It doesn't
+positions with a legal two-action win. It doesn't
 train a model or tell you whether it can find that line. Don't use this
 folder for training or as the played-game holdout.
 
@@ -109,6 +115,12 @@ where this Britannia witness was verified:
 ```text
 python tools/prepare_evaluation_holdout.py ENDGAME_PLAN.json NEW_PRIVATE_FOLDER --synthetic-endgame
 ```
+
+Each fixture may specify `ending_condition`: `near_score` (the default),
+`near_bonus_markers`, or `near_completed_cities`. The generator proves
+that exact ending through normal engine actions. For example, Base 3p
+seeds 10 and 8 respectively are known bonus-marker and full-city witnesses.
+Both the manifest and metadata record the intended condition.
 
 The command tries each seed once and stops rather than silently replacing a
 missing witness. In the example, the scheduled seed is 960035116 and the

@@ -54,6 +54,12 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "each of the nine"):
             validate_plan(plan, set())
 
+    def test_synthetic_endgame_rejects_unknown_ending_condition(self):
+        plan = sample_plan()
+        plan["fixtures"] = [{**plan["fixtures"][0], "ending_condition": "other"}]
+        with self.assertRaisesRegex(ValueError, "invalid ending_condition"):
+            validate_plan(plan, set(), synthetic_endgame=True)
+
     def run_cli(self, directory, plan, *options):
         input_file = directory / "synthetic-plan.json"
         input_file.write_text(json.dumps(plan), encoding="utf-8")
@@ -110,14 +116,28 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
             plan = {
                 "engine_revision": "a" * 40,
                 "fixtures": [
-                    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5}
+                    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5},
+                    {
+                        "name": "base-markers",
+                        "seed": 10,
+                        "map_num": 1,
+                        "player_count": 3,
+                        "ending_condition": "near_bonus_markers",
+                    },
+                    {
+                        "name": "base-cities",
+                        "seed": 8,
+                        "map_num": 1,
+                        "player_count": 3,
+                        "ending_condition": "near_completed_cities",
+                    },
                 ],
             }
             result = self.run_cli(root, plan, "--synthetic-endgame")
             self.assertEqual(result.returncode, 0, result.stderr)
             suite = root / "output"
             entries = json.loads((suite / "manifest.json").read_text())
-            self.assertEqual(len(entries), 1)
+            self.assertEqual(len(entries), 3)
             entry = entries[0]
             saved = load_game(suite / entry["save_file"], restore_ai_model=False)
             self.assertEqual((saved.map_num, len(saved.players)), (3, 5))
@@ -128,6 +148,19 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
             self.assertEqual(entry["scenario"], "endgame")
             metadata = json.loads((suite / entry["metadata_file"]).read_text())
             self.assertEqual(metadata["policy"], "synthetic_two_action_score_witness")
+            self.assertEqual(
+                [entry["ending_condition"] for entry in entries],
+                ["near_score", "near_bonus_markers", "near_completed_cities"],
+            )
+            for entry in entries:
+                metadata = json.loads((suite / entry["metadata_file"]).read_text())
+                self.assertEqual(metadata["ending_condition"], entry["ending_condition"])
+            marker_start = load_game(suite / entries[1]["save_file"], restore_ai_model=False)
+            self.assertFalse(marker_start.selected_map.bonus_marker_pool)
+            city_start = load_game(suite / entries[2]["save_file"], restore_ai_model=False)
+            self.assertEqual(
+                city_start.current_full_cities_count, city_start.selected_map.max_full_cities - 1
+            )
             fingerprint, _ = suite_fingerprint(suite, entries)
             self.assertIn(f"Suite SHA-256: {fingerprint}", result.stdout)
 

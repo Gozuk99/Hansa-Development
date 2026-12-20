@@ -63,6 +63,38 @@ class PairedEvaluationReportTests(unittest.TestCase):
         rows[1]["winner_players"] = "[2]"
         self.assertAlmostEqual(report(rows, "v9", "T0")["mean_current_win_share"], 5 / 6)
 
+    def test_seat_breakdown_uses_verified_mirrors_and_shared_win_credit(self):
+        complete = self.pair("tied", [12, 12, 12], [9, 21, 15])
+        complete[0]["winner_players"] = "[1, 2, 3]"
+        cutoff = self.pair("cutoff", [100, 10, 95], [2, 80, 3])
+        cutoff[1]["completion_reason"] = "action_limit"
+        expected = [
+            {
+                "seat": 1,
+                "complete_pairs": 1,
+                "mean_current_win_share": 1 / 3,
+                "mean_archive_win_share": 0,
+                "mean_current_score_margin": 3,
+            },
+            {
+                "seat": 2,
+                "complete_pairs": 1,
+                "mean_current_win_share": 1,
+                "mean_archive_win_share": 1 / 3,
+                "mean_current_score_margin": 9,
+            },
+            {
+                "seat": 3,
+                "complete_pairs": 1,
+                "mean_current_win_share": 1 / 3,
+                "mean_archive_win_share": 0,
+                "mean_current_score_margin": -3,
+            },
+        ]
+        for rows in (complete + cutoff, cutoff[::-1] + complete[::-1]):
+            self.assertEqual(report(rows, "v9", "T0")["by_seat_position"], expected)
+        self.assertEqual(report(cutoff, "v9", "T0")["by_seat_position"], [])
+
     def test_rejects_invalid_winning_seats(self):
         for winners in ("[0]", "[4]", "[1, 1]", "[true]", '{"1": true}'):
             with self.subTest(winners=winners):
@@ -379,6 +411,10 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(actual["manifest_phase_coverage"]["unlabeled_states"], sorted(expected))
         self.assertEqual(actual["expected_pairs"], 9)
         self.assertEqual(len(actual["by_map_and_player_count"]), 9)
+        self.assertEqual(
+            [(row["seat"], row["complete_pairs"]) for row in actual["by_seat_position"]],
+            [(1, 9), (2, 9), (3, 9), (4, 6), (5, 3)],
+        )
         self.assertEqual(actual["mean_score_margin_per_seat"], 0)
         self.assertEqual(actual["completed_pair_game_length"]["mean_interactions"], 33)
         mixed = rows[:-2] + [{**row, "current_model": "other"} for row in rows[-2:]]
@@ -393,6 +429,10 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
         self.assertIsNone(missing["mean_current_win_share"])
+        for row in missing["by_seat_position"]:
+            self.assertIsNone(row["mean_current_win_share"])
+            self.assertIsNone(row["mean_archive_win_share"])
+            self.assertIsNone(row["mean_current_score_margin"])
         self.assertIsNone(missing["completed_pair_game_length"]["mean_interactions"])
         breakdown = missing["by_map_and_player_count"]
         self.assertTrue(all(row["mean_score_margin_per_seat"] is None for row in breakdown))
