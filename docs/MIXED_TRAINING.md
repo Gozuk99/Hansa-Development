@@ -44,7 +44,10 @@ or `--playable-model`; it uses the two other files you copied. Add
 For a normal resume after the batch finishes, use the same command and
 same ordered JSON list but leave out `--mixed-backup`. The checkpoint
 pins that list, the save contents, and the evaluation suite contents. Use a
-new experiment to try a different pool.
+new experiment to try a different pool. If an AI-found close call in the pinned
+list is retired (even under another stage label), the mixed run stops rather
+than substituting a different board. Choose a new experiment with an eligible
+position list to continue practice.
 
 Both games in a saved pair start on the same board with the same random
 seed, making the first- and second-ranked distinct choices respectively.
