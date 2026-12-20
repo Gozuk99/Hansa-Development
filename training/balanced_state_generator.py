@@ -797,7 +797,8 @@ def _ensure_player_controls_city(game, player, pools, rng):
 
 
 def _is_valid_generated_state(game, request):
-    if max(game.projected_scores()) - min(game.projected_scores()) > 3:
+    scores = game.projected_scores()
+    if max(scores) - min(scores) > 3:
         return False
     if not starting_scores_have_valid_sources(game):
         return False

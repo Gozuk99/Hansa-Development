@@ -48,6 +48,36 @@ class LegalActionTests(unittest.TestCase):
                     game = create_headless_game(map_num, players, seed=124)
                     self.assert_structured_matches_mask(game)
 
+    def test_post_mask_reuses_route_permission_only_for_this_call(self):
+        game = create_headless_game(3, 3, seed=124)
+        player = game.current_player
+        player.brown_priv_count = player.blue_priv_count = player.london_priv_count = 0
+        routes = game.selected_map.routes
+        for route in routes:
+            if route.region != "Wales" or len(route.posts) <= 1:
+                continue
+            if not route.posts[0].required_shape:
+                break
+        else:
+            self.fail("Expected an unrestricted Wales post in the seeded game")
+
+        route_index = routes.index(route)
+        post_index = sum(len(other.posts) for other in routes[:route_index])
+        check_privilege = game.check_brown_blue_priv
+        with mock.patch.object(game, "check_brown_blue_priv", wraps=check_privilege) as check:
+            self.assertFalse(action_legality.mask_post_action(game)[post_index])
+            self.assertEqual(check.call_args_list.count(mock.call(route)), 1)
+
+            player.brown_priv_count = 1
+            self.assertTrue(action_legality.mask_post_action(game)[post_index])
+            self.assertEqual(check.call_args_list.count(mock.call(route)), 2)
+
+            # Pending Move uses its own placement rules, not route privilege.
+            check.reset_mock()
+            player.holding_pieces = [("square", player, route.posts[0].region)]
+            action_legality.mask_post_action(game)
+            check.assert_not_called()
+
     def test_terminal_state_has_no_legal_interactions(self):
         game = create_headless_game(2, 3, seed=124)
         game.game_end = True

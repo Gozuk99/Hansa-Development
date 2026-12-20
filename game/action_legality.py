@@ -138,14 +138,17 @@ def mask_post_action(game):
     ):
         return post_tensor
 
-    can_displace = (
-        current_player.personal_supply_squares + current_player.personal_supply_circles > 1
-    )
+    supply_squares = current_player.personal_supply_squares
+    supply_circles = current_player.personal_supply_circles
+    total_supply = supply_squares + supply_circles
     move_feasibility = None
     displacement_feasibility = {}
 
     post_idx = 0
     for route in game.selected_map.routes:
+        # Only ordinary placement and displacement need route permission.
+        route_allowed = None
+        block_cost = None
         for post in route.posts:
             # Common checks for valid region transition and post not being owned
             is_post_owned = post.is_owned()
@@ -241,57 +244,39 @@ def mask_post_action(game):
                 elif is_post_owned and post.owner == current_player:
                     post_tensor[post_idx] = 1
                     post_tensor[MAX_POSTS + post_idx] = 1
-                elif is_post_empty and game.check_brown_blue_priv(route):
-                    block_cost = len(route.block_marker_owners)
-                    total_supply = (
-                        current_player.personal_supply_squares
-                        + current_player.personal_supply_circles
-                    )
-                    if (
-                        current_player.personal_supply_squares > 0
-                        and total_supply > block_cost
-                        and (not post.required_shape or post.required_shape == "square")
-                    ):
-                        post_tensor[post_idx] = 1
-                    if (
-                        current_player.personal_supply_circles > 0
-                        and total_supply > block_cost
-                        and (not post.required_shape or post.required_shape == "circle")
-                    ):
-                        post_tensor[MAX_POSTS + post_idx] = 1
-                elif (
-                    is_post_owned
-                    and post.owner != current_player
-                    and game.check_brown_blue_priv(route)
-                    and can_displace
-                ):
-                    displacement_cost = 2 if post.owner_piece_shape == "square" else 3
-                    if (
-                        current_player.personal_supply_squares
-                        + current_player.personal_supply_circles
-                        >= displacement_cost
-                    ):
-                        displacement_key = (route, post.owner, post.owner_piece_shape)
-                        if displacement_key not in displacement_feasibility:
-                            displacement_feasibility[displacement_key] = (
-                                displacement_can_be_completed(
-                                    game,
-                                    route,
-                                    post.owner,
-                                    post.owner_piece_shape,
-                                )
-                            )
-                        if displacement_feasibility[displacement_key]:
-                            if (
-                                post.required_shape in (None, "square")
-                                and current_player.personal_supply_squares > 0
+                else:
+                    if route_allowed is None:
+                        route_allowed = game.check_brown_blue_priv(route)
+                    if route_allowed and is_post_empty:
+                        if block_cost is None:
+                            block_cost = len(route.block_marker_owners)
+                        if total_supply > block_cost:
+                            if supply_squares > 0 and (
+                                not post.required_shape or post.required_shape == "square"
                             ):
                                 post_tensor[post_idx] = 1
-                            if (
-                                post.required_shape in (None, "circle")
-                                and current_player.personal_supply_circles > 0
+                            if supply_circles > 0 and (
+                                not post.required_shape or post.required_shape == "circle"
                             ):
                                 post_tensor[MAX_POSTS + post_idx] = 1
+                    elif route_allowed:
+                        displacement_cost = 2 if post.owner_piece_shape == "square" else 3
+                        if total_supply >= displacement_cost:
+                            displacement_key = (route, post.owner, post.owner_piece_shape)
+                            if displacement_key not in displacement_feasibility:
+                                displacement_feasibility[displacement_key] = (
+                                    displacement_can_be_completed(
+                                        game,
+                                        route,
+                                        post.owner,
+                                        post.owner_piece_shape,
+                                    )
+                                )
+                            if displacement_feasibility[displacement_key]:
+                                if supply_squares > 0 and post.required_shape in (None, "square"):
+                                    post_tensor[post_idx] = 1
+                                if supply_circles > 0 and post.required_shape in (None, "circle"):
+                                    post_tensor[MAX_POSTS + post_idx] = 1
             post_idx += 1
 
     return post_tensor
