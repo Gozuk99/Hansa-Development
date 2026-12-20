@@ -837,24 +837,33 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             "seat_ownership": '["current", "v1", "current"]',
             "winner_models": '["current"]',
             "final_scores": "[20, 2, 10]",
-            "action_count": 100,
+            "action_count": 20,
             "completion_reason": "normal",
         }
-        mirror = {**game, "seat_ownership": '["v1", "current", "v1"]'}
+        mirror = {**game, "seat_ownership": '["v1", "current", "v1"]', "action_count": 40}
         timeout = {
             **mirror,
             "evaluation_state": "timeout",
             "winner_models": "[]",
             "final_scores": "[99, 99, 99]",
             "completion_reason": "action_limit",
+            "action_count": 200,
         }
-        summary = summarize_head_to_head(
-            current, archive, (game, mirror, {**game, "evaluation_state": "timeout"}, timeout)
-        )
+        failed_pair = ({**game, "evaluation_state": "timeout", "action_count": 100}, timeout)
+        summary = summarize_head_to_head(current, archive, (game, mirror, *failed_pair))
         self.assertEqual(summary["current_controlled_seats"], 6)
         self.assertAlmostEqual(summary["current_win_rate_per_controlled_seat"], 2 / 3)
         self.assertAlmostEqual(summary["current_average_final_score"], 32 / 3)
         self.assertEqual(summary["timeouts"], 1)
+        self.assertEqual(summary["average_actions"], 30)
+
+        missing_length = summarize_head_to_head(
+            current, archive, (game, {**mirror, "action_count": ""}, *failed_pair)
+        )
+        self.assertIsNone(missing_length["average_actions"])
+        self.assertEqual(
+            missing_length["current_average_final_score"], summary["current_average_final_score"]
+        )
 
     def test_resume_state_validation_requires_complete_mirrored_pairs(self):
         first = {

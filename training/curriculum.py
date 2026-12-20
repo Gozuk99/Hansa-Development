@@ -13,6 +13,7 @@ import traceback
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -1885,14 +1886,18 @@ class CurriculumRunner:
         if criteria.require_tier_one_advantage:
             games = {}
             wins = {}
+            zero = Fraction()
             for trajectory in trajectories:
                 for tier in trajectory.seat_tiers:
                     games[tier] = games.get(tier, 0) + 1
-                for winner in trajectory.winner_indices:
+                winners = trajectory.winner_indices
+                for winner in winners:
                     tier = trajectory.seat_tiers[winner]
-                    wins[tier] = wins.get(tier, 0) + 1
-            tier_one_rate = wins.get(1, 0) / games.get(1, 1)
-            lower_rates = [wins.get(tier, 0) / count for tier, count in games.items() if tier != 1]
+                    wins[tier] = wins.get(tier, zero) + Fraction(1, len(winners))
+            tier_one_rate = wins.get(1, zero) / games.get(1, 1)
+            lower_rates = [
+                wins.get(tier, zero) / count for tier, count in games.items() if tier != 1
+            ]
             if lower_rates and tier_one_rate <= sum(lower_rates) / len(lower_rates):
                 return False
         if self.rolling_losses:

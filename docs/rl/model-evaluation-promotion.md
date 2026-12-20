@@ -64,7 +64,10 @@ where available. A rejected, stalled, or timed-out game is not a normal result.
 - **Reliability:** count planned and completed games and whole pairs separately.
   Compare scores and wins only on completed pairs, and disclose failures
   separately by seed and configuration. Report invalid actions, stalls/limits,
-  and mean, median, and max turns (and interactions separately). The action cap
+  and mean, median, and max turns (and interactions separately). In the
+  lineage head-to-head CSV, `average_actions` uses only completed pairs with
+  both interaction counts recorded. Timeouts and failures are counted
+  separately. The action cap
   is a safety net, not a detector for repeated states or no meaningful progress.
 - **Example launch gates, agreed before testing:** the champion matchup's
   confidence interval must exclude zero improvement and its point improvement
