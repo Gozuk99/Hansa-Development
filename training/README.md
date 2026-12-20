@@ -85,8 +85,8 @@ and all-Move-turn penalty counts, route-creating Moves, and immediate
 Move-to-Claim conversions. The dashboard derives ratios safely from those raw
 counters. It aggregates the
 fixed evaluation games by batch and applies its existing map and player filters.
-Early-game evaluation is reported separately from the established fixed suite;
-these values are diagnostics and do not add or change any reward.
+The dashboard separates Standard and Fresh evaluation results. These values
+are diagnostics and do not add or change any reward.
 
 ### Try the new model inputs without replacing your model
 
@@ -121,8 +121,9 @@ different CSV match. Keep the original checkpoint, CSV, playable model and
 source-state files for recovery and review.
 
 Making this copy does not change the desktop model. A separate curriculum run
-also keeps any promoted playable export in
-`<checkpoint filename>.run/hansa_nn_model.pth` by default. Desktop AI seats and
+writes its playable model as learning groups finish, to
+`<checkpoint filename>.run/hansa_nn_model.pth` by default. This is not a
+best-model promotion decision. Desktop AI seats and
 Suggest Move use `hansa_nn_model.pth` in the project root, not the newest copy
 or a training checkpoint. Keep the current desktop model while testing. If
 you later choose a trusted playable export for desktop use, start a new game
@@ -181,7 +182,8 @@ Other platforms do not schedule a stop or request sleep.
 
 The default generated training cycle shuffles 20 starts: 10 fresh (50%),
 0 early, 3 mid (15%), 4 late (20%), and 3 end (15%). Fresh starts already cover
-opening play; the separate early profile remains available for evaluation.
+opening play; the separate early profile remains available for generated
+fallback evaluation if the fixed manifest is missing.
 Training generates each start from its seed. Fixed evaluation reuses the
 committed boards without learning from them. Existing saved practice boards
 are used only when you opt in to practice on them.
@@ -217,9 +219,10 @@ exactly one post short: one of two,
 two of three, or three of four posts. Automatic training focuses do not add an
 opponent blocker to that final post, so the model must place the missing piece
 before it can claim the route.
-The fixed evaluation suite contains 27 established version 9 Mid/Late/End
-positions and 27 version 10 Fresh positions: one Fresh game for every map,
-supported player count, and bonus-marker setup. Fresh evaluation begins from
+The version 11 fixed evaluation suite contains 27 Mid/Late/End positions
+and 27 Fresh positions, retaining the earlier scenario definitions and seeds
+on the corrected boards. There is one Fresh game for every map, supported
+player count, and bonus-marker setup. Fresh evaluation begins from
 the untouched initial position with deterministic optional modules. CSV `run`
 values identify `evaluation_mid_late_end` versus `evaluation_fresh`, and the
 dashboard provides a shared filtered view for both evaluation sets.
@@ -246,16 +249,20 @@ For example, `--batch 10 --iterations 100` runs ten batches. Each batch contains
 100 learning games followed by the 54 fixed test-only games, for 1,000 learning
 games and 540 test-only games total.
 
-Generated early training games use a 15,000-interaction limit; mid, late, and
-end training games remain at 10,000. Every fixed evaluation game, including the
-early benchmark, remains capped at 10,000 so timeout rates stay comparable.
-Action counts and completion reasons show whether an early game finished during
-the extra 5,000 interactions or still timed out at 15,000. Promotion considers
+If the early training profile is enabled, it uses a 15,000-interaction limit;
+other training games and fixed or fallback evaluation games remain capped at
+10,000. Action counts and completion reasons show whether an early training
+game finished during the extra 5,000 interactions or still timed out at
+15,000. Curriculum-stage advancement considers
 invalid actions, unfinished games, fixed-state evaluation completion, Tier 1
 performance, and rolling loss. The Tier 1 comparison splits one win among
 official co-winners; other players get no credit. An exact tie is not an
 advantage. Unfinished games do not train the model. The default run keeps
 diagnostic files under `training_data/failures/`.
+
+Any unfinished evaluation attempt blocks stage advancement, even if a retry
+later succeeds. `--minimum-evaluation-completion` is kept for checkpoint
+compatibility and does not relax this requirement.
 
 By default, runs collect only generation, play, and learning times. Pass
 `--detailed-profiling` to record nine more timings from the game's action loop.
@@ -342,6 +349,13 @@ stage, or game settings. This example picks up to four matching positions:
 ```powershell
 python tools/train_saved_positions.py --checkpoint training_output/curriculum/training_checkpoint.pth --output training_output/practice/map2-candidate.pth --pool all --map 2 --players 4 --stage late --setting tiles=true --limit 4
 ```
+
+Without map, player, stage or setting filters, `--pool` rotates across the available
+map/player combinations, then stored stage labels within each, using `--seed` for
+repeatable selection. Change the seed for a different order or selection. Explicit
+filters keep their deterministic matching order. Stage filters match the saved
+label, not an inferred game maturity; generated upgrade-claim practice uses the
+`mid` label even if its actual turn is earlier or later.
 
 The practice run tries the checkpoint's top two distinct legal opening choices
 (`--choices 3` tries three) from the same board and same starting action seed.

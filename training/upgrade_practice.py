@@ -57,7 +57,9 @@ def available_upgrade_claims(game, legal):
 def upgrade_practice_positions(map_num, players, *, seed, count):
     results = []
     seen = set()
-    for offset in range(20):
+    # Crowded five-player boards can repeat the same reachable route/upgrade.
+    # Extend only the search budget; earlier successful requests stay identical.
+    for offset in range(40):
         game_seed = seed + offset
         game = GameConfiguration(
             map_num=map_num,
