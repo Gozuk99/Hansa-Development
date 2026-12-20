@@ -189,9 +189,7 @@ class PracticeSelectionTests(unittest.TestCase):
             for map_num, players in ((1, 3), (2, 4), (3, 5)):
                 for offset, stage in enumerate(("early", "end")):
                     for extra in range(2):
-                        game = Game(
-                            map_num, players, seed=100 * map_num + 10 * offset + extra
-                        )
+                        game = Game(map_num, players, seed=100 * map_num + 10 * offset + extra)
                         save_practice_position(game, stage=stage, root=root)
             # More available Map 1 saves must not crowd out the other boards.
             for seed in range(201, 205):
@@ -200,9 +198,7 @@ class PracticeSelectionTests(unittest.TestCase):
             chosen = select_practice_paths(**kwargs, selection_seed=17)
             self.assertEqual(len(chosen), 6)
             self.assertEqual(len({path.parent for path in chosen[:3]}), 3)
-            self.assertEqual(
-                len({(path.parent, path.name.split("-")[0]) for path in chosen}), 6
-            )
+            self.assertEqual(len({(path.parent, path.name.split("-")[0]) for path in chosen}), 6)
             self.assertEqual(select_practice_paths(**kwargs, selection_seed=17), chosen)
             self.assertNotEqual(select_practice_paths(**kwargs, selection_seed=18), chosen)
             explicit = select_practice_paths(pool="manual", map_num=1, limit=6, root=root)
