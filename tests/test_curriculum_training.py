@@ -1144,6 +1144,49 @@ class CurriculumTrainingTests(unittest.TestCase):
                 DETAILED_PROFILING_FIELDS,
             )
 
+    def test_appending_unprofiled_rows_preserves_historical_detailed_timings(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                csv_path = root / "results.csv"
+                if legacy:
+                    csv_path.write_text("game#,run_type\n1,training\n", encoding="utf-8")
+                runner = self.runner(root, FakeTrainer())
+                timing = {field: "1.20" for field in DETAILED_PROFILING_FIELDS}
+
+                def append(game_number, *, profiled):
+                    runner.trainer.config = replace(
+                        runner.trainer.config, detailed_profiling=profiled
+                    )
+                    row = {"game#": game_number, "run": "training_end", "play_seconds": "9.5"}
+                    if profiled:
+                        row.update(timing)
+                    runner._append_csv((row,))
+
+                append(2, profiled=False)
+                with csv_path.open(newline="", encoding="utf-8") as source:
+                    self.assertEqual(tuple(csv.DictReader(source).fieldnames), CSV_FIELDS)
+                append(3, profiled=True)
+                with mock.patch(
+                    "training.curriculum.tempfile.NamedTemporaryFile",
+                    side_effect=AssertionError("unchanged CSV header should not be rewritten"),
+                ):
+                    append(4, profiled=False)
+                    append(5, profiled=True)
+
+                with csv_path.open(newline="", encoding="utf-8") as source:
+                    reader = csv.DictReader(source)
+                    self.assertEqual(
+                        tuple(reader.fieldnames), csv_fields(detailed_profiling=True)
+                    )
+                    rows = {row["game#"]: row for row in reader}
+                self.assertEqual(list(rows), list("12345" if legacy else "2345"))
+                for game_number, row in rows.items():
+                    expected = timing if game_number in {"3", "5"} else dict.fromkeys(timing, "")
+                    self.assertEqual({field: row[field] for field in timing}, expected)
+                for game_number in "2345":
+                    self.assertEqual(rows[game_number]["play_seconds"], "9.5")
+
     def test_loop_control_timing_is_printed_only_with_detailed_profiling(self):
         class ZeroSubtimingTrainer(FakeTrainer):
             def collect_game(self, *args, **kwargs):
