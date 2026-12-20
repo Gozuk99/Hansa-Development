@@ -562,7 +562,7 @@ function renderEvaluationPanel(container) {
         return ordered.map(({batch}) => {
           const entry = playerBatches.get(batch);
           return entry && entry.tierGames['1']
-            ? entry.tierWins['1']/entry.tierGames['1']*100 : null;
+            ? (entry.tierWins['1'] || 0)/entry.tierGames['1']*100 : null;
         });
       })())})).filter((_series,index) => players === 'all' || players === String(index+3)),
     '%',{maximum:100}) : '';

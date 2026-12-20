@@ -142,7 +142,10 @@ def migrate_file(source, destination):
     """Write one new copy, refusing to replace any existing path."""
     if os.path.lexists(destination):
         raise FileExistsError(f"Destination already exists: {destination}")
-    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+    try:
+        checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+    except EOFError as error:
+        raise ValueError("The source checkpoint is empty or truncated.") from error
     converted = migrate_payload(checkpoint)
     temporary = None
     try:
