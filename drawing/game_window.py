@@ -36,6 +36,7 @@ from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
     CityInteraction,
+    IncomeInteraction,
     PieceShape,
     PlayerInteraction,
     PostInteraction,
@@ -111,11 +112,41 @@ class GameWindow:
         self.score_panel_seat = 0
 
     def _apply_action(self, index):
-        if is_recorded_green_city_skip(self.game, index):
-            self.game.decline_green_city_bonus()
-        else:
-            self.game.apply_action(index)
+        game = self.game
+        if is_recorded_green_city_skip(game, index):
+            game.decline_green_city_bonus()
+            self._record_action(index)
+            return
+        action = DEFAULT_ACTION_CODEC.decode(index)
+        actor = game.current_player
+        if (
+            isinstance(action, IncomeInteraction)
+            and game.turn_phase is TurnPhase.ACTIONS
+            and getattr(actor, "control", PlayerControl.HUMAN).is_human
+            and self._hold_after_income()
+        ):
+            merchants = action.merchant_count
+            traders = min(actor.general_stock_squares, actor.bank - merchants)
+            game.apply_exact_income(traders, merchants, hold_turn=True)
+            self._record_action(("income-hold", traders, merchants))
+            return
+        game.apply_action(index)
         self._record_action(index)
+
+    def _hold_after_income(self):
+        game = self.game
+        actor = game.current_player
+        return (
+            actor.actions_remaining == 1
+            and not game.replace_bonus_marker
+            and game.income_favour_responder(actor) is None
+            and any(marker.type == "Move3" for marker in actor.bonus_markers)
+            and any(
+                post.owner is not None and post.owner is not actor
+                for route in game.selected_map.routes
+                for post in route.posts
+            )
+        )
 
     def _record_action(self, event):
         self.opening_odds = False
@@ -876,8 +907,11 @@ class GameWindow:
                             if legacy is not None:
                                 self._apply_action(legacy)
                             else:
-                                self.game.apply_exact_income(traders, merchants)
-                                self._record_action(("income", traders, merchants))
+                                hold = self._hold_after_income()
+                                self.game.apply_exact_income(traders, merchants, hold_turn=hold)
+                                self._record_action(
+                                    ("income-hold" if hold else "income", traders, merchants)
+                                )
                             action_applied = True
                         continue
                     if event.button == 1 and self.practice_rect.collidepoint(position):
