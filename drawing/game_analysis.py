@@ -36,12 +36,14 @@ _OPTIONS = (
     ("view_seats", "View players", _PLAYERS),
     (
         "metric",
-        "Heat map",
+        "Analysis",
         (
             ("displacements", "Displacements"),
             ("claims", "Route claims"),
             ("winner_cities", "Winner city control"),
             ("winner_first_routes", "Winner first route action"),
+            ("first_upgrades", "First upgrades"),
+            ("favour_acquisition", "Tile acquisition"),
         ),
     ),
 )
@@ -89,6 +91,70 @@ def _archive_options(archive):
     )
 
 
+def _draw_analysis_table(canvas, heading, subtitle, columns, rows):
+    """Draw a small table in the same area as the map, using the visible board scope."""
+    title = pygame.font.Font(None, 56)
+    font = pygame.font.Font(None, 40)
+    ink = (34, 31, 30)
+
+    def label(text, x, y, font=font):
+        canvas.blit(font.render(text, True, ink), (x, y))
+
+    label(heading, 100, 80, title)
+    label(subtitle, 100, 152)
+    for heading, x in columns:
+        label(heading, x, 240)
+    for index, row in enumerate(rows):
+        y = 310 + index * 70
+        for value, (_, x) in zip(row, columns, strict=True):
+            label(value, x, y)
+
+
+def _draw_first_upgrades(canvas, total_seats, counts):
+    columns = (("Ability", 100), ("Seats", 500), ("Share", 680))
+    rows = tuple(
+        (ability, str(count), f"{count / total_seats:.1%}" if total_seats else "n/a")
+        for ability, count in counts
+    )
+    _draw_analysis_table(
+        canvas,
+        "First completed upgrade",
+        f"{total_seats} seats in the matching games",
+        columns,
+        rows,
+    )
+
+
+def _draw_favour_acquisition(canvas, matching, unknown, counts):
+    columns = (
+        ("Tile", 100),
+        ("Offered", 570),
+        ("Bought", 750),
+        ("Buy %", 930),
+        ("First", 1120),
+        ("Winners", 1300),
+    )
+    labels = dict(_TILE_CHOICES)
+    rows = tuple(
+        (
+            labels[tile],
+            str(offered),
+            str(bought),
+            f"{bought / offered:.1%}" if offered else "n/a",
+            str(first),
+            str(winners),
+        )
+        for tile, offered, bought, first, winners in counts
+    )
+    _draw_analysis_table(
+        canvas,
+        "Favour tile acquisition",
+        f"{matching - unknown} matching games with verified tile facts; {unknown} unavailable",
+        columns,
+        rows,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -104,11 +170,24 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     )
     canvas = display.canvas
     canvas.fill(TAN)
-    draw_upgrades(canvas, board)
-    draw_cities_and_offices(canvas, board.cities)
-    draw_routes(canvas, board.routes)
+    if metric not in ("first_upgrades", "favour_acquisition"):
+        draw_upgrades(canvas, board)
+        draw_cities_and_offices(canvas, board.cities)
+        draw_routes(canvas, board.routes)
 
-    if metric == "winner_cities":
+    if metric == "first_upgrades":
+        matching, total_seats, counts = archive.first_upgrade_counts(board_filter)
+        _draw_first_upgrades(canvas, total_seats, counts)
+        rates = ()
+        summary = "One first upgrade per seat; no upgrade and unknown are counted separately."
+    elif metric == "favour_acquisition":
+        matching, unknown, counts = archive.favour_acquisition_counts(board_filter)
+        _draw_favour_acquisition(canvas, matching, unknown, counts)
+        rates = ()
+        summary = (
+            "Buy %: offered games. First: first tile bought. Winners: bought by official winners."
+        )
+    elif metric == "winner_cities":
         matching, rates = archive.winner_city_rates(board_filter)
         city_rates = {code: rate for _, code, rate in rates}
         for city in board.cities:
@@ -140,7 +219,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         if metric == "winner_first_routes" and rates:
             summary = "Ring share: first ordinary placement or displacement by each winner."
     count_text = f"{matching} of {len(archive.games)} verified games match this view"
-    if metric != "winner_cities":
+    if metric not in ("winner_cities", "first_upgrades", "favour_acquisition"):
         count_text += f"; {heat.total_events} {events}"
     count_text += "."
     if not matching:
