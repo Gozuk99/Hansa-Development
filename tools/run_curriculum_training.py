@@ -130,7 +130,12 @@ def parse_args(argv=None):
         help="Skip saving evaluation game records",
     )
     parser.add_argument("--maximum-unfinished-rate", type=float, default=0.05)
-    parser.add_argument("--minimum-evaluation-completion", type=float, default=0.95)
+    parser.add_argument(
+        "--minimum-evaluation-completion",
+        type=float,
+        default=0.95,
+        help="Legacy resume setting; any unfinished evaluation attempt blocks stage advancement.",
+    )
     parser.add_argument("--loss-tolerance", type=float, default=0.10)
     parser.add_argument("--rolling-loss-window", type=int, default=5)
     parser.add_argument(
