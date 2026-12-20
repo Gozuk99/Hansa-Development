@@ -33,7 +33,7 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
         self.assertEqual(game.winner_seats, (2, 3))
         self.assertEqual(game.first_upgrades, ("Book", None, None))
         matching, seats, counts = archive.first_upgrade_counts(
-            GameFilter(map_num=2, player_count=3)
+            GameFilter(map_num=2, player_count=3),
         )
         self.assertEqual((matching, seats), (1, 3))
         self.assertEqual(dict(counts)["Book"], 1)
@@ -52,7 +52,10 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
         with patch("game.game_runner.select_progress_action", side_effect=choose):
             record = parse(export_base_game(run_game(1, 3, 129).replay_record()))
         first = {}
-        result = replay(record, after_item=lambda game, _item: _observe_first_upgrades(game, first))
+        result = replay(
+            record,
+            after_item=lambda game, _item: _observe_first_upgrades(game, first),
+        )
         self.assertTrue(result.game.game_end)
         facts = _completed_facts(record, result, first_upgrades=first)
         self.assertEqual(facts.first_upgrades, (None, "Bank", None))

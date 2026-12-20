@@ -970,9 +970,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             (first, {**second, "seat_tiers": ""}),
         ):
             with self.assertRaisesRegex(RuntimeError, "both mirrors"):
-                _completed_head_to_head_states(
-                    invalid, entries, "current", "v1", T0_SELECTION_MODE
-                )
+                _completed_head_to_head_states(invalid, entries, "current", "v1", T0_SELECTION_MODE)
 
     def test_resume_skips_completed_standard_and_head_to_head_work(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1099,7 +1097,9 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             ),
                         )
                         previous = details_path.read_bytes()
-                        with self.assertRaisesRegex(RuntimeError, "unknown or missing selection mode"):
+                        with self.assertRaisesRegex(
+                            RuntimeError, "unknown or missing selection mode"
+                        ):
                             resume_run()
                         self.assertEqual(details_path.read_bytes(), previous)
                         evaluate_standard.assert_not_called()
