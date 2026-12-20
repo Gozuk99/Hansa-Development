@@ -154,6 +154,11 @@ all selected events on the displayed map and player count, not the chance of
 the event in a particular game. **Winner city control** shows how often an
 official winner controlled each city at the end, out of all matching games.
 If the game has co-winners, either winner can count, once per city per game.
+**Winner office ownership** highlights each city where any official winner
+owned at least one office at game end, whether or not the winner controlled
+that city. The share uses matching games with verified office facts; unavailable
+records are reported separately. Multiple offices or co-winners in the same
+city count once per game. This includes additional and green-city offices.
 **Winner first route action** counts the first ordinary placement or displacement
 by each official winner, once per winner. Co-winners count separately; seats
 without a recorded ordinary placement/displacement do not contribute. Rings show
@@ -174,6 +179,18 @@ including co-winners. Games with no purchase are included when the tile was
 available. An unoffered tile has no buy percentage, and unavailable tile facts
 are reported separately. These descriptive counts do not establish that a tile
 causes wins.
+**Marker acquisition** counts ordinary bonus markers actually received,
+by marker type, and the subset acquired by official winners (including
+co-winners). Games without acquisitions contribute zero; unavailable facts
+are reported separately. Replacement draws, permanent route effects, and
+unsupported Promo profiles do not count as acquisitions. These are event
+counts, not win probabilities or evidence that a marker causes wins.
+**Extra VP claims** shows how many matching games had each of the four
+special prestige boxes (7, 8, 9 or 11 VP) claimed, and how many claims were
+made by official winners. Claims come from verified HTN route rewards and
+must match the final box owners. Ordinary route points and office or city
+control points are not prestige claims. Verified games with no prestige claim
+count as zero; unavailable facts are reported separately.
 The footer also shows the average final score per player for the displayed
 board and all active filters. Switching layers or changing filters does
 not rescan the folder.

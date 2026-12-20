@@ -44,6 +44,9 @@ _OPTIONS = (
             ("winner_first_routes", "Winner first route action"),
             ("first_upgrades", "First upgrades"),
             ("favour_acquisition", "Tile acquisition"),
+            ("marker_acquisition", "Marker acquisition"),
+            ("winner_offices", "Winner office ownership"),
+            ("prestige_claims", "Extra VP claims"),
         ),
     ),
 )
@@ -155,6 +158,52 @@ def _draw_favour_acquisition(canvas, matching, unknown, counts):
     )
 
 
+def _draw_marker_acquisition(canvas, stats):
+    labels = (
+        ("PlaceAdjacent", "Additional trading post"),
+        ("SwapOffice", "Swap office"),
+        ("Move3", "Move 3"),
+        ("UpgradeAbility", "Develop ability"),
+        ("3Actions", "+3 actions"),
+        ("4Actions", "+4 actions"),
+    )
+    totals = {marker: [0, 0] for marker, _ in labels}
+    for _, _, marker, count, winners in stats.counts:
+        totals[marker][0] += count
+        totals[marker][1] += winners
+    known = stats.matching_games - stats.unknown_games
+    rows = tuple(
+        (
+            label,
+            str(totals[marker][0]) if known else "n/a",
+            str(totals[marker][1]) if known else "n/a",
+        )
+        for marker, label in labels
+    )
+    _draw_analysis_table(
+        canvas,
+        "Bonus-marker acquisition",
+        f"{known} matching games with verified marker facts; {stats.unknown_games} unavailable",
+        (("Marker", 100), ("Acquired", 560), ("By winners", 850)),
+        rows,
+    )
+
+
+def _draw_prestige_claims(canvas, matching, unknown, counts):
+    known = matching - unknown
+    rows = tuple(
+        (str(value), str(claimed) if known else "n/a", str(winners) if known else "n/a")
+        for value, claimed, winners in counts
+    )
+    _draw_analysis_table(
+        canvas,
+        "Special prestige claims",
+        f"{known} matching games with verified prestige facts; {unknown} unavailable",
+        (("Extra VP", 100), ("Claimed games", 450), ("By winners", 850)),
+        rows,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -170,7 +219,12 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     )
     canvas = display.canvas
     canvas.fill(TAN)
-    if metric not in ("first_upgrades", "favour_acquisition"):
+    if metric not in (
+        "first_upgrades",
+        "favour_acquisition",
+        "marker_acquisition",
+        "prestige_claims",
+    ):
         draw_upgrades(canvas, board)
         draw_cities_and_offices(canvas, board.cities)
         draw_routes(canvas, board.routes)
@@ -187,17 +241,41 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         summary = (
             "Buy %: offered games. First: first tile bought. Winners: bought by official winners."
         )
-    elif metric == "winner_cities":
-        matching, rates = archive.winner_city_rates(board_filter)
+    elif metric == "marker_acquisition":
+        stats = archive.marker_acquisition_counts(board_filter)
+        matching = stats.matching_games
+        _draw_marker_acquisition(canvas, stats)
+        rates = ()
+        summary = (
+            f"{stats.total_events} acquired; {stats.winner_events} by official winners. "
+            "Replacement draws and permanent effects excluded."
+        )
+        if matching == stats.unknown_games:
+            summary = "Verified marker acquisition facts are unavailable for this view."
+    elif metric == "prestige_claims":
+        matching, unknown, counts = archive.prestige_claim_counts(board_filter)
+        _draw_prestige_claims(canvas, matching, unknown, counts)
+        rates = ()
+        summary = "Special prestige only; ordinary route and city-control points excluded."
+    elif metric in ("winner_cities", "winner_offices"):
+        if metric == "winner_offices":
+            matching, unknown, rates = archive.winner_office_rates(board_filter)
+            summary = "Share of games with a winner-owned office in each city (not city control)."
+            if matching == unknown:
+                summary = "Verified office ownership facts are unavailable for this view."
+            elif not rates:
+                summary = "No winner-owned offices in the verified office records."
+        else:
+            matching, rates = archive.winner_city_rates(board_filter)
+            summary = "Each city shows the share of matching games where a winner controlled it."
+            if not rates:
+                summary = "No cities were controlled by winners in the matching games."
         city_rates = {code: rate for _, code, rate in rates}
         for city in board.cities:
             rate = city_rates.get(city_code(city), 0)
             if rate:
                 bounds = pygame.Rect(city.x_pos, city.y_pos, city.width, city.height)
                 pygame.draw.rect(canvas, _HEAT_COLOR, bounds.inflate(8, 8), 2 + round(7 * rate))
-        summary = "Each city shows the share of matching games where a winner controlled it."
-        if not rates:
-            summary = "No cities were controlled by winners in the matching games."
     else:
         if metric == "winner_first_routes":
             events = "winner first route actions"
@@ -219,8 +297,17 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         if metric == "winner_first_routes" and rates:
             summary = "Ring share: first ordinary placement or displacement by each winner."
     count_text = f"{matching} of {len(archive.games)} verified games match this view"
-    if metric not in ("winner_cities", "first_upgrades", "favour_acquisition"):
+    if metric not in (
+        "winner_cities",
+        "winner_offices",
+        "first_upgrades",
+        "favour_acquisition",
+        "marker_acquisition",
+        "prestige_claims",
+    ):
         count_text += f"; {heat.total_events} {events}"
+    if metric == "winner_offices" and unknown:
+        count_text += f"; {unknown} office records unavailable"
     count_text += "."
     if not matching:
         summary = "No verified games match this view."
