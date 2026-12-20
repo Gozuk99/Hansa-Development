@@ -4098,20 +4098,21 @@ class SelfPlayTrainingTests(unittest.TestCase):
             range(2), weights=normalized_rank_weights(2), k=1
         )
 
-    def test_top_k_with_tied_scores_stays_within_legal_pool(self):
+    def test_top_k_with_tied_scores_preserves_legal_group_order(self):
         trainer = self.trainer()
         scores = torch.tensor([0.0, 5.0, 5.0, 5.0])
         trainer.rng = mock.Mock()
         trainer.rng.random.return_value = 0.9
-        trainer.rng.choices.return_value = [0]
 
-        selection = trainer._select_action(scores, [1, 2, 3], PolicyTier(1, 2, 0.05))
+        for rank, expected_action in enumerate((3, 2)):
+            trainer.rng.choices.return_value = [rank]
+            selection = trainer._select_action(scores, [3, 2, 1], PolicyTier(1, 2, 0.05))
+            self.assertEqual(selection.action_index, expected_action)
+            self.assertEqual(selection.model_rank, rank + 1)
 
-        self.assertIn(selection.action_index, {1, 2, 3})
-        trainer.rng.choices.assert_called_once_with(
-            range(2),
-            weights=normalized_rank_weights(2),
-            k=1,
+        self.assertEqual(
+            trainer.rng.choices.call_args_list,
+            [mock.call(range(2), weights=normalized_rank_weights(2), k=1)] * 2,
         )
 
     def test_effective_k_and_fully_random_tier(self):

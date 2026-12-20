@@ -3,11 +3,12 @@ import unittest
 from contextlib import redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_config import GameConfiguration, human_players
-from game.game_runner import legal_action_indices
+from game.game_runner import legal_action_indices, select_progress_action
 from game.structured_actions import RouteInteraction
 from tools.generate_training_states import main
 from training.practice_positions import practice_position_metadata
@@ -21,6 +22,31 @@ class UpgradePracticeTests(unittest.TestCase):
             map_num=2, player_count=3, player_controls=human_players(3), seed=1
         ).create_game()
         self.assertEqual(list(available_upgrade_claims(game, legal_action_indices(game))), [])
+
+    def test_keys_upgrade_can_advance_without_changing_multiplier(self):
+        game = GameConfiguration(
+            map_num=3, player_count=3, player_controls=human_players(3), seed=17
+        ).create_game()
+        game.set_interactive_errors(False)
+        rng = Random(17)
+        for _ in range(105):
+            self.assertFalse(game.game_end)
+            legal = legal_action_indices(game)
+            game.apply_ai_action(select_progress_action(game, legal, rng))
+
+        player = game.current_player
+        self.assertEqual((player.keys, player.keys_index), (2, 1))
+        legal = legal_action_indices(game)
+        self.assertIn(452, legal)
+        claims = {claim["action_index"]: claim for claim in available_upgrade_claims(game, legal)}
+        self.assertIn(452, claims)
+        claim = claims[452]
+        self.assertEqual(claim["upgrade"], "Keys")
+        self.assertEqual((claim["before"], claim["after"]), (2, 2))
+        self.assertEqual((claim["before_track_index"], claim["after_track_index"]), (1, 2))
+        self.assertEqual(player.keys_index, 1)
+        game.apply_ai_action(452)
+        self.assertEqual((player.keys, player.keys_index), (2, 2))
 
     def test_cli_saves_verified_upgrade_claims_in_separate_pool(self):
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
@@ -63,9 +89,20 @@ class UpgradePracticeTests(unittest.TestCase):
                     getattr(points_game.players[claim["seat"] - 1], upgrade), claim["before"]
                 )
 
+                if upgrade == "keys":
+                    self.assertEqual(player.keys_index, claim["before_track_index"])
+                    self.assertEqual(
+                        points_game.players[claim["seat"] - 1].keys_index,
+                        claim["before_track_index"],
+                    )
+
                 game.apply_ai_action(claim["action_index"])
                 self.assertEqual(getattr(player, upgrade), claim["after"])
-                self.assertNotEqual(claim["before"], claim["after"])
+                if upgrade == "keys":
+                    self.assertEqual(player.keys_index, claim["after_track_index"])
+                    self.assertLess(claim["before_track_index"], claim["after_track_index"])
+                else:
+                    self.assertNotEqual(claim["before"], claim["after"])
 
     def test_upgrade_practice_cannot_write_evaluation(self):
         with self.assertRaisesRegex(SystemExit, "cannot be combined"):
