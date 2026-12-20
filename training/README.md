@@ -197,8 +197,10 @@ early benchmark, remains capped at 10,000 so timeout rates stay comparable.
 Action counts and completion reasons show whether an early game finished during
 the extra 5,000 interactions or still timed out at 15,000. Promotion considers
 invalid actions, unfinished games, fixed-state evaluation completion, Tier 1
-performance, and rolling loss. Unfinished games do not train the model. The default run keeps diagnostic files under
-`training_data/failures/`.
+performance, and rolling loss. The Tier 1 comparison splits one win among
+official co-winners; other players get no credit. An exact tie is not an
+advantage. Unfinished games do not train the model. The default run keeps
+diagnostic files under `training_data/failures/`.
 
 Normal runs retain only high-level generation, play, and learning timers. Pass
 `--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
