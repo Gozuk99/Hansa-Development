@@ -148,4 +148,4 @@ def group_mean_scores(values, groups):
 
 def rank_group_positions(scores, count):
     """Rank by group score, keeping group order on ties."""
-    return tuple(sorted(range(len(scores)), key=lambda index: (-scores[index], index))[:count])
+    return tuple(sorted(range(len(scores)), key=lambda index: -scores[index])[:count])
