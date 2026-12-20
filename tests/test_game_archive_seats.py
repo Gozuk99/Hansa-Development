@@ -1,9 +1,10 @@
+from pathlib import Path
 import re
 import unittest
 
 from game.game_runner import run_game
 from notation.export_base import export_base_game
-from notation.game_archive import GameArchive, GameFilter, _completed_facts
+from notation.game_archive import GameArchive, GameFilter, _completed_facts, read_game_archive
 from notation.htn import parse
 from notation.replay import replay
 
@@ -45,3 +46,17 @@ class ArchiveSeatFactsTests(unittest.TestCase):
         self.assertIn((1, "LUN-PER", 12), displaced.counts)
         self.assertEqual((claimed.matching_games, claimed.total_events), (1, 13))
         self.assertIn((1, "GOS-HIL", 2), claimed.counts)
+
+    def test_winner_first_route_actions_include_each_official_shared_winner(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games/map2/3p"
+        archive = read_game_archive(root)
+        (game,) = archive.games
+        self.assertEqual(game.winner_seats, (2, 3))
+        self.assertEqual(game.winner_first_routes, ((2, "BRA-TAN", 1), (3, "ALL-BRN", 1)))
+        heat = archive.winner_first_route_activity(GameFilter(map_num=2, player_count=3))
+        self.assertEqual((heat.matching_games, heat.total_events), (1, 2))
+        self.assertEqual(heat.rates, ((2, "ALL-BRN", 0.5), (2, "BRA-TAN", 0.5)))
+        excluded = archive.winner_first_route_activity(GameFilter(tiles=True))
+        self.assertEqual(
+            (excluded.matching_games, excluded.total_events, excluded.rates), (0, 0, ())
+        )

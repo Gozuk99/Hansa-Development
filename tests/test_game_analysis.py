@@ -176,6 +176,49 @@ class GameAnalysisTests(unittest.TestCase):
                     sum(call.args[1] == (215, 48, 66) for call in draw.call_args_list), rings
                 )
 
+    def test_winner_first_route_heat_draws_matching_first_actions(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        archive = GameArchive(
+            (
+                CompletedGame(
+                    2,
+                    3,
+                    False,
+                    (),
+                    winner_seats=(2, 3),
+                    winner_first_routes=((2, "BRA-TAN", 1), (3, "ALL-BRN", 1)),
+                ),
+                CompletedGame(
+                    2,
+                    3,
+                    True,
+                    (),
+                    winner_seats=(1,),
+                    winner_first_routes=((1, "BRS-FRA", 1),),
+                ),
+            ),
+            0,
+            0,
+            0,
+        )
+        scope = GameFilter(map_num=2, player_count=3, tiles=False)
+        with patch.object(pygame.draw, "circle", wraps=pygame.draw.circle) as draw:
+            game_analysis.render_heat_board(
+                archive, scope, view_map=1, view_seats=5, metric="winner_first_routes"
+            )
+        game = game_analysis.create_headless_game(2, 3, seed=0)
+        routes, _ = board_addresses(game)
+        expected = {
+            tuple(post.pos)
+            for route in ("BRA-TAN", "ALL-BRN")
+            for post in game.selected_map.routes[routes[route]].posts
+        }
+        actual = {
+            tuple(call.args[2]) for call in draw.call_args_list if call.args[1] == (215, 48, 66)
+        }
+        self.assertEqual(actual, expected)
+
     def test_filters_lock_only_their_view_control_and_keep_the_old_selection(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
