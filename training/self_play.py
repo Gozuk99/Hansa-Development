@@ -30,11 +30,13 @@ from ai.observation_schema import (
     LEGACY_OBSERVATION_SIZE,
     LEGACY_OBSERVATION_SIZE_V3,
     LEGACY_OBSERVATION_SIZE_V4,
+    LEGACY_OBSERVATION_SIZE_V5,
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
 from ai.rank_weights import inverse_sqrt_rank_weights, normalized_rank_weights
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_legality import minimum_full_income_merchants
 from game.action_groups import (
     ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
     action_phase_selection_groups,
@@ -45,10 +47,15 @@ from game.action_groups import (
 )
 from game.action_schema import (
     ACTION_SPACE_SIZE,
+    CITY,
+    GREEN_CITY_SLOT_START,
+    INCOME,
     action_schema_metadata,
+    green_city_catalogue,
     validate_action_schema_metadata,
 )
 from game.game_actions import InvalidActionError
+from game.game_info import GREEN_CITY_SKIP_INDEX
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.structured_actions import (
@@ -284,6 +291,7 @@ class TrainingConfig:
     pointless_move_attribution_audit_enabled: bool = True
     income_penalty_scale: float = 100.0
     opening_placement_preference: bool = False
+    full_income_square_green_city: bool = False
     policy_loss_weight: float = 1.0
     policy_head_lr_multiplier: float = 1.0
     policy_return_scale: float = 1_000.0
@@ -292,6 +300,12 @@ class TrainingConfig:
     tier_rosters: TierRosterConfig = field(default_factory=TierRosterConfig)
 
     def __post_init__(self):
+        if type(self.full_income_square_green_city) is not bool:
+            raise ValueError("full_income_square_green_city must be a boolean")
+        if self.full_income_square_green_city and self.opening_placement_preference:
+            raise ValueError(
+                "Use the Income/green-office policy without the opening-learning experiment"
+            )
         if not isinstance(self.tier_rosters, TierRosterConfig):
             object.__setattr__(
                 self,
@@ -1857,6 +1871,21 @@ def training_action_mask(
                 mask[index] = False
     # The legacy stock filter can fall back to Move; opening rules never do.
     return mask if opening or mask.any() else original_mask
+
+
+def apply_full_income_square_green_city_policy(game, mask):
+    # Return true when the green office must be skipped without a model action.
+    if game.green_city_bonus_active:
+        start = CITY.start + GREEN_CITY_SLOT_START
+        choices = green_city_catalogue(game.selected_map.cities)
+        for slot, (_, shape) in enumerate(choices):
+            if shape == "circle":
+                mask[start + slot] = False
+        return not bool(mask.any())
+    minimum = minimum_full_income_merchants(game)
+    if minimum:
+        mask[INCOME.start : INCOME.start + minimum] = False
+    return False
 
 
 def opening_preference_choices(game, base_mask, post_contexts):
@@ -3845,6 +3874,12 @@ class SelfPlayTrainer:
             raise ValueError("Forced opening practice is not allowed in evaluation")
         if evaluation_models_by_seat is not None and not evaluation:
             raise ValueError("Per-seat model overrides are restricted to evaluation games")
+        use_income_green_policy = (
+            self.config.full_income_square_green_city
+            and not evaluation
+            and not saved_practice
+            and map2_practice_first_action is None
+        )
         if shadow_filter_audit is None:
             shadow_filter_audit = self.config.shadow_filter_audit_enabled
         play_started = perf_counter()
@@ -4070,6 +4105,17 @@ class SelfPlayTrainer:
                             and map2_practice_first_action is None
                         ),
                     )
+                    if use_income_green_policy and apply_full_income_square_green_city_policy(
+                        game, mask
+                    ):
+                        # The desktop-recorded control index is a transition here, never a label.
+                        action_trace.append(GREEN_CITY_SKIP_INDEX)
+                        action_attempted = True
+                        game.decline_green_city_bonus()
+                        validate_game(game)
+                        if game.game_end:
+                            break
+                        continue
                     legal_indices = mask.nonzero(as_tuple=False).flatten()
                     if detailed_profiling:
                         legality_seconds += perf_counter() - legality_started
@@ -6697,6 +6743,7 @@ class SelfPlayTrainer:
                     LEGACY_OBSERVATION_SIZE,
                     LEGACY_OBSERVATION_SIZE_V3,
                     LEGACY_OBSERVATION_SIZE_V4,
+                    LEGACY_OBSERVATION_SIZE_V5,
                 )
             ):
                 continue
