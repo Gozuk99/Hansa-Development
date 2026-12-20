@@ -592,10 +592,15 @@ class CurriculumTrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             trainer = FakeTrainer()
             runner = self.runner(Path(directory), trainer, iterations=2)
+            messages = []
+            runner.progress_callback = messages.append
 
             runner.run()
 
             self.assertEqual(trainer.evaluation_rotations, [0, 1])
+            warnings = [line for line in messages if "no fixed evaluation manifest" in line]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("suite version 0", warnings[0])
 
     def test_evaluation_restores_trainer_config_progress_and_rng(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -661,9 +666,12 @@ class CurriculumTrainingTests(unittest.TestCase):
             (evaluation / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             trainer = FakeTrainer()
             runner = self.runner(root, trainer)
+            messages = []
+            runner.progress_callback = messages.append
 
             runner.run()
 
+            self.assertFalse(any("no fixed evaluation manifest" in line for line in messages))
             self.assertEqual(trainer.update_calls, 1)
             self.assertEqual(trainer.evaluation_calls, [False, True, True])
             self.assertEqual(trainer.capture_action_limits, [False, True])
@@ -1494,6 +1502,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(trainer.curriculum_maturities, ["test"])
             self.assertEqual(rows[1]["latest_loss"], "10.0")
             self.assertEqual(rows[1]["evaluation_suite_size"], "1")
+            self.assertEqual(rows[1]["evaluation_suite_version"], "0")
             self.assertEqual(rows[0]["state_seed"], "124")
             self.assertEqual(rows[0]["action_seed"], "1000000131")
             self.assertEqual(rows[0]["play_seconds"], "1.0")
