@@ -80,9 +80,7 @@ class RouteProgressionTests(unittest.TestCase):
         item = Item(1, 1, 0, 0, "")
         _observe_upgrade_steps(game, item, 1, 1, previous, first, steps)
         self.assertEqual(first[0], "Unknown")
-        self.assertEqual(
-            set(steps), {(1, 1, 1, "Actions", 1), (1, 1, 1, "Privilege", 1)}
-        )
+        self.assertEqual(set(steps), {(1, 1, 1, "Actions", 1), (1, 1, 1, "Privilege", 1)})
 
     def test_progression_readout_and_route_heat_use_displayed_scope(self):
         import pygame

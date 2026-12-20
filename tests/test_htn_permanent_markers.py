@@ -242,9 +242,7 @@ class PermanentMarkerExportTests(TestCase):
                     ("MoveAny2", 142): ("CAR-IOM.1",),
                     ("Place2ScotlandOrWales", 135): ("CON-IOM.1", "CON-IOM.2"),
                 }
-                self.assertEqual(
-                    tuple(event[2] for event in observed), expected_posts[kind, seed]
-                )
+                self.assertEqual(tuple(event[2] for event in observed), expected_posts[kind, seed])
                 if (kind, seed) == ("MoveAny2", 125):
                     self.assertEqual(
                         observed,
