@@ -117,6 +117,10 @@ def replay_record(record, game, *, step=None, emit=print, before_interaction=Non
         emit(f"{number:4}  {turn} [{phase}] {label}")
     if stop == len(trace):
         limited = record["completion_reason"] == "action_limit"
+        if limited and game.game_end:
+            raise ValueError(
+                "Replay reached game end but was recorded as an interaction-limit result"
+            )
         if not limited and not game.game_end:
             raise ValueError("Replay did not reach the recorded game end")
         scores = game.projected_scores() if limited else [p.final_score for p in game.players]
