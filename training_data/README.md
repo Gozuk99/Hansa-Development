@@ -68,7 +68,8 @@ from a new game and uses only legal placements and turn endings. Nothing has
 scored before the saved decision, and generation stops by round 3. The JSON
 lists any map/player combinations where the search found too few positions.
 Use a different seed range for new practice boards. Pass
-`--held-out-suite PATH` to protect an additional evaluation manifest.
+`--held-out-suite PATH` with the suite directory containing `manifest.json`
+to protect an additional evaluation suite.
 
 The boards are saved under `training_data/generated/training/move_claims/`.
 From the repository folder, practice only on that pool with:

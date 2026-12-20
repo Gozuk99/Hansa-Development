@@ -36,8 +36,9 @@ fixtures; do not reuse seeds):
 python tools/prepare_evaluation_holdout.py PRIVATE_PLAN.json NEW_PRIVATE_FOLDER
 ```
 
-The folder must not already exist. Each source game must finish normally
-and replay to the same final scores. The command saves either the untouched
+The output folder must not already exist, but its parent folder must exist.
+Each source game must finish normally and replay to the same final scores.
+The command saves either the untouched
 setup or the first clean turn boundary in the declared round. It writes
 the manifest only after all positions pass. If it stops before that,
 no suite is ready to use; leave any partial files out of evaluation.

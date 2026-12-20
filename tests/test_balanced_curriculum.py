@@ -1109,6 +1109,33 @@ class BalancedCurriculumTests(unittest.TestCase):
 
         self.assertEqual(runner.training_generation_number, 7)
 
+    def test_evaluation_games_do_not_shift_generated_training_maturity(self):
+        # Four games into the second 500-game batch, after 54 evaluations.
+        runner = self._runner(504)
+        runner.game_number = 558
+        self.assertTrue(runner._maturity_for_game().fresh)
+        self.assertFalse(runner._maturity_for_game(runner.game_number).fresh)
+        expected_map, expected_players = runner._configuration_for_game()
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch(
+                "training.balanced_curriculum.generate_balanced_state",
+                side_effect=AssertionError("Evaluation shifted training maturity"),
+            ),
+        ):
+            descriptor = runner._generate_state(
+                SimpleNamespace(full_game=True), 55, Path(directory)
+            )
+
+        self.assertEqual(descriptor.scenario, "fresh")
+        self.assertEqual(
+            (descriptor.map_num, descriptor.player_count),
+            (expected_map, expected_players),
+        )
+        self.assertEqual(runner.training_generation_number, 504)
+        self.assertEqual(runner.game_number, 558)
+
     def test_training_generation_counter_is_saved_in_curriculum_state(self):
         runner = self._runner(12)
         runner.stage_index = 0
@@ -1120,6 +1147,9 @@ class BalancedCurriculumTests(unittest.TestCase):
         state = runner._curriculum_state()
 
         self.assertEqual(state["training_generation_number"], 12)
+        with mock.patch("training.balanced_curriculum.CurriculumRunner.__init__"):
+            resumed = BalancedCurriculumRunner(SimpleNamespace(curriculum_state=state))
+        self.assertEqual(resumed.training_generation_number, 12)
 
 
 if __name__ == "__main__":

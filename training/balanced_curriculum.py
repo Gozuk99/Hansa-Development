@@ -235,7 +235,7 @@ class BalancedCurriculumRunner(CurriculumRunner):
         if fresh_only:
             maturity = _PROFILE_BY_NAME["fresh"]
         elif is_training_generation:
-            maturity = self._maturity_for_game(self.game_number)
+            maturity = self._maturity_for_game()
         else:
             maturity = self._evaluation_maturity_for_seed(seed)
         if maturity.fresh:
