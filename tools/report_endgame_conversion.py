@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 from game.game_info import GAME_END_SCORE  # noqa: E402
 from tools.evaluation_suite import suite_fingerprint  # noqa: E402
 from tools.review_evaluation import replay_record  # noqa: E402
+from training.balanced_state_generator import EndingCondition  # noqa: E402
 from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
@@ -99,7 +100,13 @@ def _locked_starts(manifest, expected_sha256):
         if digest in starts or entry["name"] in names:
             raise ValueError("The locked endgame suite repeats a start or name")
         names.add(entry["name"])
-        starts[digest] = (
+        condition = entry.get("ending_condition", "unknown")
+        if "ending_condition" in entry:
+            try:
+                condition = EndingCondition(condition).value
+            except ValueError as error:
+                raise ValueError("Invalid locked endgame ending_condition") from error
+        identity = (
             save.name,
             entry["map_num"],
             entry["player_count"],
@@ -107,9 +114,25 @@ def _locked_starts(manifest, expected_sha256):
             entry["setup_seed"],
             entry["starting_seat"],
         )
+        starts[digest] = identity, condition
     if set(starts) != {digest.hex() for digest in saved_digests}:
         raise ValueError("Endgame starts changed while reading the suite")
     return starts
+
+
+def _summarize_counts(counts, *, locked):
+    completed = counts["converted"] + counts["miss"]
+    rate = None
+    if completed and (not locked or not counts["unfinished"]):
+        rate = counts["converted"] / completed
+    return {
+        "archived_games": completed + counts["unfinished"],
+        "completed_games": completed,
+        "converted": counts["converted"],
+        "misses": counts["miss"],
+        "unfinished_games": counts["unfinished"],
+        "conversion_rate_among_completed": rate,
+    }
 
 
 def batch_result(directory, *, manifest=None, suite_sha256=None):
@@ -123,6 +146,7 @@ def batch_result(directory, *, manifest=None, suite_sha256=None):
     games = []
     seen = set()
     counts = dict(converted=0, miss=0, unfinished=0)
+    by_condition = {}
     for path in paths:
         if starts is None:
             record, result = _read_result(path)
@@ -145,7 +169,7 @@ def batch_result(directory, *, manifest=None, suite_sha256=None):
             if (
                 start not in starts
                 or start in covered
-                or starts[start] != identity
+                or starts[start][0] != identity
                 or record.get("map") != game.map_num
                 or record.get("player_count") != len(game.players)
                 or record.get("scenario") != "endgame"
@@ -154,27 +178,23 @@ def batch_result(directory, *, manifest=None, suite_sha256=None):
                 raise ValueError(f"{path.name}: unexpected, duplicate or mismatched locked start")
             covered.add(start)
             result = conversion_result(record, game)
+            condition = starts[start][1]
+            result["intended_ending_condition"] = condition
+            group = by_condition.setdefault(condition, dict(converted=0, miss=0, unfinished=0))
+            group[result["status"]] += 1
         counts[result["status"]] += 1
         games.append({"record": path.name, **result})
     if starts is not None and len(covered) != len(starts):
         raise ValueError(f"Missing locked endgame starts: found {len(covered)} of {len(starts)}")
-    completed = counts["converted"] + counts["miss"]
-    rate = None
-    if completed and (starts is None or not counts["unfinished"]):
-        rate = counts["converted"] / completed
-    report = {
-        "archived_games": len(games),
-        "completed_games": completed,
-        "converted": counts["converted"],
-        "misses": counts["miss"],
-        "unfinished_games": counts["unfinished"],
-        "conversion_rate_among_completed": rate,
-        "games": games,
-    }
+    report = {**_summarize_counts(counts, locked=starts is not None), "games": games}
     if starts is not None:
         report.update(
             diagnostic="Observed replay outcomes; not a measure of model performance",
             expected_starts=len(starts),
+            by_intended_ending_condition={
+                condition: _summarize_counts(group, locked=True)
+                for condition, group in sorted(by_condition.items())
+            },
             suite_sha256=suite_sha256,
         )
     return report

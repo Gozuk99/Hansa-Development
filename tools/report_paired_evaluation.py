@@ -6,7 +6,9 @@ final score receives the midrank, regardless of game-rule victory tiebreakers.
 Only complete mirrored pairs count toward performance metrics, including game
 length. Incomplete pairs are counted once by their recorded reasons, not by
 failed attempts. Timeout lengths are reported separately. Lengths are engine interactions,
-not turns or paid actions. The report separates scores by map and player count.
+not turns or paid actions. The report separates scores by map and player count,
+and compares both models at each seat position. Each complete mirror pair gives
+one result per model at every occupied seat; shared winners split win credit.
 Use --holdout-manifest to verify planned coverage,
 bind results to the lineage suite fingerprint, check the writer's seat and retry
 seeds, and suppress metrics for an incomplete holdout. This checks disjointness
@@ -135,6 +137,7 @@ def report(rows, archive, mode, *, expected=None):
     margins, ranks, incomplete = [], [], []
     completed_lengths, timeout_lengths, win_shares = [], [], []
     groups = {}
+    seat_samples = {}
     by_reason = {("not_recorded",): missing} if missing else {}
     for entry in (expected or {}).values():
         key = (entry["map_num"], entry["player_count"])
@@ -213,6 +216,10 @@ def report(rows, archive, mode, *, expected=None):
             pair_win_shares.append(
                 sum(owners[seat - 1] == current for seat in winners) / len(winners)
             )
+            for seat, (owner, score) in enumerate(zip(owners, scores, strict=True), 1):
+                samples = seat_samples.setdefault(seat, {"current": [], "archive": []})
+                side = "current" if owner == current else "archive"
+                samples[side].append((score, 1 / len(winners) if seat in winners else 0.0))
             own = [score for score, owner in zip(scores, owners, strict=True) if owner == current]
             other = [score for score, owner in zip(scores, owners, strict=True) if owner == archive]
             pair_margins.append(mean(own) - mean(other))
@@ -256,6 +263,25 @@ def report(rows, archive, mode, *, expected=None):
                 **({"expected_pairs": group["expected"]} if expected is not None else {}),
             }
             for (map_num, player_count), group in sorted(groups.items())
+        ],
+        "by_seat_position": [
+            {
+                "seat": seat,
+                "complete_pairs": len(samples["current"]),
+                "mean_current_win_share": (
+                    mean(credit for _, credit in samples["current"]) if eligible else None
+                ),
+                "mean_archive_win_share": (
+                    mean(credit for _, credit in samples["archive"]) if eligible else None
+                ),
+                "mean_current_score_margin": (
+                    mean(score for score, _ in samples["current"])
+                    - mean(score for score, _ in samples["archive"])
+                    if eligible
+                    else None
+                ),
+            }
+            for seat, samples in sorted(seat_samples.items())
         ],
         "mean_current_win_share": mean(win_shares) if eligible else None,
         "mean_score_margin_per_seat": mean(margins) if eligible else None,

@@ -148,7 +148,16 @@ def _empty_saved_details():
     }
 
 
-def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known_positions=None):
+def run(
+    args,
+    model,
+    model_sha256,
+    *,
+    source_evaluation=None,
+    ranked=None,
+    known_positions=None,
+    allow_new=True,
+):
     """Consume at most max_inputs snapshots and add at most max_states total records."""
     if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
         raise ValueError("Choose a separate output directory, not the fixed evaluation suite")
@@ -208,6 +217,9 @@ def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known
                     continue
                 if stored >= args.max_states:
                     summary["cap_skipped"] += 1
+                    continue
+                if not allow_new:
+                    summary["archive_cap_skipped"] = summary.get("archive_cap_skipped", 0) + 1
                     continue
                 ranking = (
                     ranked
@@ -458,6 +470,10 @@ def save_evaluation_close_calls(args, model, model_sha256):
     saved_details = _empty_saved_details()
     saved_q_gaps = []
     known_positions = {}
+    max_new_per_archive = getattr(args, "max_new_per_archive", None)
+    new_by_archive = Counter()
+    if max_new_per_archive is not None:
+        counters["archive_cap_skipped"] = 0
     prefer_closest = getattr(args, "prefer_closest", False)
     staged = []
     with TemporaryDirectory(prefix="hansa-capture-") as directory:
@@ -474,6 +490,10 @@ def save_evaluation_close_calls(args, model, model_sha256):
                     source_evaluation=source,
                     ranked=ranked,
                     known_positions=known_positions,
+                    allow_new=(
+                        max_new_per_archive is None
+                        or new_by_archive[source["archive_sha256"]] < max_new_per_archive
+                    ),
                 )
             except (OSError, ValueError, RuntimeError) as error:
                 print(
@@ -483,8 +503,10 @@ def save_evaluation_close_calls(args, model, model_sha256):
                 counters["invalid"] += 1
                 return
             for key in counters:
-                counters[key] += result[key]
+                counters[key] += result.get(key, 0)
             if result["saved"]:
+                if max_new_per_archive is not None:
+                    new_by_archive[source["archive_sha256"]] += result["saved"]
                 for key, counts in saved_details.items():
                     counts.update(result["saved_details"][key])
                 saved_q_gaps.append(ranked["top_q_gap"])
@@ -729,7 +751,16 @@ def main(argv=None):
         default=20,
         help="Max captures in the output directory, or max new practice positions",
     )
+    parser.add_argument(
+        "--max-new-per-archive",
+        type=int,
+        help="Max new review captures per exact source archive in this invocation",
+    )
     args = parser.parse_args(argv)
+    if args.max_new_per_archive is not None and (
+        args.max_new_per_archive < 1 or not args.save_close_steps
+    ):
+        parser.error("--max-new-per-archive requires --save-close-steps and a positive cap")
     if args.prefer_closest and not args.save_close_steps:
         parser.error("--prefer-closest requires --save-close-steps")
     if args.retire_practice is not None:
