@@ -37,9 +37,18 @@ batches. It uses the same top-2, top-5, top-10, top-15, and
 top-20 tiers as training, but disables epsilon exploration so the benchmark
 measures the model without extra exploratory moves.
 
-Each learning and evaluation row records its raw measured loss in `latest_loss`.
-The dashboard calculates rolling loss statistics from that history instead of
-storing a derived value in every row.
+### Open the training dashboard
+
+To open the dashboard for the default run, run this from the repository root:
+
+```powershell
+python tools/chart_training_results.py --open
+```
+
+It reads the existing `training_output/curriculum/results.csv` and writes
+`training_output/curriculum/results_chart.html`; it does not start training.
+For a separate run, use `--input` and `--output` to choose its CSV and chart.
+The dashboard calculates rolling loss statistics from the recorded `latest_loss`.
 
 Every training and evaluation row also records the raw paid-action movement
 counters: Move and spent-action counts, pointless Move workflows, repeated-Move
@@ -362,7 +371,7 @@ to learn upgrades. To see what the current model already prefers, run:
 
 ```powershell
 python tools/review_opening_upgrades.py --model hansa_nn_model.pth --map 2 --players 4 --seed 124
-python tools/review_opening_upgrades.py --model hansa_nn_model.pth --position <managed-upgrade-claim-save>
+python tools/review_opening_upgrades.py --model hansa_nn_model.pth --position "PATH_TO_MANAGED_UPGRADE_CLAIM_SAVE.hansa"
 ```
 
 These read-only commands show the legal Income or upgrade choices and where
@@ -411,8 +420,11 @@ control playable model in its own subfolder of an otherwise empty archive:
 ```powershell
 New-Item -ItemType Directory experiments/control-archive/control
 Copy-Item experiments/control.pth.run/hansa_nn_model.pth experiments/control-archive/control/
-python tools/evaluate_model_lineage.py --archive experiments/control-archive --current-model experiments/upgrade.pth.run/hansa_nn_model.pth --evaluation-suite <private-holdout-folder> --output experiments/paired-results
+python tools/evaluate_model_lineage.py --archive experiments/control-archive --current-model experiments/upgrade.pth.run/hansa_nn_model.pth --evaluation-suite "PATH_TO_PRIVATE_HOLDOUT_FOLDER" --output experiments/paired-results
 ```
+
+Replace the quoted placeholders with your actual paths. For the paired report,
+follow [the holdout reporting instructions](../docs/rl/prepare-evaluation-holdout.md#3-use-the-same-files-for-evaluation).
 
 Compare official win rates on complete mirrored pairs. Also check how many
 pairs finished; report incomplete pairs rather than treating them as losses.

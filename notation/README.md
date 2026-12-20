@@ -35,8 +35,9 @@ be exported.
 
 # Import a game for analysis
 
-**Promo bonus markers are not yet supported by HTN import.** Use records with
-standard bonus markers. This limitation does not change normal gameplay.
+The desktop importer and the normal CLI mode replay standard bonus markers.
+For the narrow, read-only Promo CLI option, see **Experimental Promo replay**
+below. This does not affect normal gameplay.
 
 Run from the project root with the project Python environment. Use **HTN text**
 with the initial setup and moves so far, not a screenshot or a site's prose log.
@@ -93,8 +94,9 @@ latest position, or enter a turn number (0 for setup). For mission games use
 ## Scope
 
 - Targets Leo Balan's [HTN draft](https://github.com/leobalan/hansa-teutonica-notation/blob/1a363d4c96b7509e2c3892c39f75012f3e04745b/SPEC.md)
-  (0.1.0-draft, board version 1, HTBB-1). Standard starts on Base, East and
-  Britannia, 3–5 players. No promo markers or HTN-POS snapshots.
+  (0.1.0-draft, board version 1, HTBB-1). The normal importer supports
+  standard starts on Base, East, and Britannia for 3–5 players. It does not
+  accept Promo markers or HTN-POS snapshots.
 - Mission games need `--missions cards.json`: a JSON object mapping each dealt
   ID to its three city names using the spellings in `map_data/map1.py`. The
   draft doesn't establish which card is M1, M2, etc. Don't use shuffled deck order.
@@ -116,9 +118,23 @@ latest position, or enter a turn number (0 for setup). For mission games use
   choice; don't assume either engine is necessarily correct. This is not a
   conformance validator or an independent verification of final scores.
 
-Run `python tools/import_htn.py path/to/test/corpus` against a checkout of
-the notation repo to check all its `.htn` files. A blocked file gives the check
-a nonzero exit status. The upstream checkout isn't needed for normal use.
+Use `python tools/import_htn.py path/to/folder` to check the `.htn` files
+directly in that folder. It does not scan subfolders. A blocked file gives the
+check a nonzero exit status; a valid in-progress replay does not. The upstream
+notation checkout isn't needed for normal use.
+
+## Experimental Promo replay
+
+For a single file using the pinned Leo #33 proposal, run:
+
+```console
+python tools/import_htn.py game.htn --experimental-profile leo-33@9993af87d43a530469b28a2f39c19f328e258eab
+```
+
+This option only checks three-player Base records without optional modules.
+The record must supply the required silver marker pool or a supported
+HTN-POS start. The importer does not guess missing draws or payment details.
+This mode is CLI-only and cannot suggest moves or export a game.
 
 ### Game Analysis
 

@@ -12,6 +12,10 @@ This document defines the active 768-entry AI interaction schema.
 
 AI, headless play, and the GUI all use this schema. Structured actions execute
 directly through the engine; there is no 620-entry compatibility adapter.
+The desktop's Custom Income picker is an exception to indexed input: it
+passes exact Trader and Merchant counts to `Game.apply_exact_income`. The
+engine validates the total against the Bank and available stock; the picker
+does not assign or activate any additional interaction indices.
 
 ## Interaction boundary
 

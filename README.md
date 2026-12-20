@@ -1,7 +1,7 @@
 # Hansa Teutonica
 
-A Python implementation of Hansa Teutonica intended to support deterministic
-self-play and, eventually, reinforcement-learning agents.
+A Python implementation of Hansa Teutonica with desktop play, deterministic
+self-play, and reinforcement-learning agents.
 
 The current priority is game-engine correctness. The project is not intended to
 provide online multiplayer. Reinforcement-learning quality, position
@@ -48,6 +48,12 @@ The New Game menu configures the map, player count, controller for each seat,
 Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
+
+To inspect a trusted save without resuming the game or loading a model:
+
+```console
+python hansa_game.py --inspect-save "PATH_TO_SAVE.hansa"
+```
 
 In a Git checkout, **Save Game** starts in the project's `saves/` folder,
 even if you launch from another folder. Git ignores these saves. You can
@@ -99,15 +105,17 @@ checkpoint.
   fits a nearest legal post.
 - Click a choice button for bonus markers, payments, or other prompts. Click End Turn when it appears.
 
-All GUI moves come from `Game.get_legal_actions()` and use the same 768-entry
-codec and structured-action executor as AI and headless play. When multiple
-routes or outcomes share a location, the click position selects among them.
+Ordinary click actions use the same legal-action list and 768-entry codec as
+AI and headless play. Custom Income splits without a codec index are validated
+directly by the engine. When multiple routes or outcomes share a location, the
+click position selects among them.
 
 Press `P` to toggle the optional score panel. It shows each seat's projected
 score from public information. Press the seat number to inspect its breakdown.
-Hidden Mission
-Card points are excluded until the official final totals are available. AI win
-odds are not available; the panel does not interpret move scores as probabilities.
+Hidden Mission Card points are excluded until the official final totals are
+available. Press `V` to cycle between the outlook bar, both displays, neither,
+and the score panel alone. These displays do not interpret move scores as win
+probabilities.
 
 **Suggest Move** lists up to three distinct legal choices. Equivalent posts on
 a route count as one choice, scored by averaging their finite model scores. The
@@ -142,8 +150,8 @@ scores. See `run_headless_game.py --help` for all available options.
 
 - `tools/run_curriculum_training.py` runs the current self-play training and
   fixed evaluation workflow.
-- `tools/chart_training_results.py` turns the training CSV into the interactive
-  HTML dashboard.
+- [Open the training dashboard](training/README.md#open-the-training-dashboard)
+  to view results from an existing training CSV.
 - `tools/generate_training_states.py` creates the fixed evaluation suite or
   individual deterministic debugging states.
 - `tools/check_schema_compat.py` checks whether a saved game or model matches
