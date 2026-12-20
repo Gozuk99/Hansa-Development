@@ -575,10 +575,10 @@ function renderEvaluationPanel(container) {
       'Rolling 10-batch averages across the same fixed positions.',ordered,scoreSeries,
       ' points',{focusRange:true,tickStep:5})
     + evaluationLineChart('Average interactions per game',
-      'Counts every neural-network decision, including multi-step workflow clicks.',ordered,
+      'Counts recorded interactions, including multi-step clicks and automatic transitions, in all recorded games.',ordered,
       [{label:'Interactions/game',color:'#2563eb',values:interactionValues}],' interactions')
     + evaluationLineChart('Average paid actions per game',
-      'Counts paid Hansa actions; multi-click workflows count once.',ordered,
+      'Counts paid Hansa actions in all recorded games; multi-click workflows count once.',ordered,
       [{label:'Paid actions/game',color:'#16a34a',values:paidActionValues}],' paid actions')
     + (benchmark ? evaluationLineChart('Fresh-game interaction-limit rate',
       'Percent of fixed positions that reached the evaluation interaction limit.',ordered,
@@ -898,7 +898,7 @@ def read_results(path: Path, max_points: int):
                     else:
                         evaluation["failure_reasons"][completion_reason] += 1
                     evaluation_loss = _row_value(row, "latest_loss")
-                    if evaluation_loss is not None:
+                    if completed and evaluation_loss is not None:
                         evaluation["loss_total"] += evaluation_loss
                         evaluation["loss_games"] += 1
                     evaluation["expected"] = max(

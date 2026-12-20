@@ -111,8 +111,9 @@ latest position, or enter a turn number (0 for setup). For mission games use
   consumes choices and replacement draws through the requested turn. The
   remaining hidden draw order is unknown; this isn't a continuation save.
 - Moves are translated into pickup-first interactions preserving piece identity.
-  Partial Income uses the same validated stock transfer as the desktop quantity picker,
-  without changing the AI's fixed Income indices. Desktop saves and learning
+  Partial Income in replays uses the validated exact stock transfer, without
+  changing the AI's fixed Income indices. Live desktop choices take full Income.
+  Desktop saves and learning
   archives with a partial choice preserve its exact trader and merchant counts.
   Those choices are replayed for context, but are not turned into AI-action labels. When the record and local rules disagree, inspect the reported
   choice; don't assume either engine is necessarily correct. This is not a
