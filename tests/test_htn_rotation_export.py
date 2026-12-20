@@ -110,8 +110,16 @@ class HTNRotationExportTests(unittest.TestCase):
         move = "M MAL-VIS.1<>MAL-VIS.3 MAL-VIS.1<>MAL-VIS.2"
         self.assertIn(move, text)
         after_rotation = []
+        arrivals = []
+        item_arrivals = []
+
+        def arrival(*event):
+            item_arrivals.append(event)
 
         def check_move(game, item):
+            if item.text == move:
+                arrivals.extend(item_arrivals)
+            item_arrivals.clear()
             if item.text != move:
                 return
             _, posts = board_addresses(game)
@@ -126,7 +134,11 @@ class HTNRotationExportTests(unittest.TestCase):
                 )
             )
 
-        imported = replay(parse(text), after_item=check_move).game
+        imported = replay(parse(text), after_item=check_move, on_post_entry=arrival).game
+        self.assertEqual(
+            arrivals,
+            [(10, 1, "MAL-VIS.3", 1), (10, 1, "MAL-VIS.2", 1), (10, 1, "MAL-VIS.1", 1)],
+        )
         self.assertEqual(
             after_rotation,
             [([(1, "circle"), (1, "circle"), (1, "square")], 1)],

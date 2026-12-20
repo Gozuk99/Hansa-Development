@@ -16,6 +16,7 @@ from notation.game_archive import (
     GameFilter,
     _completed_facts,
     _observe_first_upgrades,
+    _observe_upgrade_steps,
     read_game_archive,
 )
 from notation.htn import parse
@@ -51,14 +52,23 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
 
         with patch("game.game_runner.select_progress_action", side_effect=choose):
             record = parse(export_base_game(run_game(1, 3, 129).replay_record()))
-        first = {}
-        result = replay(
-            record,
-            after_item=lambda game, _item: _observe_first_upgrades(game, first),
-        )
+        previous, first, steps = {}, {}, []
+        item_number = 0
+
+        def observe(game, item):
+            nonlocal item_number
+            item_number += 1
+            _observe_upgrade_steps(game, item, item_number, 1, previous, first, steps)
+
+        result = replay(record, after_item=observe)
         self.assertTrue(result.game.game_end)
-        facts = _completed_facts(record, result, first_upgrades=first)
+        facts = _completed_facts(record, result, first_upgrades=first, upgrade_steps=steps)
         self.assertEqual(facts.first_upgrades, (None, "Bank", None))
+        self.assertIsNotNone(facts.upgrade_steps)
+        self.assertEqual(
+            [(seat, turn, ability, step) for seat, turn, _, ability, step in facts.upgrade_steps],
+            [(2, 32, "Bank", 1), (2, 38, "Book", 1)],
+        )
         self.assertEqual(result.game.players[1].book, 3)
 
     def test_track_steps_not_display_value_and_unexpected_tie(self):
