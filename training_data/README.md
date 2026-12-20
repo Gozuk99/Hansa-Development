@@ -67,7 +67,28 @@ lists any map/player combinations where the search found too few positions.
 Use a different seed range for new practice boards. Pass
 `--held-out-suite PATH` to protect an additional evaluation manifest.
 
-To practice on the saved boards, explicitly select `--pool move_claims`
-with `tools/train_saved_positions.py`. The `all` pool and evaluation are
-unchanged. The trainer still chooses its own moves. Don't use the practice
-boards or the examples above to measure improvement on unseen boards.
+The boards are saved under `training_data/generated/training/move_claims/`.
+From the repository folder, practice only on that pool with:
+
+```powershell
+python tools/train_saved_positions.py --pool move_claims --limit 18 --checkpoint training_output/backups/batch_XXXX/training_checkpoint.pth --output training_output/practice/move-claim-candidate.pth
+```
+
+Replace `batch_XXXX` with a completed backup folder and choose a new output
+filename for each run. This writes a separate playable candidate. The
+`all` pool and evaluation are unchanged.
+
+The pool can include older boards. To practice only on the boards listed
+by this generator run, replace `--pool move_claims --limit 18` with the exact quoted
+file paths from the generator's JSON `saved` list, separated by spaces.
+For example:
+
+```powershell
+python tools/train_saved_positions.py "PATH_TO_FIRST_SAVE.hansa" "PATH_TO_SECOND_SAVE.hansa" --checkpoint training_output/backups/batch_XXXX/training_checkpoint.pth --output training_output/practice/move-claim-candidate.pth
+```
+
+The two example traces start with the same pickup and then put the piece
+in different places. The trainer compares the model's distinct first
+interactions, not those two scripted destinations. Even a completed
+practice run does not prove the model learned where to place the piece.
+Measure improvement on separate, unseen boards.
