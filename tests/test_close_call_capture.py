@@ -147,13 +147,13 @@ class CaptureCloseCallTests(unittest.TestCase):
             assert_same(second)
             self.assertEqual(build.call_count, 3)
 
-    def test_candidate_builds_legal_mask_once(self):
+    def test_candidate_enumerates_legal_choices_once(self):
         game = Game(1, 3, seed=5)
         model = FrozenQ(game)
-        with patch.object(game, "ai_action_mask", wraps=game.ai_action_mask) as mask:
+        with patch.object(game, "get_legal_actions", wraps=game.get_legal_actions) as legal_actions:
             result = candidate_record(game, model, top=3, max_q_gap=2, min_best_q=22)
         self.assertEqual(result["top_q_gap"], 2)
-        mask.assert_called_once_with()
+        legal_actions.assert_called_once_with()
 
     def test_exact_bytes_dedup_header_changes_and_dataset_cap(self):
         game = Game(2, 4, seed=5)

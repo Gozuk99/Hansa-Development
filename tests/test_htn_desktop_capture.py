@@ -14,7 +14,7 @@ from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_actions import InvalidActionError
 from game.game_config import GameConfiguration, PlayerControl
-from game.game_runner import legal_action_indices, run_game, select_progress_action
+from game.game_runner import run_game, select_progress_action
 from game.structured_actions import (
     BonusMarkerInteraction,
     ControlInteraction,
@@ -267,7 +267,8 @@ class DesktopHTNCaptureTests(unittest.TestCase):
             self.assertEqual(window.htn_rect.width, 0)
             if not window.acting_player.control.is_human:
                 return []
-            indices = legal_action_indices(game)
+            # Mouse choices follow the desktop policy, not historical replay legality.
+            indices = window.legal_actions()
             index = choose_action(indices)
             rect = window.layout.action_rects.get(index) or window.choice_rects.get(index)
             if rect:
