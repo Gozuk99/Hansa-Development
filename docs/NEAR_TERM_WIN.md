@@ -24,6 +24,55 @@ a shortest possible win or exhaustive coverage.
 Leave it outside live training until movement readiness has been checked against
 the latest trusted checkpoint.
 
+For an optional harder witness, pass `include_upgrade_distractor=True`.
+The Python option itself does not save or select any files.
+
+The generator stages one different ordinary route from the acting player's
+existing stock. It must offer a real ability upgrade that spends one paid
+action without ending the game. In marker or full-city examples, claiming
+that route may award another player points; the trial proves that it still
+does not end the game. Score-mode alternatives use uncontrolled endpoints.
+The original two-action win is replayed again and must still give the same
+official winner. Starting projected scores remain unchanged.
+
+This option uses seeded route selection and may reject more seeds when no
+suitable upgrade exists. It does not guarantee equal seat or route coverage,
+and does not model every possible late-game board. The default witnesses,
+normal curriculum, rewards and evaluation suites are unchanged.
+
+
+### Save verified endgame examples for later review
+
+From the repo root, explicitly save one proven endgame position into the
+separate managed near-term win folder:
+
+```powershell
+python tools/generate_training_states.py --near-term-win-practice --map 1 --players 3 --scenario near_completed_cities --seed 8
+```
+
+This mode always includes the upgrade distractor. Choose an explicit map,
+player count, seed and one of `near_score`, `near_bonus_markers`, or
+`near_completed_cities`. Set `--count` to 1–5 to try successive requested
+seeds with a bounded search. It verifies every start and rejects repeated
+actual setup seeds or known evaluation origins before saving anything.
+Pass `--held-out-suite PATH` for each extra private evaluation suite (the
+directory containing its manifest). The command always checks the fixed suite.
+
+The JSON report lists exact saved paths, requested and actual setup seeds,
+and acting seats. Saves are under
+`training_data/generated/training/near_term_wins/mapN/Np/end-….hansa`,
+with embedded proof metadata for diagnostics. Exact repeats reuse the existing
+managed save. No model is loaded or changed, no training starts, and no
+files are added to the evaluation suite.
+
+**These are engine-legal wins, not verified training-ready boards.** Current
+training scaffolding can hide early placement until more pieces are picked
+up, and older checkpoint settings can hide Move. The generator keeps valid
+partial-capacity examples rather than forcing maximum movement. Check movement
+readiness before any practice run. Existing Move→Claim and other practice
+pools never select these new endgame examples automatically. When ready,
+choose the exact saved paths explicitly; there is no pool option for them.
+
 The table lists proven fixtures, not generator success rates. Each succeeds with
 `max_attempts=1`; the acceptance tests replay the proof through the normal engine.
 
