@@ -290,7 +290,8 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("3 players", chart)
             self.assertIn('"players":"3"', chart)
             self.assertIn("a higher Tier 1 share is not automatically better", DASHBOARD_SCRIPT)
-            self.assertIn("Counts every neural-network decision", DASHBOARD_SCRIPT)
+            self.assertIn("Counts recorded interactions", DASHBOARD_SCRIPT)
+            self.assertIn("automatic transitions, in all recorded games", DASHBOARD_SCRIPT)
             self.assertIn("Latest 10 fully recorded batches", DASHBOARD_SCRIPT)
             self.assertIn("Random-win baseline", DASHBOARD_SCRIPT)
             self.assertIn('class="svg-x-grid"', DASHBOARD_SCRIPT)
@@ -337,7 +338,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertNotIn("data-player-count-select", tier_chart)
             self.assertIn("Scores when each tier wins or loses", tier_chart)
 
-    def test_incomplete_evaluation_rows_do_not_enter_win_or_score_statistics(self):
+    def test_incomplete_evaluation_rows_do_not_enter_win_score_or_loss_statistics(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.csv"
             with path.open("w", newline="", encoding="utf-8") as output:
@@ -354,6 +355,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                         "winner_tier",
                         "tier_to_seat_assignments",
                         "final_player_scores",
+                        "latest_loss",
+                        "action_count",
+                        "spent_action_count",
                     )
                 )
                 writer.writerow(
@@ -368,6 +372,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                         "[1]",
                         "[1, 3, 5]",
                         "[20, 10, 5]",
+                        100,
+                        200,
+                        50,
                     )
                 )
                 writer.writerow(
@@ -382,6 +389,9 @@ class TrainingResultsChartTests(unittest.TestCase):
                         "[1]",
                         "[1, 3, 5]",
                         "[99, 99, 99]",
+                        900,
+                        10000,
+                        4000,
                     )
                 )
             _, _, counts = read_results(path, 100)
@@ -392,6 +402,12 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertEqual(entry["tier_games"][1], 1)
             self.assertEqual(entry["tier_wins"][1], 1)
             self.assertEqual(entry["tier_score"][1], 20)
+            self.assertEqual(entry["loss_total"], 100)
+            self.assertEqual(entry["loss_games"], 1)
+            self.assertEqual(entry["actions"], 200)
+            self.assertEqual(entry["all_actions"], 10200)
+            self.assertEqual(entry["movement_totals"]["spent_action_count"], 4050)
+            self.assertEqual(entry["movement_games"]["spent_action_count"], 2)
             self.assertEqual(counts["tier_games"]["1"], 1)
 
     def test_evaluation_win_chart_handles_tiers_with_zero_wins(self):
