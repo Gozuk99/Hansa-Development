@@ -9,15 +9,18 @@ def public_seat_facts(game):
     """Return five score facts per seat, without looking at any Mission Cards."""
     britannia = game.calculate_britannia_region_points() if game.map_num == 3 else {}
     controllers = Counter(city.determine_controller() for city in game.selected_map.cities)
+    network_sizes = game._largest_network_sizes()
     facts = []
     for player in game.players:
+        office_count = network_sizes[player]
         scores = game.projected_score_breakdown(
-            player, britannia, include_missions=False, controlled_cities=controllers[player]
+            player,
+            britannia,
+            include_missions=False,
+            controlled_cities=controllers[player],
+            largest_network=office_count,
         )
         network_points = scores["Largest Network Points"]
-        # Every Keys multiplier is positive, so this recovers the count without
-        # walking the office network a second time.
-        office_count = network_points // player.keys
         next_index = min(player.keys_index + 1, len(CITY_KEYS_MAX_VALUES) - 1)
         keys_delta = office_count * (CITY_KEYS_MAX_VALUES[next_index] - player.keys)
         facts.append(

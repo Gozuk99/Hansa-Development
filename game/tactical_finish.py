@@ -117,9 +117,11 @@ def _grant_for(legal, remaining, cost):
     return None
 
 
-def _stock_fill(actor, empty):
+def _stock_fill(actor, empty, *, need_merchant=False):
     circles = sum(post.required_shape == "circle" for _, post in empty)
     squares = min(actor.personal_supply_squares, len(empty) - circles)
+    if need_merchant and circles == 0:
+        squares = min(squares, len(empty) - 1)
     if len(empty) - squares > actor.personal_supply_circles:
         return ()
     actions = []
@@ -132,7 +134,7 @@ def _stock_fill(actor, empty):
     return tuple(actions)
 
 
-def _stock_line(actor, legal, route_slot, empty):
+def _stock_line(actor, legal, route_slot, empty, *, claim_slot=0, need_merchant=False):
     if not 1 <= len(empty) <= 4:
         return ()
     cost = len(empty) + 1
@@ -142,8 +144,8 @@ def _stock_line(actor, legal, route_slot, empty):
         if grant is None:
             return ()
         prefix = (grant,)
-    fill = _stock_fill(actor, empty)
-    return (*prefix, *fill, RouteInteraction(route_slot, 0)) if fill else ()
+    fill = _stock_fill(actor, empty, need_merchant=need_merchant)
+    return (*prefix, *fill, RouteInteraction(route_slot, claim_slot)) if fill else ()
 
 
 def _lines(game, stopped):
@@ -180,11 +182,24 @@ def _lines(game, stopped):
         for slot, (route, post) in enumerate(catalogue)
         if post.owner is actor
     ]
+    final_city_claims = {}
+    if game.current_full_cities_count == game.selected_map.max_full_cities - 1:
+        for route_slot, route in enumerate(routes):
+            claims = tuple(
+                RouteInteraction(route_slot, endpoint)
+                for endpoint, city in enumerate(route.cities, 1)
+                if not city.city_is_full()
+                and sum(office.controller is None for office in city.offices) == 1
+                and actor.player_can_claim_office(city.get_next_open_office_color())
+            )
+            if claims:
+                final_city_claims[route_slot] = claims
     targets = sorted(
         enumerate(routes),
         # With no replacement left, collecting a marker is itself an end condition.
         key=lambda pair: (
             not (empty_marker_pool and pair[1].bonus_marker is not None),
+            pair[0] not in final_city_claims,
             -sum(city.determine_controller() is actor for city in pair[1].cities),
         ),
     )
@@ -204,15 +219,24 @@ def _lines(game, stopped):
         stock = _stock_line(actor, legal, route_slot, empty)
         if stock:
             stock_lines.append(stock)
-        yield from _move_claim_lines(
-            actor,
-            route,
-            origins,
-            empty,
-            RouteInteraction(route_slot, 0),
-            prefix,
-            stopped,
-        )
+        office_claims = final_city_claims.get(route_slot, ())
+        for claim in office_claims:
+            city = route.cities[claim.interaction_slot - 1]
+            need_merchant = city.get_next_open_office_shape() == "circle" and not any(
+                post.owner_piece_shape == "circle" for post in route.posts
+            )
+            office_stock = _stock_line(
+                actor,
+                legal,
+                route_slot,
+                empty,
+                claim_slot=claim.interaction_slot,
+                need_merchant=need_merchant,
+            )
+            if office_stock:
+                yield office_stock
+        for claim in (*office_claims, RouteInteraction(route_slot, 0)):
+            yield from _move_claim_lines(actor, route, origins, empty, claim, prefix, stopped)
 
     yield from sorted(stock_lines, key=len)
 
