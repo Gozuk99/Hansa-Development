@@ -628,6 +628,10 @@ class CurriculumTrainingTests(unittest.TestCase):
                     "scenario": "near_score",
                     "suite_version": 5,
                     "evaluation_set": "mid_late_end",
+                    "mission_cards": True,
+                    "emperors_favour": False,
+                    "promo_markers": True,
+                    "bonus_marker_setup": None,
                 },
                 {
                     "save_file": "fresh.hansa",
@@ -638,6 +642,10 @@ class CurriculumTrainingTests(unittest.TestCase):
                     "scenario": "fresh_game",
                     "suite_version": 10,
                     "evaluation_set": "fresh",
+                    "mission_cards": False,
+                    "emperors_favour": True,
+                    "promo_markers": True,
+                    "bonus_marker_setup": "all_promos",
                 },
                 {
                     "save_file": "removed-mixed.hansa",
@@ -667,6 +675,17 @@ class CurriculumTrainingTests(unittest.TestCase):
                 ["evaluation_mid_late_end", "evaluation_fresh"],
             )
             self.assertEqual([row["evaluation_suite_size"] for row in evaluation_rows], ["1", "1"])
+            self.assertEqual(
+                [
+                    (
+                        row["mission_cards_enabled"],
+                        row["emperors_favour_enabled"],
+                        row["bonus_marker_supply_mode"],
+                    )
+                    for row in evaluation_rows
+                ],
+                [("True", "False", "mixed"), ("False", "True", "all_promos")],
+            )
 
     def test_fresh_evaluation_timeout_is_recorded_without_training(self):
         class FreshTimeoutTrainer(FakeTrainer):
@@ -705,6 +724,9 @@ class CurriculumTrainingTests(unittest.TestCase):
             fresh = next(row for row in rows if row["run"] == "evaluation_fresh")
             self.assertEqual(fresh["completion_reason"], "action_limit")
             self.assertNotIn("timeout", fresh)
+            self.assertEqual(fresh["mission_cards_enabled"], "")
+            self.assertEqual(fresh["emperors_favour_enabled"], "")
+            self.assertEqual(fresh["bonus_marker_supply_mode"], "")
 
     def test_existing_windows_utf8_csv_header_loads(self):
         with tempfile.TemporaryDirectory() as directory:

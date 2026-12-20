@@ -7,7 +7,8 @@ Temporary learning positions are written beneath `training_output/curriculum/sta
 The permanent evaluation suite is organized as:
 
 ```text
-generated/evaluation/<map-player-scenario>/<scenario>/map_<number>/<player-count>_players/
+generated/evaluation/<map-player-scenario>/<ending-condition>/map_<number>/<player-count>_players/
+generated/evaluation/fresh_game/map_<number>/<player-count>_players/
 ```
 
 Each position has an exact `.hansa` save and a searchable `.json` summary. The evaluation manifest records the fixed suite used to compare model versions consistently.
@@ -41,7 +42,9 @@ active player can claim for an ability upgrade in one action. The save records
 the seat, route, upgrade, and moves leading to that position. Use `--map 3` or
 `--players 4` to narrow the batch, or `--seed 2` to look for different examples.
 
-The generator only saves positions under `generated/training/upgrade_claims/`.
+By default, the generator saves `mid-….hansa` positions and matching JSON
+under `training_data/generated/training/upgrade_claims/mapN/Np/`. With
+`--output PATH`, it writes under `PATH/training/upgrade_claims/` instead.
 It does not start training, change checkpoints, or add the boards to evaluation.
 When you choose to train, use `--pool upgrade_claims` with
 `tools/train_saved_positions.py`. The existing `--pool all` still means manual

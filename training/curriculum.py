@@ -1729,6 +1729,10 @@ class CurriculumRunner:
                         item.get("evaluation_set", "mid_late_end"),
                         tuple(item.get("starting_score_by_seat", ())),
                         tuple(item.get("starting_development_by_seat", ())),
+                        mission_cards_enabled=item.get("mission_cards"),
+                        emperors_favour_enabled=item.get("emperors_favour"),
+                        bonus_marker_supply_mode=item.get("bonus_marker_setup")
+                        or {False: "default", True: "mixed"}.get(item.get("promo_markers")),
                     )
                     for item in manifest
                 ]
