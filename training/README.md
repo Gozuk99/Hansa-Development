@@ -329,9 +329,13 @@ are compared and used for learning only if every game in that comparison finishe
 under the rules. The command writes a new candidate model, not a replacement for
 your playable model or resumable checkpoint.
 
-The fixed eval fixtures and their setup seeds are blocked from practice even if
-saved under another name. Use `--held-out-suite PATH` for each extra frozen eval
-suite you use, passing the folder containing `manifest.json`. If an eval game
+The practice command checks the fixed evaluation fixtures' original setup
+seeds before loading the training model, even if a board was re-saved under
+another name. Clicking **Use for training** only saves a practice copy; it does
+not establish that the game is separate from evaluation. For each extra frozen
+eval suite, use `--held-out-suite PATH`, passing the folder with `manifest.json`.
+Only use a save whose original game is known to be separate from evaluation;
+without its original setup seed, the check cannot establish this. If an eval game
 suggests a useful practice scenario, capture a similar position from a different
 game rather than training on the eval game.
 
