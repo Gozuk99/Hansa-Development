@@ -692,6 +692,7 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
     score_totals = dict.fromkeys(names, 0)
     scored_seats = dict.fromkeys(names, 0)
     draws = 0
+    pair_lengths = {}
     # Keep both mirrors or neither for performance metrics. Allocation counts
     # still describe all scheduled games, including failures.
     incomplete_states = {row["evaluation_state"] for row in details if not _result_completed(row)}
@@ -701,8 +702,11 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
         winners = _json_values(row["winner_models"])
         for owner in ownership:
             seats[owner] += 1
-        if row["evaluation_state"] in incomplete_states:
+        state = row["evaluation_state"]
+        if state in incomplete_states:
             continue
+        count = row["action_count"]
+        pair_lengths.setdefault(state, []).append(None if count in ("", None) else int(count))
         for owner in ownership:
             eligible_seats[owner] += 1
         if scores:
@@ -717,7 +721,12 @@ def summarize_head_to_head(current_artifact, archived_artifact, details):
             draws += 1
         for winner in winners:
             wins[winner] += 1 / len(winners)
-    action_counts = [int(row["action_count"]) for row in details if row["action_count"] != ""]
+    action_counts = [
+        count
+        for pair in pair_lengths.values()
+        if len(pair) == 2 and None not in pair
+        for count in pair
+    ]
     return {
         "selection_mode": details[0]["selection_mode"] if details else "",
         "archived_model": archived_artifact.name,
