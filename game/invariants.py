@@ -7,6 +7,16 @@ def _require(condition, message):
         raise GameInvariantError(message)
 
 
+def _group_by_owner(players, locations, owner_field):
+    """Group physical locations once by the owning player's object identity."""
+    groups = {id(player): [] for player in players}
+    for location in locations:
+        owned = groups.get(id(getattr(location, owner_field)))
+        if owned is not None:
+            owned.append(location)
+    return groups
+
+
 def validate_game(game):
     """Validate inexpensive invariants that must hold after every complete action."""
     _require(3 <= len(game.players) <= 5, "game must contain between 3 and 5 players")
@@ -27,6 +37,7 @@ def validate_game(game):
     # Accessing turn_phase also rejects contradictory pending workflows.
     game.turn_phase
 
+    owned_posts = owned_offices = None
     for player in game.players:
         counts = {
             "actions_remaining": player.actions_remaining,
@@ -60,25 +71,29 @@ def validate_game(game):
             f"player {player.order} has an invalid rewarded Move-focus route",
         )
 
-        board_squares = sum(
-            post.owner is player and post.owner_piece_shape == "square"
-            for route in game.selected_map.routes
-            for post in route.posts
-        )
-        board_circles = sum(
-            post.owner is player and post.owner_piece_shape == "circle"
-            for route in game.selected_map.routes
-            for post in route.posts
-        )
+        # Group ownership once, but inspect each player's piece shapes only
+        # after their own scalar checks to preserve their diagnostic order.
+        if owned_posts is None:
+            owned_posts = _group_by_owner(
+                game.players,
+                (post for route in game.selected_map.routes for post in route.posts),
+                "owner",
+            )
+        posts = owned_posts[id(player)]
+        board_squares = sum(post.owner_piece_shape == "square" for post in posts)
+        board_circles = sum(post.owner_piece_shape == "circle" for post in posts)
+        if owned_offices is None:
+            owned_offices = _group_by_owner(
+                game.players,
+                (office for city in game.selected_map.cities for office in city.offices),
+                "controller",
+            )
+        offices = owned_offices[id(player)]
         office_squares = sum(
-            office.controller is player and (office.owner_piece_shape or office.shape) == "square"
-            for city in game.selected_map.cities
-            for office in city.offices
+            (office.owner_piece_shape or office.shape) == "square" for office in offices
         )
         office_circles = sum(
-            office.controller is player and (office.owner_piece_shape or office.shape) == "circle"
-            for city in game.selected_map.cities
-            for office in city.offices
+            (office.owner_piece_shape or office.shape) == "circle" for office in offices
         )
         held_pieces = (piece for holder in game.players for piece in holder.holding_pieces)
         held_squares = sum(
