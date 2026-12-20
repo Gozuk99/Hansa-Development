@@ -1,7 +1,10 @@
+from contextlib import redirect_stderr
 import hashlib
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import torch
 from torch.nn import functional as F
@@ -18,6 +21,24 @@ from training.self_play import SelfPlayTrainer
 
 
 class ObservationV6MigrationTests(unittest.TestCase):
+    def test_cli_reports_truncated_checkpoint_without_creating_a_copy(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.pth"
+            output = Path(directory) / "candidate.pth"
+            errors = StringIO()
+            with (
+                patch("tools.migrate_observation_v6.torch.load", side_effect=EOFError),
+                redirect_stderr(errors),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                main([str(source), str(output)])
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn(
+                "Migration failed: The source checkpoint is empty or truncated.",
+                errors.getvalue(),
+            )
+            self.assertFalse(output.exists())
+
     def test_cli_copies_model_without_replacing_a_file(self):
         model = HansaNN()
         state = {name: value.cpu() for name, value in model.state_dict().items()}
