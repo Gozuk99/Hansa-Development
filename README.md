@@ -162,8 +162,12 @@ scores. See `run_headless_game.py --help` for all available options.
 
 ## Review a curriculum evaluation
 
-The training CLI saves each accepted evaluation trace beside the CSV under
+The training CLI saves each accepted evaluation trace under
 `evaluation_records/batch-<batch#>/game-<game#>-<checksum>.json.gz`.
+With the default checkpoint, `evaluation_records` is beside the results CSV,
+even when `--csv` changes its location. With a custom `--checkpoint`, records
+are under `<checkpoint filename>.run/evaluation_records` beside that checkpoint,
+even if `--csv` points elsewhere.
 Use the numbers in the results CSV. Keep the shared `evaluation_records/starts/`
 folder with those files: each distinct starting save is archived once, including
 the exact marker supply and in-progress position. These are **trusted local
