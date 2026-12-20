@@ -32,10 +32,9 @@ The default run writes its checkpoint and `results.csv` under `training_output/c
 
 Progress is printed as each training and evaluation game finishes, followed by
 the latest loss and the locations of the playable model and results file.
-Evaluation uses the committed fixed suite so results remain comparable between
-batches. It uses the same top-2, top-5, top-10, top-15, and
-top-20 tiers as training, but disables epsilon exploration so the benchmark
-measures the model without extra exploratory moves.
+Fixed evaluation and training share the configured Top-K pool sizes (by default,
+2, 4, 6, 8, and 10). Fixed evaluation rotates its own tier roster and turns off
+epsilon, the extra chance to choose a random move.
 
 ### Open the training dashboard
 
@@ -47,7 +46,8 @@ python tools/chart_training_results.py --open
 
 It reads the existing `training_output/curriculum/results.csv` and writes
 `training_output/curriculum/results_chart.html`; it does not start training.
-For a separate run, use `--input` and `--output` to choose its CSV and chart.
+For a separate run, set both `--input` and `--output`. Changing only `--input`
+still writes to the default chart path and can replace the default dashboard.
 The dashboard calculates rolling loss statistics from the recorded `latest_loss`.
 
 Every training and evaluation row also records the raw paid-action movement
@@ -61,8 +61,10 @@ these values are diagnostics and do not add or change any reward.
 
 ### Try the new model inputs without replacing your model
 
-For an existing version-5 Hansa model or current-format training checkpoint,
-choose a new path on a drive that supports hard links (such as NTFS):
+To migrate a trusted Hansa model with **observation version 5**, choose a new
+file in an existing folder on a drive that supports hard links (such as NTFS).
+This changes the observation version to 6, not the training checkpoint format.
+A training checkpoint must already use format version 7 to use this tool.
 
 ```powershell
 python tools/migrate_observation_v6.py "PATH_TO_V5.pth" "NEW_PATH_TO_V6.pth"
@@ -72,8 +74,13 @@ The copy keeps all old weights and any saved training progress, including the
 optimizer state. The new inputs start with zero weights, so the copy starts
 with the same predictions before the choice filters. The command never
 overwrites the source or an existing destination and does not start training.
-For a training checkpoint, keep its matching results and source-state files
-with the experiment; converting weights does not make a different CSV match.
+For a training checkpoint, copy `results.csv` from the same completed batch
+into your separate experiment folder. When ready to resume, point
+`--checkpoint` at the converted checkpoint and `--csv` at that separate CSV
+copy. If you omit `--csv`, the runner looks for
+`<checkpoint filename>.run/results.csv` beside the converted checkpoint.
+Converting the checkpoint does not make a different CSV match. Keep the
+original checkpoint, CSV and source-state files for recovery and review.
 
 To review one finished evaluation game without loading the model or training,
 pass its recorded game file to:
@@ -354,17 +361,17 @@ action rankings.
 | Tier | Top-k pool | Epsilon |
 | --- | ---: | ---: |
 | 1 | 2 | 0.05 |
-| 2 | 5 | 0.10 |
-| 3 | 10 | 0.20 |
-| 4 | 15 | 0.35 |
-| 5 | 20 | 0.35 |
+| 2 | 4 | 0.10 |
+| 3 | 6 | 0.20 |
+| 4 | 8 | 0.35 |
+| 5 | 10 | 0.35 |
 
 Three-player training games use tiers 1 and 2 plus one uniformly selected tier
-from 3, 4, and 5. Four-player training games use tiers 1, 2, 4, and 5.
-Five-player training games use all five tiers. The selected roster is reshuffled
-across seats for every game, so no color, player number, or turn position
-permanently receives a stronger or weaker policy. Fixed evaluation retains its
-historical three-player 1/3/5 roster.
+from 3, 4, and 5. Four-player training games use tiers 1, 2, and 3 plus either
+4 or 5, selected at random. Five-player training games use all five tiers.
+The roster is reshuffled across seats for each training game. Fixed evaluation
+uses tiers 1/3/5 for three players, 1/2/4/5 for four, and all five tiers for
+five players.
 
 An epsilon choice is uniform across every legal interaction. Otherwise, the tier's
 Top-K semantic choices are sampled by model rank with normalized `1 / sqrt(rank)`
