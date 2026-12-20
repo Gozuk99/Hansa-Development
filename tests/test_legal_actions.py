@@ -53,8 +53,10 @@ class LegalActionTests(unittest.TestCase):
         player = game.current_player
         player.brown_priv_count = player.blue_priv_count = player.london_priv_count = 0
         route = next(
-            route for route in game.selected_map.routes
-            if route.region == "Wales" and len(route.posts) > 1
+            route
+            for route in game.selected_map.routes
+            if route.region == "Wales"
+            and len(route.posts) > 1
             and not route.posts[0].required_shape
         )
         post_index = sum(
