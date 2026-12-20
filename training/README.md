@@ -59,6 +59,18 @@ fixed evaluation games by batch and applies its existing map and player filters.
 Early-game evaluation is reported separately from the established fixed suite;
 these values are diagnostics and do not add or change any reward.
 
+To review one finished evaluation game without loading the model or training,
+pass its recorded game file to:
+
+```powershell
+python tools/review_evaluation.py "PATH_TO_GAME.json.gz" --claim-summary
+```
+
+For each seat, this counts paid claims whose chosen route offered both an
+office and an upgrade, and shows what was chosen and the official city-control
+and network points. It does not count routes the player skipped or imply that
+any one choice caused the final score.
+
 The model learns only after a game reaches a rules-defined ending. A game that
 ends on the last allowed interaction counts; an unfinished timeout, deadlock,
 or aborted game supplies no training decisions or updates. Failed attempts are
@@ -98,8 +110,14 @@ and requests sleep for the entire computer. Waking the computer does not
 start another batch. Pass `--disable-evaluation-sleep` to keep running.
 Other platforms do not schedule a stop or request sleep.
 
-Training uses an exact shuffled twenty-game curriculum cycle: ten fresh (50%),
-five early (25%), two mid (10%), two late (10%), and one end position (5%). Independently,
+The default generated training cycle shuffles 20 starts: 10 fresh (50%),
+0 early, 3 mid (15%), 4 late (20%), and 3 end (15%). Fresh starts already cover
+opening play; the separate early profile remains available for evaluation.
+Training generates each start from its seed. Fixed evaluation reuses the
+committed boards without learning from them. Existing saved practice boards
+are used only when you opt in to practice on them.
+
+Independently,
 5% of training games disable only the broad epsilon-random branch for every
 seat; each tier retains its configured Top-K and `1 / sqrt(rank)` weighting.
 The zero-epsilon percentage is configurable from the curriculum runner CLI.
