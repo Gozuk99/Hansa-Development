@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import UTC, datetime
 import hashlib
 import json
 import math
@@ -137,6 +138,15 @@ def _selected_capture(output, name):
     return message_neutral_position_key(game), (target, fingerprint, None)
 
 
+def _empty_saved_details():
+    return {
+        "by_map": Counter(),
+        "by_player_count": Counter(),
+        "by_late_game_reason": Counter(),
+        "by_top_two_action_types": Counter(),
+    }
+
+
 def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known_positions=None):
     """Consume at most max_inputs snapshots and add at most max_states total records."""
     if args.output.resolve().is_relative_to(ROOT / "training_data/generated/evaluation"):
@@ -146,12 +156,7 @@ def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known
     summary = dict(
         examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0, cap_skipped=0
     )
-    saved_details = {
-        "by_map": Counter(),
-        "by_player_count": Counter(),
-        "by_late_game_reason": Counter(),
-        "by_top_two_action_types": Counter(),
-    }
+    saved_details = _empty_saved_details()
     saved_q_gaps = []
     reuse_known_positions = known_positions is not None
     if known_positions is None:
@@ -219,6 +224,7 @@ def run(args, model, model_sha256, *, source_evaluation=None, ranked=None, known
                     continue
                 record = {
                     "capture_version": 1,
+                    "discovered_at": datetime.now(UTC).isoformat(),
                     "encounter_count": 1,
                     "save_format_version": SAVE_FORMAT_VERSION,
                     **action_schema_metadata(),
@@ -448,6 +454,8 @@ def save_evaluation_close_calls(args, model, model_sha256):
     if output.resolve() != output:
         raise ValueError("Review-only output must not redirect to another directory")
     counters = Counter(saved=0, duplicate=0, invalid=0, cap_skipped=0)
+    saved_details = _empty_saved_details()
+    saved_q_gaps = []
     known_positions = {}
     prefer_closest = getattr(args, "prefer_closest", False)
     staged = []
@@ -475,6 +483,10 @@ def save_evaluation_close_calls(args, model, model_sha256):
                 return
             for key in counters:
                 counters[key] += result[key]
+            if result["saved"]:
+                for key, counts in saved_details.items():
+                    counts.update(result["saved_details"][key])
+                saved_q_gaps.append(ranked["top_q_gap"])
 
         def keep(path, digest, record, step, state, ranked):
             source = {
@@ -504,7 +516,11 @@ def save_evaluation_close_calls(args, model, model_sha256):
         report = scan_evaluations(args, model, keep=keep, prefer_closest=prefer_closest)
         for _gap, _offset, position, source, ranked in sorted(staged, key=lambda hit: hit[:2]):
             publish(position, source, ranked)
+    saved_details["average_top_q_gap"] = (
+        math.fsum(saved_q_gaps) / len(saved_q_gaps) if saved_q_gaps else None
+    )
     report["storage"] = {"directory": str(output), **counters}
+    report["saved_details"] = saved_details
     return report
 
 
