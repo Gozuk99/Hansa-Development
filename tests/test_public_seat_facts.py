@@ -19,11 +19,17 @@ class PublicSeatFactsTests(unittest.TestCase):
             with self.subTest(keys_index=keys_index):
                 player.keys_index = keys_index
                 player.keys = CITY_KEYS_MAX_VALUES[keys_index]
-                with patch.object(
-                    game, "calculate_largest_network", wraps=game.calculate_largest_network
-                ) as count:
+                with (
+                    patch.object(
+                        game, "_largest_network_sizes", wraps=game._largest_network_sizes
+                    ) as bulk,
+                    patch.object(
+                        game, "calculate_largest_network", wraps=game.calculate_largest_network
+                    ) as individual,
+                ):
                     facts = public_seat_facts(game)
-                self.assertEqual(count.call_count, len(game.players))
+                bulk.assert_called_once_with()
+                individual.assert_not_called()
                 self.assertEqual(facts[0][:3], (3, 3 * player.keys, delta))
                 self.assertEqual(facts[1][:3], (0, 0, 0))
 

@@ -4,13 +4,17 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from game.game_config import GameConfiguration, human_players
 from game.game_info import Game
 from training.practice_positions import (
+    RetiredPracticePositionError,
+    load_practice_position,
     retire_practice_position,
     save_close_call_practice,
     save_practice_position,
+    save_upgrade_practice_position,
     trusted_close_call_input,
 )
 from training.practice_selection import select_practice_paths
@@ -47,6 +51,72 @@ class PracticeSelectionTests(unittest.TestCase):
             )
             self.assertEqual(select_practice_paths(pool="all", stage="early", root=root), [])
             self.assertEqual(select_practice_paths(pool="close_calls", root=root), [])
+
+    def test_retired_close_call_alias_is_ineligible_but_manual_and_other_boards_remain(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = GameConfiguration(seed=5824).create_game()
+            manual = save_practice_position(game, stage="late", root=root)
+            manual_before = manual.read_bytes()
+
+            def capture(path, stage):
+                loaded, document = trusted_close_call_input(path, root=root)
+                return save_close_call_practice(
+                    loaded, document, stage=stage, discovery={}, root=root
+                )[0]
+
+            late = capture(manual, "late")
+            end = capture(manual, "end")
+            self.assertNotEqual(late, end)
+            self.assertEqual(
+                load_practice_position(late, root=root)[1]["payload_sha256"],
+                load_practice_position(end, root=root)[1]["payload_sha256"],
+            )
+            self.assertEqual(len(select_practice_paths(pool="close_calls", root=root)), 1)
+            end_before = end.read_bytes()
+            retired = retire_practice_position(late, root=root)
+            retired_before = retired.read_bytes()
+
+            # Direct diagnostic access to the retired file remains possible.
+            load_practice_position(retired, root=root / "retired")
+            with self.assertRaises(RetiredPracticePositionError):
+                load_practice_position(end, root=root)
+            self.assertEqual(select_practice_paths(pool="close_calls", root=root), [])
+            self.assertEqual(select_practice_paths(pool="all", root=root), [manual])
+            self.assertEqual(end.read_bytes(), end_before)
+            self.assertEqual(retired.read_bytes(), retired_before)
+            self.assertEqual(manual.read_bytes(), manual_before)
+
+            other_manual = save_practice_position(
+                GameConfiguration(seed=5825).create_game(), stage="end", root=root
+            )
+            other = capture(other_manual, "end")
+            self.assertEqual(select_practice_paths(pool="close_calls", root=root), [other])
+            specialist = save_upgrade_practice_position(game, claim={}, root=root)
+            with patch("training.practice_positions._require_not_retired") as check:
+                load_practice_position(manual, root=root)
+                load_practice_position(specialist, root=root)
+                check.assert_not_called()
+
+            retired.write_text("invalid snapshot", encoding="utf-8")
+            with self.assertRaises(ValueError) as failure:
+                select_practice_paths(pool="close_calls", root=root)
+            self.assertNotIsInstance(failure.exception, RetiredPracticePositionError)
+            with self.assertRaises(ValueError) as failure:
+                retire_practice_position(end, root=root)
+            self.assertNotIsInstance(failure.exception, RetiredPracticePositionError)
+            self.assertEqual(end.read_bytes(), end_before)
+
+            # Explicit cleanup remains available once the original tombstone is valid.
+            retired.write_bytes(retired_before)
+            retired_alias = retire_practice_position(end, root=root)
+            self.assertEqual(retired_alias, root / "retired" / end.relative_to(root))
+            self.assertFalse(end.exists())
+            self.assertEqual(retired_alias.read_bytes(), end_before)
+            self.assertEqual(retired.read_bytes(), retired_before)
+            self.assertEqual(manual.read_bytes(), manual_before)
+            load_practice_position(retired_alias, root=root / "retired")
+            self.assertEqual(select_practice_paths(pool="close_calls", root=root), [other])
 
     def test_unique_pool_limit_preserves_both_rngs_and_source_files(self):
         with TemporaryDirectory() as directory:

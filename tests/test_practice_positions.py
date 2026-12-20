@@ -13,9 +13,11 @@ from game.persistence import save_game
 from tests.test_close_call_capture import FrozenQ
 from tools.capture_close_calls import main
 from training.practice_positions import (
+    RetiredPracticePositionError,
     load_practice_position,
     practice_position_metadata,
     retire_practice_position,
+    save_close_call_practice,
     save_practice_position,
     trusted_close_call_input,
 )
@@ -147,6 +149,46 @@ class PracticePositionTests(unittest.TestCase):
                 self.assertFalse(active.exists())
                 self.assertEqual(len(list((root / "close_calls").rglob("*.hansa"))), 1)
                 self.assertEqual(retired.read_text(encoding="utf-8"), "invalid snapshot")
+
+    def test_retired_close_call_cannot_be_captured_under_another_stage(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = GameConfiguration(seed=9014).create_game()
+            manual = save_practice_position(game, stage="late", root=root)
+            before = manual.read_bytes()
+
+            def capture(path, stage):
+                loaded, document = trusted_close_call_input(path, root=root)
+                return save_close_call_practice(
+                    loaded, document, stage=stage, discovery={}, root=root
+                )
+
+            active, created = capture(manual, "late")
+            self.assertTrue(created)
+            retired = retire_practice_position(active, root=root)
+            retired_before = retired.read_bytes()
+            with self.assertRaises(RetiredPracticePositionError):
+                capture(manual, "end")
+            self.assertFalse(list((root / "close_calls").rglob("*.hansa")))
+            self.assertEqual(retired.read_bytes(), retired_before)
+            self.assertEqual(manual.read_bytes(), before)
+
+            manual_end = save_practice_position(game, stage="end", root=root)
+            self.assertEqual(
+                practice_position_metadata(manual_end, root=root)["payload_sha256"],
+                practice_position_metadata(manual, root=root)["payload_sha256"],
+            )
+            self.assertTrue(manual_end.is_file())
+            other = save_practice_position(
+                GameConfiguration(seed=9015).create_game(), stage="end", root=root
+            )
+            _, created = capture(other, "end")
+            self.assertTrue(created)
+
+            retired.write_text("invalid snapshot", encoding="utf-8")
+            with self.assertRaises(ValueError) as failure:
+                capture(manual, "end")
+            self.assertNotIsInstance(failure.exception, RetiredPracticePositionError)
 
     def test_manual_round_trip_is_lazy_and_retirement_keeps_bytes(self):
         with TemporaryDirectory() as directory:
