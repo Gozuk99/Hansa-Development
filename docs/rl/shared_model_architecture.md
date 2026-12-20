@@ -124,11 +124,12 @@ Checkpoint schema version 6 stores:
 - policy objective, learning rate, and policy-specific update age;
 - exact observation and action schema identities.
 
-Training checkpoint version 5 and model artifacts without policy parameters have an explicit Q-only migration. Existing trunk/Q weights are loaded exactly, their compatible Adam state is retained, and only the new policy head/optimizer state is initialized. A migrated policy head starts with zero weights and bias, producing neutral equal logits before learning. Its separately persisted policy-update counter starts at zero, while policy-to-trunk influence remains fixed at zero throughout shadow training. Newly saved artifacts carry the dual-head model schema version. Incompatible checkpoints fail clearly. The shape-compatible observation-v1
-model/checkpoint has one explicit transfer path into observation version 2 so
-trained weights are preserved while opponent used-marker identities become
-hidden. The next save records version 2. Older seat-numbered or legacy reward
-checkpoints are not silently migrated.
+Training checkpoint version 5 and model artifacts without policy parameters have an explicit Q-only migration. Existing trunk/Q weights are loaded exactly, their compatible Adam state is retained, and only the new policy head/optimizer state is initialized. A migrated policy head starts with zero weights and bias, producing neutral equal logits before learning. Its separately persisted policy-update counter starts at zero, while policy-to-trunk influence remains fixed at zero throughout shadow training. Newly saved artifacts carry the dual-head model schema version. Incompatible checkpoints fail clearly.
+
+The documented observation versions 1–5 can migrate to observation version 6,
+preserving compatible weights and optimizer state and initializing new input
+columns to zero. The next save records version 6. Older seat-numbered or legacy
+reward checkpoints are not silently migrated.
 
 ## Remaining Work
 

@@ -4,11 +4,11 @@ Curriculum training writes checkpoint format version 7. Compatible version 5
 and 6 training checkpoints can be migrated through the existing loader;
 unsupported formats are rejected. Use only artifacts from trusted sources.
 
-Observation-version-1 model and format-5 training checkpoints have an explicit
-transfer into observation version 2 because the tensor shape is unchanged. This
-preserves learned weights and optimizer progress while hiding opponents'
-face-down used-marker identities. The next save records version 2; unrelated
-schema mismatches remain rejected.
+The model and training-checkpoint loaders recognize the documented observation
+versions 1–5, including their exact sizes and schema fingerprints. Compatible
+older inputs are expanded to the current observation version 6, with zeros in
+new input columns and corresponding optimizer moments. The next save records
+version 6; unrelated schema mismatches remain rejected.
 
 ## Start or resume training
 
@@ -18,9 +18,22 @@ Run from the repo root. This trains on the computer running the command.
 python tools/run_curriculum_training.py
 ```
 
-- **Start:** If there is no training checkpoint or results file, the runner starts from `hansa_nn_model.pth` if present, or initializes a new model.
-- **Resume:** Run the same command with the same settings and output paths. Resume requires a completed checkpoint and its matching results CSV. You cannot resume halfway through a batch. See [Recover an interrupted run](#recover-an-interrupted-run) if either file is incomplete or they do not match.
-- **Start separately:** Choose a new checkpoint path to keep your existing run unchanged. The runner puts the new outputs beside that checkpoint and uses the default playable model as a starting point if available.
+- **Start:** If neither the training checkpoint nor results file exists, the
+  runner starts from `hansa_nn_model.pth` if present, or initializes a new model.
+- **Resume:** Run the same command with the same settings and output paths.
+  Use a completed checkpoint and its original CSV. A checkpoint with a CSV
+  hash verifies their exact pairing; for legacy files without that hash,
+  confirm provenance before resuming. Weights and optimizer state come from
+  `--checkpoint`, not `--playable-model`. Never resume a half-finished batch.
+  See [Recover an interrupted run](#recover-an-interrupted-run).
+- **Start separately:** Choose a new checkpoint path to keep your existing run
+  unchanged. The ordinary runner puts its default CSV and playable output in
+  `<checkpoint filename>.run/` beside the checkpoint. A fresh run uses that
+  playable file if present; if `--playable-model` was omitted and the isolated
+  file is absent, it falls back to the project's default playable model.
+  An explicit `--playable-model` is both the playable output path and the
+  fresh-run seed if the file exists. A missing explicit seed initializes a new
+  model, so check the path before starting.
 
   ```powershell
   python tools/run_curriculum_training.py --checkpoint training_output/experiment/checkpoint.pth
@@ -74,6 +87,10 @@ The copy keeps all old weights and any saved training progress, including the
 optimizer state. The new inputs start with zero weights, so the copy starts
 with the same predictions before the choice filters. The command never
 overwrites the source or an existing destination and does not start training.
+This explicit copy is optional: the current desktop and trainer loaders can
+also load compatible v5 files directly and expand their new inputs in memory.
+The schema-checking tool checks for an exact current schema, so it reports
+an unmigrated v5 file as incompatible even when these loaders can migrate it.
 For a training checkpoint, copy `results.csv` from the same completed batch
 into your separate experiment folder. When ready to resume, point
 `--checkpoint` at the converted checkpoint and `--csv` at that separate CSV
@@ -224,9 +241,11 @@ By default, runs collect only generation, play, and learning times. Pass
 If you turn profiling off again, earlier detailed timings stay in `results.csv`
 and new rows leave those columns blank.
 
-For a separate curriculum run, pass `--full-income-square-green-city` with a
-non-default `--checkpoint`. Self-play still decides whether to take Income,
-but a paid ordinary Income choice takes the full available amount. After
+For a separate ordinary curriculum run, pass `--full-income-square-green-city`
+with a non-default `--checkpoint`. The mixed-position experiment and
+opening-placement learning cannot use this option. Self-play still decides
+whether to take Income, but a paid ordinary Income choice takes the full
+available amount. After
 Malmö–Visby, self-play uses a square for the green office or skips the bonus if
 no legal square is available. A forced skip is replayable but is not a move
 the model trains on. The separate checkpoint remembers this choice. Existing
@@ -361,13 +380,17 @@ hold independent copies of the training checkpoint, full results CSV, playable
 model, and a hash manifest. The checkpoint binds the exact CSV bytes; matching
 batch numbers alone do not prove the files go together. The last completed
 snapshot remains available if training or a newer backup is interrupted.
-Custom checkpoint paths have a separate backup directory.
+Ordinary custom checkpoint paths use `<checkpoint filename>.run/backups/`.
+Mixed-position experiments use `backups/` beside the experiment checkpoint.
 
 An active checkpoint can be marked incomplete while the batch is in progress.
-It cannot resume partway through a batch. If the runner stops on an incomplete
-checkpoint or a mismatched CSV, keep the originals and copy all three files from
-the newest verified completed snapshot to new paths. Pass those paths as
-`--checkpoint`, `--csv`, and `--playable-model` with the same curriculum settings.
+It cannot resume partway through a batch. If the ordinary runner stops on an
+incomplete checkpoint or a mismatched CSV, keep the originals and copy all
+three files from the newest verified completed snapshot to new paths. Pass
+those paths as `--checkpoint`, `--csv`, and `--playable-model` with the same
+curriculum settings. For mixed-position experiments, follow the recovery steps
+in [Try 250 fresh games and 250 games from saved positions](../docs/MIXED_TRAINING.md#resume-or-recover)
+instead; that mode does not accept `--csv` or `--playable-model`.
 The error identifies a compatible snapshot when one is available. You can also
 verify a trusted directory without restoring it:
 
@@ -444,9 +467,9 @@ A normal Income action also receives a proportional negative reward when the
 player lacks enough pieces in General Stock to use their full finite Bank
 capacity. Full-capacity Income and Bank `C/all` receive no penalty. The default
 penalty scale is `100` and is stored in `TrainingConfig` and the checkpoint.
-Set a different scale for a new run with `--income-penalty-scale`.
+The curriculum CLI does not expose a flag for changing this scale.
 
-Training calculates discounted reward-to-go separately for each player instead of assigning one whole-game total to every decision. Gamma is applied once when that player begins another turn, not between interactions within the same turn. Gamma defaults to `0.99` and can be set for a new run with `--gamma`.
+Training calculates discounted reward-to-go separately for each player instead of assigning one whole-game total to every decision. Gamma is applied once when that player begins another turn, not between interactions within the same turn. Gamma defaults to `0.99`, is stored in `TrainingConfig` and the checkpoint, and has no curriculum CLI flag.
 
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than

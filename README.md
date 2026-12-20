@@ -165,9 +165,10 @@ scores. See `run_headless_game.py --help` for all available options.
 The training CLI saves each accepted evaluation trace under
 `evaluation_records/batch-<batch#>/game-<game#>-<checksum>.json.gz`.
 With the default checkpoint, `evaluation_records` is beside the results CSV,
-even when `--csv` changes its location. With a custom `--checkpoint`, records
-are under `<checkpoint filename>.run/evaluation_records` beside that checkpoint,
-even if `--csv` points elsewhere.
+even when `--csv` changes its location. An ordinary custom `--checkpoint`
+keeps records under `<checkpoint filename>.run/evaluation_records` beside that
+checkpoint, even if `--csv` points elsewhere. A mixed-position experiment keeps
+`evaluation_records` in the experiment folder beside its checkpoint and CSV.
 Use the numbers in the results CSV. Keep the shared `evaluation_records/starts/`
 folder with those files: each distinct starting save is archived once, including
 the exact marker supply and in-progress position. These are **trusted local
