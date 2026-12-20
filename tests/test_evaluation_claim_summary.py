@@ -97,6 +97,35 @@ class ClaimSummaryTests(unittest.TestCase):
             archive = save_evaluation_record(root / "archive", start, trajectory, row)
             self._check_completed(self._report(archive))
 
+    def test_completed_trace_cannot_be_reported_as_an_interaction_limit(self):
+        record = self._record()
+        finished = review.replay_record(record, self._start(), emit=None)
+        self.assertTrue(finished.game_end)
+        self.assertEqual(
+            [player.order for player in finished.end_the_game()], record["winner_seats"]
+        )
+        with self.assertRaisesRegex(ValueError, "scores or winners differ"):
+            review.replay_record({**record, "winner_seats": []}, self._start(), emit=None)
+
+        mislabeled = {
+            **record,
+            "completion_reason": "action_limit",
+            "scores": list(finished.projected_scores()),
+            "winner_seats": [],
+        }
+        with self.assertRaisesRegex(ValueError, "recorded as an interaction-limit result"):
+            review.replay_record(mislabeled, self._start(), emit=None)
+
+        # Partial playback does not verify a full archive's recorded ending.
+        partial = review.replay_record(mislabeled, self._start(), step=1, emit=None)
+        self.assertFalse(partial.game_end)
+        unfinished = {
+            **mislabeled,
+            "action_trace": record["action_trace"][:1],
+            "scores": list(partial.projected_scores()),
+        }
+        self.assertFalse(review.replay_record(unfinished, self._start(), emit=None).game_end)
+
     def test_unfinished_and_unsupported_do_not_report_scores(self):
         record = self._record()
         game = self._start()

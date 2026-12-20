@@ -227,6 +227,75 @@ class TacticalFinishTests(unittest.TestCase):
                 self.assertEqual([marker.type for marker in actor.bonus_markers], list(kinds))
                 self.assertEqual(actor.actions_remaining, 1)
 
+    def test_stock_finish_can_use_two_owned_three_action_markers(self):
+        for tile in (False, True):
+            with self.subTest(tile=tile):
+                game = create_headless_game(
+                    map_num=1, num_players=3, seed=126, use_emperors_favour=tile
+                )
+                actor = game.current_player
+                if tile:
+                    game.tile_pool.remove("+1Action")
+                    actor.tiles.append("+1Action")
+                    game.OneActionOwner = actor
+                    actor.start_turn(extra_actions=1)
+
+                # Halle's sole adjacent route requires four placements.
+                route = game.selected_map.routes[30]
+                self.assertEqual(route.cities[0].name, "Halle")
+                office = route.cities[0].offices[0]
+                office.controller = actor
+                office.owner_piece_shape = "square"
+                office.color = actor.color
+                actor.general_stock_squares -= 1
+                for player in game.players:
+                    player.score = 19
+                for _ in range(2):
+                    game.selected_map.bonus_marker_pool.remove("3Actions")
+                    actor.bonus_markers.append(BonusMarker("3Actions", actor))
+
+                while actor.actions_remaining > 1:
+                    income = next(
+                        action
+                        for action in game.get_legal_actions()
+                        if isinstance(action, IncomeInteraction)
+                    )
+                    game.apply_structured_action(income)
+                game.check_for_game_end()
+                validate_loaded_game(game)
+                self.assertEqual(actor.actions_at_turn_start, 3 if tile else 2)
+                self.assertEqual(actor.actions_remaining, 1)
+
+                result = find_tactical_finish(game, max_seconds=3)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.action_indices, (595, 595, 94, 95, 96, 97, 286))
+                self.assertEqual(result.final_scores, (26, 19, 19))
+                self.assertEqual(result.winner_seat, 1)
+                self.assertEqual([marker.type for marker in actor.bonus_markers], ["3Actions"] * 2)
+                self.assertEqual(actor.actions_remaining, 1)
+
+                control = deepcopy(game)
+                control.current_player.bonus_markers.pop()
+                control.selected_map.bonus_marker_pool.append("3Actions")
+                validate_loaded_game(control)
+                actions = tuple(map(CODEC.decode, result.action_indices))
+                self.assertIsNone(_prove(control, actions, lambda: False))
+                self.assertIsNone(find_tactical_finish(control, max_seconds=3))
+
+                replay = deepcopy(game)
+                player = replay.current_player
+                start_paid = player.paid_actions_spent_this_turn
+                for index, action in enumerate(actions):
+                    self.assertIs(replay.current_player, player)
+                    replay.apply_structured_action(action)
+                    if index < 2:
+                        self.assertEqual(len(player.bonus_markers), 1 - index)
+                        self.assertEqual(len(player.used_bonus_markers), index + 1)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.end_the_game(), [player])
+                self.assertEqual(player.paid_actions_spent_this_turn - start_paid, 5)
+                validate_loaded_game(replay)
+
     def test_owned_action_tile_is_already_counted_by_the_engine(self):
         game = create_headless_game(map_num=2, num_players=3, seed=124)
         game.OneActionOwner = game.players[1]
