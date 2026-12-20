@@ -9,8 +9,9 @@ from unittest import mock
 import torch
 
 from ai.observation_encoder import ObservationEncoder
-from game.game_actions import move_action, refresh_displacement_targets
+from game.game_actions import displace_action, move_action, refresh_displacement_targets
 from game.game_runner import create_headless_game
+from game.invariants import validate_game
 from game.structured_actions import RouteInteraction, SupplyInteraction, TileInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import (
@@ -542,17 +543,100 @@ class ObservationEncoderTests(unittest.TestCase):
         self.assertFalse(torch.equal(before, after))
 
     def test_only_acting_players_mission_card_is_visible(self):
-        game = self.game(use_mission_cards=True)
-        encoder = ObservationEncoder()
-        acting = game.players[0]
-        opponent = game.players[1]
+        for phase in (
+            TurnPhase.ACTIONS,
+            TurnPhase.BONUS_MARKER_CHOICE,
+            TurnPhase.DISPLACEMENT,
+            TurnPhase.INCOME_FAVOUR_RESPONSE,
+            TurnPhase.TRIBUTE_INCOME_RESPONSE,
+        ):
+            with self.subTest(phase=phase):
+                game = self.game(use_mission_cards=True, use_emperors_favour=True)
+                encoder = ObservationEncoder()
+                turn_player, responder, _ = game.players
+                acting, hidden = turn_player, responder
+                if phase is TurnPhase.BONUS_MARKER_CHOICE:
+                    game.waiting_for_bm_upgrade_ability = True
+                elif phase is TurnPhase.DISPLACEMENT:
+                    route = game.selected_map.routes[0]
+                    post = self._open_post(route)
+                    post.claim(responder, "square")
+                    responder.personal_supply_squares -= 1
+                    displace_action(game, post, route, "square")
+                    acting, hidden = responder, turn_player
+                elif phase is TurnPhase.INCOME_FAVOUR_RESPONSE:
+                    tile = "+1IncomeIfOthersIncome"
+                    game.tile_pool.remove(tile)
+                    responder.tiles.append(tile)
+                    game.OneIncomeIfOthersIncomeOwner = responder
+                    game.begin_income_favour_response(turn_player)
+                    acting, hidden = responder, turn_player
+                elif phase is TurnPhase.TRIBUTE_INCOME_RESPONSE:
+                    game.begin_tribute_income_responses([responder])
+                    acting, hidden = responder, turn_player
 
-        original = encoder.get_game_state(game)
-        opponent.mission_card = list(reversed(opponent.mission_card))
-        self.assertTrue(torch.equal(original, encoder.get_game_state(game)))
+                self.assertIs(game.turn_phase, phase)
+                deck = game.selected_map.mission_cards
+                cities = game.selected_map.cities
+                alternate_index, city = next(
+                    (index, city)
+                    for index, card in enumerate(deck)
+                    for city in cities
+                    if city.name in hidden.mission_card and city.name not in card
+                )
+                office = city.offices[0]
+                office.controller = hidden
+                office.owner_piece_shape = office.shape
+                office.color = hidden.color
+                stock = f"general_stock_{office.shape}s"
+                setattr(hidden, stock, getattr(hidden, stock) - 1)
+                hidden.score += office.awards_points
+                validate_game(game)
+                original_points = game.get_mission_card_points(hidden)
+                city_ids = {city.name: index + 1 for index, city in enumerate(cities)}
+                own_ids = [city_ids[name] for name in acting.mission_card]
+                original = encoder.build(game)
+                self.assertEqual(original.observer_index, game.players.index(acting))
+                self.assertTrue(original.legal_action_mask.any())
+                self.assertTrue(
+                    torch.equal(
+                        original.legal_action_mask,
+                        torch.tensor(game.ai_action_mask(), dtype=torch.uint8),
+                    )
+                )
+                self.assertTrue(torch.equal(original.features, encoder.get_game_state(game)))
+                mission_start = encoder.GAME_SIZE + encoder.PLAYER_SIZE - 4
+                self.assertEqual(
+                    original.features[mission_start : mission_start + 4].tolist(),
+                    [*own_ids, 1],
+                )
 
-        acting.mission_card = list(reversed(acting.mission_card))
-        self.assertFalse(torch.equal(original, encoder.get_game_state(game)))
+                hidden.mission_card, deck[alternate_index] = (
+                    deck[alternate_index],
+                    hidden.mission_card,
+                )
+                validate_game(game)
+                self.assertNotEqual(game.get_mission_card_points(hidden), original_points)
+                after = encoder.build(game)
+                self.assertTrue(torch.equal(original.features, after.features))
+                self.assertTrue(torch.equal(original.legal_action_mask, after.legal_action_mask))
+
+                acting.mission_card, deck[0] = deck[0], acting.mission_card
+                new_ids = [city_ids[name] for name in acting.mission_card]
+                changed = encoder.get_game_state(game)
+                self.assertNotEqual(own_ids, new_ids)
+                self.assertEqual(
+                    changed[mission_start : mission_start + 4].tolist(),
+                    [*new_ids, 1],
+                )
+                self.assertEqual(
+                    (original.features != changed).nonzero().flatten().tolist(),
+                    [
+                        mission_start + index
+                        for index, (old, new) in enumerate(zip(own_ids, new_ids))
+                        if old != new
+                    ],
+                )
 
     def test_opponent_used_marker_types_are_hidden_until_exchange_target_is_selected(self):
         game = self.game()
