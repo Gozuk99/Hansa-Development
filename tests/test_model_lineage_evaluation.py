@@ -934,12 +934,15 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
             for ownership in mirrored_seat_ownership(3, "current", "v1")
         )
-        self.assertEqual(
-            _completed_head_to_head_states(
-                (first, second), entries, "current", "v1", T0_SELECTION_MODE
-            ),
-            {"first"},
+        completed = _completed_head_to_head_states(
+            (first, second),
+            entries,
+            "current",
+            "v1",
+            T0_SELECTION_MODE,
         )
+        self.assertEqual(completed, {"first"})
+        t5_configuration = HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[T5_SELECTION_MODE]
         for invalid in (
             (first,),
             (first, first),
@@ -957,9 +960,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 first,
                 {
                     **second,
-                    "selection_configuration": HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[
-                        T5_SELECTION_MODE
-                    ],
+                    "selection_configuration": t5_configuration,
                     "seat_tiers": "[5, 5, 5]",
                 },
             ),
@@ -970,7 +971,13 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             (first, {**second, "seat_tiers": ""}),
         ):
             with self.assertRaisesRegex(RuntimeError, "both mirrors"):
-                _completed_head_to_head_states(invalid, entries, "current", "v1", T0_SELECTION_MODE)
+                _completed_head_to_head_states(
+                    invalid,
+                    entries,
+                    "current",
+                    "v1",
+                    T0_SELECTION_MODE,
+                )
 
     def test_resume_skips_completed_standard_and_head_to_head_work(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1024,6 +1031,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             )
             head_to_head_details = []
             for selection_mode in (T0_SELECTION_MODE, T5_SELECTION_MODE):
+                selection_configuration = HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[selection_mode]
+                seat_tier = 0 if selection_mode == T0_SELECTION_MODE else 5
                 for ownership in ('["current", "v1", "current"]', '["v1", "current", "v1"]'):
                     head_to_head_details.append(
                         {
@@ -1037,12 +1046,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                             "evaluation_set": "mid_late_end",
                             "scenario": "",
                             "seat_ownership": ownership,
-                            "selection_configuration": HEAD_TO_HEAD_SELECTION_CONFIGURATIONS[
-                                selection_mode
-                            ],
-                            "seat_tiers": json.dumps(
-                                [0 if selection_mode == T0_SELECTION_MODE else 5] * 3
-                            ),
+                            "selection_configuration": selection_configuration,
+                            "seat_tiers": json.dumps([seat_tier] * 3),
                             "state_seed": 42,
                             "action_seed": 42 + ACTION_SEED_OFFSET,
                             "retry_count": 0,
@@ -1061,6 +1066,16 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 standard_details + tuple(head_to_head_details),
             )
 
+            def resume_run():
+                return run_lineage_evaluation(
+                    archive_directory=root / "archive",
+                    current_model=root / "current.pth",
+                    evaluation_suite=suite,
+                    output_directory=root / "unused-output",
+                    resume_directory=run_directory,
+                    progress_callback=None,
+                )
+
             with (
                 mock.patch(
                     "tools.evaluate_model_lineage.discover_models",
@@ -1073,16 +1088,6 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     "tools.evaluate_model_lineage.evaluate_head_to_head_pair"
                 ) as evaluate_pair,
             ):
-                def resume_run():
-                    return run_lineage_evaluation(
-                        archive_directory=root / "archive",
-                        current_model=root / "current.pth",
-                        evaluation_suite=suite,
-                        output_directory=root / "unused-output",
-                        resume_directory=run_directory,
-                        progress_callback=None,
-                    )
-
                 # An unknown-mode row must not disappear from the resume plan.
                 # Omit standard details too, so validation must happen before new work.
                 details_path = run_directory / "game_details.csv"
@@ -1098,7 +1103,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                         )
                         previous = details_path.read_bytes()
                         with self.assertRaisesRegex(
-                            RuntimeError, "unknown or missing selection mode"
+                            RuntimeError,
+                            "unknown or missing selection mode",
                         ):
                             resume_run()
                         self.assertEqual(details_path.read_bytes(), previous)

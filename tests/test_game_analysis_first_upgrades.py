@@ -43,7 +43,7 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
 
     def test_develop_ability_marker_counts_first_upgrade_not_later_upgrade(self):
         develop = DEFAULT_ACTION_CODEC.encode(
-            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"])
+            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]),
         )
 
         def choose(game, legal, rng):
@@ -111,11 +111,21 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
         archive = GameArchive(
             (
                 CompletedGame(
-                    2, 3, True, (), offered_tiles=("DA",), first_upgrades=("Book", None, "Unknown")
+                    2,
+                    3,
+                    True,
+                    (),
+                    offered_tiles=("DA",),
+                    first_upgrades=("Book", None, "Unknown"),
                 ),
                 CompletedGame(2, 3, True, (), offered_tiles=("DA",)),
                 CompletedGame(
-                    2, 3, True, (), offered_tiles=("XA",), first_upgrades=("Bank", None, None)
+                    2,
+                    3,
+                    True,
+                    (),
+                    offered_tiles=("XA",),
+                    first_upgrades=("Bank", None, None),
                 ),
             ),
             0,
@@ -123,7 +133,7 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
             0,
         )
         matching, seats, counts = archive.first_upgrade_counts(
-            GameFilter(map_num=2, player_count=3, tiles=True, offered_tile="DA")
+            GameFilter(map_num=2, player_count=3, tiles=True, offered_tile="DA"),
         )
         self.assertEqual((matching, seats), (2, 6))
         self.assertEqual(dict(counts)["Book"], 1)
@@ -139,21 +149,31 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
                 CompletedGame(2, 3, False, (), first_upgrades=("Book", None, None)),
                 CompletedGame(1, 3, False, (), first_upgrades=("Bank", None, None)),
             ),
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
         with (
             patch.object(game_analysis, "_draw_first_upgrades") as table,
             patch.object(game_analysis, "draw_routes", wraps=game_analysis.draw_routes) as routes,
         ):
             display = game_analysis.render_heat_board(
-                archive, GameFilter(), view_map=2, view_seats=3, metric="first_upgrades"
+                archive,
+                GameFilter(),
+                view_map=2,
+                view_seats=3,
+                metric="first_upgrades",
             )
             self.assertEqual(table.call_args.args[1], 3)
             self.assertEqual(dict(table.call_args.args[2])["Book"], 1)
             self.assertEqual(dict(table.call_args.args[2])["Bank"], 0)
             routes.assert_not_called()
             restored = game_analysis.render_heat_board(
-                archive, GameFilter(), view_map=2, view_seats=3, metric="displacements"
+                archive,
+                GameFilter(),
+                view_map=2,
+                view_seats=3,
+                metric="displacements",
             )
             self.assertEqual(display.logical_size, restored.logical_size)
             routes.assert_called_once()
