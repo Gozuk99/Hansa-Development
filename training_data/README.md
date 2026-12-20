@@ -92,3 +92,14 @@ in different places. The trainer compares the model's distinct first
 interactions, not those two scripted destinations. Even a completed
 practice run does not prove the model learned where to place the piece.
 Measure improvement on separate, unseen boards.
+
+### Read a saved close-call report
+
+```text
+python tools/capture_close_calls.py --show-capture "PATH_TO_STATE_FOLDER"
+```
+
+Choose one trusted `state-...` capture folder containing `capture.json` and
+`position.hansa`. The report shows the top alternatives, their raw score gap
+and saved cutoff (if recorded), and the move actually played (if captured
+from a replay). It does not load or run a model.
