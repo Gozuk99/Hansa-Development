@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from ai.ai_model import HansaNN, MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
 from ai.observation_schema import (
     LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
+    LEGACY_OBSERVATION_SIZE_V4,
     LEGACY_OBSERVATION_SIZE_V5,
     OBSERVATION_SIZE,
 )
@@ -133,6 +134,34 @@ class ObservationV6MigrationTests(unittest.TestCase):
             output = root / "synthetic-v6.pth"
             torch.save(payload, source)
             before = hashlib.sha256(source.read_bytes()).digest()
+            # Exercise automatic migration as well as the explicit copy tool.
+            with (
+                patch.dict(optimizer["param_groups"][0], {"amsgrad": True}),
+                patch.dict(first, {"max_exp_avg_sq": first["exp_avg_sq"]}),
+                patch("training.self_play.torch.load", return_value=payload),
+            ):
+                automatic = SelfPlayTrainer.from_checkpoint(source)
+                migrated_adam = automatic.optimizer.state[automatic.model.layer1.weight]
+                for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                    self.assertTrue(
+                        torch.equal(
+                            migrated_adam[key].cpu()[:, :LEGACY_OBSERVATION_SIZE_V5],
+                            first[key],
+                        )
+                    )
+                    self.assertFalse(migrated_adam[key][:, LEGACY_OBSERVATION_SIZE_V5:].any())
+                del automatic, migrated_adam
+                for key, width in (
+                    ("exp_avg", LEGACY_OBSERVATION_SIZE_V4),
+                    ("exp_avg", LEGACY_OBSERVATION_SIZE_V5 - 1),
+                    ("max_exp_avg_sq", LEGACY_OBSERVATION_SIZE_V4),
+                ):
+                    with (
+                        self.subTest(moment=key, width=width),
+                        patch.dict(first, {key: first[key][:, :width]}),
+                        self.assertRaisesRegex(ValueError, f"Legacy input-layer Adam {key}"),
+                    ):
+                        SelfPlayTrainer.from_checkpoint(source)
             self.assertEqual(main([str(source), str(output)]), 0)
             self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), before)
             resumed = SelfPlayTrainer.from_checkpoint(output)
