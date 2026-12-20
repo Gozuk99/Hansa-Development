@@ -29,7 +29,9 @@ class BalancedStateSaveTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(generator, "load_game", wraps=load_game) as reader,
-            patch.object(generator, "validate_loaded_game", wraps=validate_loaded_game) as redundant,
+            patch.object(
+                generator, "validate_loaded_game", wraps=validate_loaded_game
+            ) as redundant,
             patch("game.persistence.validate_loaded_game", wraps=validate_loaded_game) as verify,
         ):
             save, metadata = generator.save_balanced_state(self.sample(), directory)
