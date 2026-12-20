@@ -1,0 +1,66 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from game.game_runner import create_headless_game
+from game.loaded_state_validation import validate_loaded_game
+from game.persistence import SaveGameError, load_game, save_game
+from training import balanced_state_generator as generator
+
+
+class BalancedStateSaveTests(unittest.TestCase):
+    @staticmethod
+    def sample():
+        return generator.BalancedGeneratedState(
+            game=create_headless_game(2, 3, seed=124),
+            request=generator.BalancedGenerationRequest(
+                124, 2, 3, generator.EndingCondition.NEAR_SCORE, prepare_ending_condition=False
+            ),
+            attempt_seed=124,
+            development_range=(0, 0),
+            prepared_player_index=0,
+            focus_variants=(),
+            starting_scores_by_seat=(0, 0, 0),
+            starting_development_by_seat=(0, 0, 0),
+        )
+
+    def test_reads_and_validates_the_serialized_state_once(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(generator, "load_game", wraps=load_game) as reader,
+            patch.object(
+                generator, "validate_loaded_game", wraps=validate_loaded_game
+            ) as redundant,
+            patch("game.persistence.validate_loaded_game", wraps=validate_loaded_game) as verify,
+        ):
+            save, metadata = generator.save_balanced_state(self.sample(), directory)
+            reader.assert_called_once_with(save)
+            redundant.assert_not_called()
+            self.assertEqual(verify.call_count, 2)  # Before writing, then inside load_game.
+            self.assertTrue(metadata.is_file())
+
+    def test_corrupt_readback_still_prevents_metadata_publication(self):
+        def write_corrupt(game, path):
+            result = save_game(game, path)
+            result.write_bytes(b"not a save")
+            return result
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(generator, "save_game", side_effect=write_corrupt),
+        ):
+            with self.assertRaisesRegex(SaveGameError, "Could not read saved game"):
+                generator.save_balanced_state(self.sample(), directory)
+            self.assertFalse(list(Path(directory).rglob("*.json")))
+
+    def test_invalid_state_is_still_rejected_before_writing(self):
+        invalid = self.sample()
+        invalid.game.current_player.general_stock_squares = -1
+        self.assertFalse(generator._is_valid_generated_state(invalid.game, invalid.request))
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(
+                SaveGameError, "Cannot save invalid game state:.*negative general_stock_squares"
+            ):
+                generator.save_balanced_state(invalid, directory)
+            self.assertFalse(list(Path(directory).rglob("*.hansa")))

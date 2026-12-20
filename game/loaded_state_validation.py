@@ -1,6 +1,7 @@
 """Thorough validation for game graphs crossing the save-file boundary."""
 
 from collections import Counter
+from functools import lru_cache
 
 from game.action_schema import TILE_TYPES
 from game.invariants import GameInvariantError, validate_game
@@ -91,7 +92,7 @@ def validate_loaded_game(game):
             f"player {player.order} has too many remaining actions",
         )
 
-    _validate_map_graph(game, known_players)
+    _validate_map_graph(game, known_players, expected_map_type)
     _validate_optional_modules(game, known_players)
     _validate_pending_state(game, known_players)
     _validate_terminal_state(game)
@@ -99,17 +100,24 @@ def validate_loaded_game(game):
 
 
 def _route_layout(selected_map):
-    return [
+    return tuple(
         (
             tuple(city.name for city in route.cities),
             route.region,
             tuple(post.required_shape for post in route.posts),
         )
         for route in selected_map.routes
-    ]
+    )
 
 
-def _validate_map_graph(game, known_players):
+@lru_cache(maxsize=9)
+def _reference_route_layout(map_type, player_count):
+    # Keep only immutable layout data, never the mutable reference map itself.
+    reference = map_type() if map_type is Map2 else map_type(player_count)
+    return _route_layout(reference)
+
+
+def _validate_map_graph(game, known_players, expected_map_type):
     selected_map = game.selected_map
     _require(selected_map is not None, "game has no selected map")
     known_cities = set(selected_map.cities)
@@ -140,12 +148,10 @@ def _validate_map_graph(game, known_players):
             "unknown Block owner",
         )
 
-    # Route order and required shapes affect action slots. Use a fresh map so validation
-    # doesn't consume the game's RNG or compare mutable fields such as markers.
-    map_type = type(selected_map)
-    reference = map_type() if game.map_num == 2 else map_type(game.num_players)
+    # Route order and required shapes affect action slots. Compare each board with
+    # its canonical layout, not a reference constructed by a loaded map subclass.
     _require(
-        _route_layout(selected_map) == _route_layout(reference),
+        _route_layout(selected_map) == _reference_route_layout(expected_map_type, game.num_players),
         "saved route layout does not match the selected board",
     )
 

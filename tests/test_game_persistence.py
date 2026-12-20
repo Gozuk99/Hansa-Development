@@ -23,7 +23,7 @@ from game.persistence import (
 )
 from game.game_runner import create_headless_game
 from game.invariants import GameInvariantError
-from game.loaded_state_validation import validate_loaded_game
+from game.loaded_state_validation import _reference_route_layout, validate_loaded_game
 from game.structured_actions import RouteInteraction
 from map_data.map_attributes import BonusMarker, Map, Office
 
@@ -514,6 +514,38 @@ class ExactGamePersistenceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(GameInvariantError, "route layout"):
             validate_loaded_game(game)
+
+    def test_saved_layout_cache_keeps_generated_boards_and_rng_independent(self):
+        _reference_route_layout.cache_clear()
+        self.addCleanup(_reference_route_layout.cache_clear)
+        for map_num in (1, 2, 3):
+            for players in (3, 4, 5):
+                with self.subTest(map=map_num, players=players):
+                    first = create_headless_game(map_num, players, seed=12)
+                    second = create_headless_game(map_num, players, seed=34)
+                    rng_before = (first.rng.getstate(), first.selected_map.rng.getstate())
+                    global_rng = random.getstate()
+                    self.assertTrue(validate_loaded_game(first))
+                    self.assertTrue(validate_loaded_game(second))
+                    self.assertEqual(
+                        (first.rng.getstate(), first.selected_map.rng.getstate()), rng_before
+                    )
+                    self.assertEqual(random.getstate(), global_rng)
+
+                    routes = first.selected_map.routes
+                    routes[0], routes[1] = routes[1], routes[0]
+                    with self.assertRaisesRegex(GameInvariantError, "route layout"):
+                        validate_loaded_game(first)
+                    routes[0], routes[1] = routes[1], routes[0]
+                    post = routes[0].posts[0]
+                    post.required_shape = "circle" if post.required_shape != "circle" else "square"
+                    with self.assertRaisesRegex(GameInvariantError, "route layout"):
+                        validate_loaded_game(first)
+                    self.assertTrue(validate_loaded_game(second))
+
+        cache_info = _reference_route_layout.cache_info()
+        self.assertEqual(cache_info.misses, 9)
+        self.assertLessEqual(cache_info.currsize, 9)
 
     def test_saved_state_validation_rejects_incorrect_completed_city_count(self):
         game = self.configured_game()

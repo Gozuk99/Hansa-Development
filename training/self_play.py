@@ -2508,6 +2508,18 @@ def update_single_piece_move_claim_routes(
     return next_routes, converted
 
 
+def _office_count(game, player):
+    return sum(
+        office.controller is player for city in game.selected_map.cities for office in city.offices
+    )
+
+
+def _office_count_before_claim(game, player, action, phase):
+    if phase is TurnPhase.ACTIONS and isinstance(action, RouteInteraction):
+        return _office_count(game, player)
+    return None
+
+
 def pointless_route_claim_penalty(
     *,
     action,
@@ -4623,17 +4635,14 @@ class SelfPlayTrainer:
                         acting_player.general_stock_squares + acting_player.general_stock_circles
                     )
                     score_before = acting_player.score
-                    office_count_before = sum(
-                        office.controller is acting_player
-                        for city in game.selected_map.cities
-                        for office in city.offices
+                    office_count_before = _office_count_before_claim(
+                        game, acting_player, action, action_phase
                     )
                     bonus_marker_count_before = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
                     )
                     route_had_permanent_marker = bool(
-                        action_phase is TurnPhase.ACTIONS
-                        and isinstance(action, RouteInteraction)
+                        office_count_before is not None
                         and game.selected_map.routes[action.route_slot].permanent_bonus_marker
                     )
                     abilities_before = tuple(
@@ -4724,31 +4733,29 @@ class SelfPlayTrainer:
                     adjusted = list(player_reward_deltas)
                     adjusted[observation.observer_index] += intermediate_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                office_count_after = sum(
-                    office.controller is acting_player
-                    for city in game.selected_map.cities
-                    for office in city.offices
-                )
-                bonus_marker_count_after = len(acting_player.bonus_markers) + len(
-                    acting_player.used_bonus_markers
-                )
-                route_claim_penalty = pointless_route_claim_penalty(
-                    action=action,
-                    turn_phase=action_phase,
-                    action_was_spent=acting_player.actions_remaining < actions_remaining_before,
-                    gained_office=office_count_after > office_count_before,
-                    gained_upgrade=abilities_after != abilities_before,
-                    gained_marker=bonus_marker_count_after > bonus_marker_count_before,
-                    gained_points=(
-                        acting_player.score > score_before
-                        or score_reward_deltas[observation.observer_index] > 0
-                    ),
-                    route_had_permanent_marker=route_had_permanent_marker,
-                )
-                if route_claim_penalty:
-                    adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += route_claim_penalty
-                    player_reward_deltas = tuple(adjusted)
+                if office_count_before is not None and (
+                    acting_player.actions_remaining < actions_remaining_before
+                ):
+                    bonus_marker_count_after = len(acting_player.bonus_markers) + len(
+                        acting_player.used_bonus_markers
+                    )
+                    route_claim_penalty = pointless_route_claim_penalty(
+                        action=action,
+                        turn_phase=action_phase,
+                        action_was_spent=True,
+                        gained_office=_office_count(game, acting_player) > office_count_before,
+                        gained_upgrade=abilities_after != abilities_before,
+                        gained_marker=bonus_marker_count_after > bonus_marker_count_before,
+                        gained_points=(
+                            acting_player.score > score_before
+                            or score_reward_deltas[observation.observer_index] > 0
+                        ),
+                        route_had_permanent_marker=route_had_permanent_marker,
+                    )
+                    if route_claim_penalty:
+                        adjusted = list(player_reward_deltas)
+                        adjusted[observation.observer_index] += route_claim_penalty
+                        player_reward_deltas = tuple(adjusted)
                 if route_building_reward and route_building_post.owner is acting_player:
                     adjusted = list(player_reward_deltas)
                     adjusted[observation.observer_index] += route_building_reward

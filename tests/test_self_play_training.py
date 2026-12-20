@@ -31,6 +31,7 @@ from game.turn_state import TurnPhase
 from map_data.constants import MAX_POSTS
 from training.near_term_win import generate_near_term_win
 from training.self_play import (
+    _office_count_before_claim,
     ActionSelection,
     ALL_MOVE_TURN_LOCAL_TARGET,
     CASE_A_FAMILY_RANK_MARGIN,
@@ -3044,6 +3045,22 @@ class SelfPlayTrainingTests(unittest.TestCase):
     def test_move_reward_values(self):
         self.assertEqual(MOVE_ROUTE_FOCUS_REWARD, 10)
         self.assertEqual(MOVE_CLAIM_COMBO_REWARD, 250)
+
+    def test_office_snapshot_only_counts_a_normal_route_claim(self):
+        game, player = object(), object()
+        claim = RouteInteraction(4, 0)
+        with mock.patch("training.self_play._office_count", return_value=0) as count:
+            self.assertIsNone(
+                _office_count_before_claim(game, player, claim, TurnPhase.REPLACE_BONUS_MARKERS)
+            )
+            self.assertIsNone(
+                _office_count_before_claim(
+                    game, player, PostInteraction(0, PieceShape.TRADER), TurnPhase.ACTIONS
+                )
+            )
+            count.assert_not_called()
+            self.assertEqual(_office_count_before_claim(game, player, claim, TurnPhase.ACTIONS), 0)
+            count.assert_called_once_with(game, player)
 
     def test_route_claim_without_an_outcome_is_penalized(self):
         penalty = pointless_route_claim_penalty(
