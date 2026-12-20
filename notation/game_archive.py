@@ -194,8 +194,12 @@ class GameArchive:
                 bought[tile] += 1
                 if seat in game.winner_seats:
                     winners[tile] += 1
-        return matching, unknown, tuple(
-            (tile, offered[tile], bought[tile], first[tile], winners[tile]) for tile in TILES
+        return (
+            matching,
+            unknown,
+            tuple(
+                (tile, offered[tile], bought[tile], first[tile], winners[tile]) for tile in TILES
+            ),
         )
 
     def first_upgrade_counts(self, query: GameFilter):
