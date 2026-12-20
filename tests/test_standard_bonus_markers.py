@@ -8,7 +8,7 @@ from tests.action_helpers import legal_action_mask
 
 from ai.observation_encoder import ObservationEncoder
 from game.game_runner import create_headless_game
-from game.invariants import validate_game
+from game.invariants import GameInvariantError, validate_game
 from map_data.map_attributes import BonusMarker
 
 
@@ -174,6 +174,12 @@ class StandardBonusMarkerTests(unittest.TestCase):
         game.apply_action(BM_ACTION_START + 1)
         game.apply_action(post_index(game, first))
         game.apply_action(post_index(game, second))
+        # Both held pieces still belong to their original owners, not the marker user.
+        validate_game(game)
+        first_owner.personal_supply_squares += 1
+        with self.assertRaisesRegex(GameInvariantError, "player 2 trader conservation failed: 28"):
+            validate_game(game)
+        first_owner.personal_supply_squares -= 1
         game.apply_action(END_CONTEXT_ACTION)
         game.apply_action(post_index(game, second, "square"))
         game.apply_action(post_index(game, first, "circle"))
