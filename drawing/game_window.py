@@ -10,6 +10,7 @@ import torch
 
 from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
+from ai.observation_schema import ObservationSchemaCompatibilityError
 from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, post_covers_pixel, redraw_window
@@ -27,6 +28,7 @@ from game.action_schema import (
     ROUTE_OFFICE_SLOT_START,
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
+    ActionSchemaCompatibilityError,
     green_city_catalogue,
 )
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
@@ -444,7 +446,20 @@ class GameWindow:
                         )
                         return
                     model = HansaNN()
-                    model.load_model(model_path)
+                    try:
+                        model.load_model(model_path)
+                    except ActionSchemaCompatibilityError:
+                        self.suggestion = (
+                            "AI model: incompatible move format.",
+                            "Use a compatible playable model.",
+                        )
+                        return
+                    except ObservationSchemaCompatibilityError:
+                        self.suggestion = (
+                            "AI model: incompatible board format.",
+                            "Use a compatible playable model.",
+                        )
+                        return
                 self.suggestion_model = model
             scores = {
                 action: score
