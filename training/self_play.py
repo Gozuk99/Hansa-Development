@@ -27,10 +27,6 @@ from ai.ai_model import (
 )
 from ai.observation_encoder import ObservationEncoder
 from ai.observation_schema import (
-    LEGACY_OBSERVATION_SIZE,
-    LEGACY_OBSERVATION_SIZE_V3,
-    LEGACY_OBSERVATION_SIZE_V4,
-    LEGACY_OBSERVATION_SIZE_V5,
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
@@ -6600,7 +6596,9 @@ class SelfPlayTrainer:
         trainer.model._load_checkpoint_state(checkpoint, "Training checkpoint")
         optimizer_state = checkpoint["optimizer_state_dict"]
         if migrated_observation_schema:
-            optimizer_state = trainer._migrate_observation_optimizer_state(optimizer_state)
+            optimizer_state = trainer._migrate_observation_optimizer_state(
+                optimizer_state, checkpoint["observation_size"]
+            )
         if checkpoint_version == LEGACY_Q_ONLY_CHECKPOINT_VERSION:
             trainer._load_q_only_optimizer_state(optimizer_state)
         elif trainer.model.migrated_shared_layer:
@@ -6721,7 +6719,7 @@ class SelfPlayTrainer:
             neutral["max_exp_avg_sq"] = torch.zeros_like(parameter)
         return neutral
 
-    def _migrate_observation_optimizer_state(self, legacy_state):
+    def _migrate_observation_optimizer_state(self, legacy_state, source_width):
         """Zero-expand Adam tensors associated with the legacy input layer."""
         groups = legacy_state.get("param_groups", ())
         if not groups or not groups[0].get("params"):
@@ -6739,27 +6737,19 @@ class SelfPlayTrainer:
         migrated_state = dict(legacy_state)
         migrated_entries = dict(legacy_state["state"])
         migrated_layer1 = dict(layer1_state)
-        changed = False
-        for key, value in layer1_state.items():
-            if (
-                not isinstance(value, torch.Tensor)
-                or value.ndim != 2
-                or value.shape[0] != self.model.layer1.out_features
-                or value.shape[1]
-                not in (
-                    LEGACY_OBSERVATION_SIZE,
-                    LEGACY_OBSERVATION_SIZE_V3,
-                    LEGACY_OBSERVATION_SIZE_V4,
-                    LEGACY_OBSERVATION_SIZE_V5,
+        source_shape = (self.model.layer1.out_features, source_width)
+        moment_keys = ["exp_avg", "exp_avg_sq"]
+        if "max_exp_avg_sq" in layer1_state or groups[0].get("amsgrad"):
+            moment_keys.append("max_exp_avg_sq")
+        for key in moment_keys:
+            value = layer1_state.get(key)
+            if not isinstance(value, torch.Tensor) or value.shape != source_shape:
+                raise ValueError(
+                    f"Legacy input-layer Adam {key} does not match observation size {source_width}"
                 )
-            ):
-                continue
             expanded = value.new_zeros(self.model.layer1.weight.shape)
-            expanded[:, : value.shape[1]].copy_(value)
+            expanded[:, :source_width].copy_(value)
             migrated_layer1[key] = expanded
-            changed = True
-        if not changed:
-            return legacy_state
         migrated_entries[layer1_parameter_id] = migrated_layer1
         migrated_state["state"] = migrated_entries
         return migrated_state
