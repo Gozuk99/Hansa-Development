@@ -25,9 +25,22 @@ class CloseCallReplayOffsetTests(unittest.TestCase):
                 for rank, move in enumerate(moves, 1)
             ],
         }
-        for offset in (0, 25, "legacy", -1):
-            with self.subTest(offset=offset):
+        cases = (
+            (0, 2),
+            (25, 1.25),
+            (0, 10**309),
+            (0, "2"),
+            (0, True),
+            ("legacy", None),
+            (-1, None),
+        )
+        for offset, cutoff in cases:
+            with self.subTest(offset=offset, cutoff=cutoff):
                 source = {"archive_sha256": "c" * 64, "recorded_action_index": moves[0]}
+                if cutoff is not None:
+                    record["max_q_gap"] = cutoff
+                else:
+                    record.pop("max_q_gap", None)
                 if offset != "legacy":
                     source["after_interactions"] = offset
                 with (
@@ -46,6 +59,17 @@ class CloseCallReplayOffsetTests(unittest.TestCase):
                             show_capture(folder)
                     else:
                         output = show_capture(folder)
+                        cutoff_lines = [
+                            line
+                            for line in output.splitlines()
+                            if line.startswith("Capture cutoff")
+                        ]
+                        expected_cutoff = (
+                            [f"Capture cutoff for that gap: {cutoff:.3f} raw Q"]
+                            if cutoff is not True and cutoff in (2, 1.25)
+                            else []
+                        )
+                        self.assertEqual(cutoff_lines, expected_cutoff)
                         if offset == "legacy":
                             self.assertNotIn("Replay position", output)
                         else:
