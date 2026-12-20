@@ -52,20 +52,19 @@ class LegalActionTests(unittest.TestCase):
         game = create_headless_game(3, 3, seed=124)
         player = game.current_player
         player.brown_priv_count = player.blue_priv_count = player.london_priv_count = 0
-        route = next(
-            route
-            for route in game.selected_map.routes
-            if route.region == "Wales"
-            and len(route.posts) > 1
-            and not route.posts[0].required_shape
-        )
-        post_index = sum(
-            len(other.posts)
-            for other in game.selected_map.routes[:game.selected_map.routes.index(route)]
-        )
-        with mock.patch.object(
-            game, "check_brown_blue_priv", wraps=game.check_brown_blue_priv
-        ) as check:
+        routes = game.selected_map.routes
+        for route in routes:
+            if route.region != "Wales" or len(route.posts) <= 1:
+                continue
+            if not route.posts[0].required_shape:
+                break
+        else:
+            self.fail("Expected an unrestricted Wales post in the seeded game")
+
+        route_index = routes.index(route)
+        post_index = sum(len(other.posts) for other in routes[:route_index])
+        check_privilege = game.check_brown_blue_priv
+        with mock.patch.object(game, "check_brown_blue_priv", wraps=check_privilege) as check:
             self.assertFalse(action_legality.mask_post_action(game)[post_index])
             self.assertEqual(check.call_args_list.count(mock.call(route)), 1)
 
