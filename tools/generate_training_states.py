@@ -37,7 +37,12 @@ from training.balanced_state_generator import (  # noqa: E402
     save_balanced_state,
     starting_bonus_marker_routes,
 )
-from training.practice_positions import save_upgrade_practice_position  # noqa: E402
+from training.near_term_win import generate_near_term_win  # noqa: E402
+from training.practice_overlap import verify_practice_disjoint  # noqa: E402
+from training.practice_positions import (  # noqa: E402
+    save_near_term_win_practice_position,
+    save_upgrade_practice_position,
+)
 from training.targeted_state_generator import (  # noqa: E402
     DEFAULT_OUTPUT_DIRECTORY,
     EndGameScenario,
@@ -341,7 +346,22 @@ def parse_args(argv=None):
         action="store_true",
         help="save practice boards with a full route ready to claim for an upgrade",
     )
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--near-term-win-practice",
+        action="store_true",
+        help=(
+            "save engine-proven two-action endgame boards with an alternate upgrade; "
+            "no training, training readiness not verified"
+        ),
+    )
+    parser.add_argument(
+        "--held-out-suite",
+        type=Path,
+        action="append",
+        default=[],
+        help="additional private evaluation suite directory for near-term practice",
+    )
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIRECTORY)
     parser.add_argument(
         "--eval",
@@ -385,7 +405,12 @@ def parse_args(argv=None):
     parser.add_argument("--players", choices=("random", "3", "4", "5"), default="random")
     for option in ("mission-cards", "emperors-favour", "promo-markers"):
         parser.add_argument(f"--{option}", choices=("auto", "on", "off"), default="auto")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.seed is None:
+        if args.near_term_win_practice:
+            parser.error("--near-term-win-practice requires --seed")
+        args.seed = 1
+    return args
 
 
 def _generate_evaluation_suite(args):
@@ -568,8 +593,101 @@ def _write_upgrade_claim_practice(args):
         print(f"Seat {claim['seat']}: {' to '.join(claim['route'])} for {claim['upgrade']}: {path}")
 
 
+def _save_near_term_win_practice(args, *, root=None):
+    if any((args.eval, args.fresh_eval, args.map2_opening_practice, args.upgrade_claim_practice)):
+        raise ValueError("Near-term win practice cannot be combined with other generation modes")
+    if args.map_num == "random" or args.players == "random":
+        raise ValueError("Near-term win practice requires --map and --players")
+    if args.seed is None or args.seed < 0 or not 1 <= args.count <= 5:
+        raise ValueError("Choose an explicit nonnegative seed and --count from 1 to 5")
+    try:
+        ending = EndingCondition(args.scenario)
+    except ValueError as error:
+        raise ValueError(
+            "Choose --scenario near_score, near_bonus_markers or near_completed_cities"
+        ) from error
+    if (
+        args.immediate_finish
+        or args.east_west_path_length is not None
+        or args.prepared_route != "auto"
+    ):
+        raise ValueError("Near-term win practice uses its own proven route and turn")
+    if any(
+        value not in ("auto", "off")
+        for value in (args.mission_cards, args.emperors_favour, args.promo_markers)
+    ):
+        raise ValueError("Near-term win practice uses standard rules without optional modules")
+    if args.output.resolve() != DEFAULT_OUTPUT_DIRECTORY.resolve():
+        raise ValueError("Near-term win practice uses its separate managed folder; omit --output")
+
+    map_num, player_count = int(args.map_num), int(args.players)
+    positions, origins = [], set()
+    with redirect_stdout(StringIO()):
+        for seed in range(args.seed, args.seed + args.count):
+            witness = generate_near_term_win(
+                seed,
+                map_num=map_num,
+                player_count=player_count,
+                ending_condition=ending,
+                max_attempts=4,
+                include_upgrade_distractor=True,
+            )
+            game = witness.game
+            origin = game.map_num, len(game.players), game.seed
+            if origin[:2] != (map_num, player_count) or type(game.seed) is not int:
+                raise ValueError("Generated position does not match its requested board or setup")
+            if origin in origins:
+                raise ValueError("Generated positions repeat an actual setup seed")
+            origins.add(origin)
+            discovery = {
+                "scenario": "near_term_win_upgrade_distractor",
+                "ending_condition": ending.value,
+                "requested_seed": seed,
+                "setup_seed": game.seed,
+                "starting_seat": game.current_player.order,
+                "target_route_slot": witness.target_route_slot,
+                "proof_paid_actions": 2,
+                "proof_action_indices": list(witness.action_indices),
+            }
+            positions.append((game, discovery))
+    # A failed fixture or held-out overlap stops the whole preflight before any save.
+    verify_practice_disjoint((game for game, _ in positions), args.held_out_suite)
+    return {
+        "purpose": "near_term_win_practice",
+        "training_readiness": "not_verified",
+        "warning": (
+            "Engine-legal wins only, not training-ready. Current training scaffolding may "
+            "hide early placements until more pieces are picked up, and older checkpoint "
+            "settings may hide Move. Check movement readiness before training. "
+            "Existing practice pools do not select these saves."
+        ),
+        "saved": [
+            {
+                "path": str(
+                    save_near_term_win_practice_position(
+                        game, discovery=discovery, root=root
+                    )
+                ),
+                "requested_seed": discovery["requested_seed"],
+                "setup_seed": discovery["setup_seed"],
+                "starting_seat": discovery["starting_seat"],
+            }
+            for game, discovery in positions
+        ],
+    }
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.near_term_win_practice:
+        try:
+            report = _save_near_term_win_practice(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Could not create near-term win practice: {error}") from error
+        print(json.dumps(report, indent=2))
+        return
+    if args.held_out_suite:
+        raise SystemExit("--held-out-suite requires --near-term-win-practice")
     if args.upgrade_claim_practice:
         if args.eval or args.fresh_eval or args.map2_opening_practice:
             raise SystemExit("Upgrade practice cannot be combined with other generation modes")
