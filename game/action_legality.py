@@ -388,6 +388,16 @@ def mask_claim_route(game):
     )
 
 
+def minimum_full_income_merchants(game):
+    """Return the smallest full ordinary Income slot for live selection policies."""
+    if game.turn_phase is not TurnPhase.ACTIONS:
+        return 0
+    player = game.current_player
+    squares = player.general_stock_squares
+    total = min(player.bank, squares + player.general_stock_circles)
+    return max(0, total - squares)
+
+
 def mask_income_actions(game):
     income_tensor = _empty_mask(5)
 

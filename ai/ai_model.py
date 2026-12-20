@@ -12,6 +12,7 @@ from ai.observation_schema import (
     LEGACY_OBSERVATION_SIZE,
     LEGACY_OBSERVATION_SIZE_V3,
     LEGACY_OBSERVATION_SIZE_V4,
+    LEGACY_OBSERVATION_SIZE_V5,
     OBSERVATION_SIZE,
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
@@ -102,6 +103,7 @@ class HansaNN(nn.Module):
                     LEGACY_OBSERVATION_SIZE,
                     LEGACY_OBSERVATION_SIZE_V3,
                     LEGACY_OBSERVATION_SIZE_V4,
+                    LEGACY_OBSERVATION_SIZE_V5,
                 )
             )
         ):

@@ -476,7 +476,7 @@ class ObservationEncoderTests(unittest.TestCase):
             encoder = ObservationEncoder()
             initial = encoder.get_game_state(game)
             self.assertEqual(
-                hashlib.sha256(initial.numpy().tobytes()).hexdigest(),
+                hashlib.sha256(initial[: encoder.ROUTE_FACTS_START].numpy().tobytes()).hexdigest(),
                 expected[map_num][0],
             )
 
@@ -491,7 +491,7 @@ class ObservationEncoderTests(unittest.TestCase):
             game.active_player = 1
             changed = encoder.get_game_state(game)
             self.assertEqual(
-                hashlib.sha256(changed.numpy().tobytes()).hexdigest(),
+                hashlib.sha256(changed[: encoder.ROUTE_FACTS_START].numpy().tobytes()).hexdigest(),
                 expected[map_num][1],
             )
 
@@ -826,18 +826,24 @@ class ObservationEncoderTests(unittest.TestCase):
         route_reward_history_start = paid_action_history_start + encoder.PAID_ACTION_HISTORY_SIZE
         self.assertEqual(
             route_reward_history_start + encoder.ROUTE_REWARD_HISTORY_SIZE,
-            encoder.FEATURE_SIZE,
+            encoder.ROUTE_FACTS_START,
         )
+        self.assertEqual(encoder.ROUTE_FACTS_START, 4724)
+        self.assertEqual(encoder.SEAT_FACTS_START, 4844)
+        self.assertEqual(encoder.FEATURE_SIZE, 4869)
         self.assertEqual(paid_action_history_start, 4641)
         self.assertEqual(route_reward_history_start, 4644)
 
         def changed_indices(before, after):
-            return (before != after).nonzero().flatten().tolist()
+            old_end = encoder.ROUTE_FACTS_START
+            return (before[:old_end] != after[:old_end]).nonzero().flatten().tolist()
 
         before = encoder.get_game_state(game)
         game.current_player.score += 1
         after = encoder.get_game_state(game)
         self.assertEqual(changed_indices(before, after), [player_start + 1])
+        public_score = encoder.SEAT_FACTS_START + 4
+        self.assertEqual(after[public_score].item(), before[public_score].item() + 1)
 
         before = after
         game.selected_map.cities[0].offices[0].awards_points += 1

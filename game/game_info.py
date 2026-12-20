@@ -7,7 +7,7 @@ from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
 from game.legal_actions import get_legal_actions
 from game.setup import validate_game_configuration
-from game.structured_actions import IncomeInteraction
+from game.structured_actions import ControlInteraction, IncomeInteraction
 from game.turn_state import TurnPhase, TurnStateError
 from map_data.constants import (
     BLUE,
@@ -24,6 +24,19 @@ from map_data.map3 import Map3
 from player_info.player_attributes import DisplacedPlayer, Player
 
 GAME_END_SCORE = 20
+GREEN_CITY_SKIP_INDEX = DEFAULT_ACTION_CODEC.encode(ControlInteraction(0))
+
+
+def is_recorded_green_city_skip(game, event):
+    return type(event) is int and event == GREEN_CITY_SKIP_INDEX and game.green_city_bonus_active
+
+
+def apply_replay_action(game, index):
+    # Replay may represent an optional transition that is not a model action.
+    if is_recorded_green_city_skip(game, index):
+        game.decline_green_city_bonus()
+    else:
+        game.apply_ai_action(index)
 
 
 class Game:
@@ -669,7 +682,7 @@ class Game:
         return largest_network
 
     def projected_score_breakdown(
-        self, player, britannia_region_points=None, *, include_missions=True
+        self, player, britannia_region_points=None, *, include_missions=True, controlled_cities=None
     ):
         """Calculate one player's authoritative score if the game ended now."""
         if britannia_region_points is None:
@@ -693,12 +706,13 @@ class Game:
                 )
             )
 
-        city_control_points = 0
-        for city in self.selected_map.cities:
-            if city.determine_controller() == player:
-                city_control_points += 2
-                if self.FourPtsPerOwnedCityOwner == player:
-                    city_control_points += 2
+        if controlled_cities is None:
+            controlled_cities = sum(
+                city.determine_controller() == player for city in self.selected_map.cities
+            )
+        city_control_points = controlled_cities * (
+            4 if self.FourPtsPerOwnedCityOwner == player else 2
+        )
 
         breakdown = {
             "Initial Points": player.score,

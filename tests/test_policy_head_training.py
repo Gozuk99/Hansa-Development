@@ -9,7 +9,9 @@ import torch
 
 from ai.ai_model import HansaNN, device
 from ai.observation_schema import OBSERVATION_SIZE
+from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import ACTION_SPACE_SIZE
+from game.structured_actions import RouteInteraction
 from training.self_play import (
     ActionSelection,
     CompletedTrajectory,
@@ -32,6 +34,21 @@ from tests.action_helpers import self_play_test_state
 
 
 STATE = self_play_test_state()
+
+
+def terminal_claim_trainer(seed):
+    # Use the finishing claim in STATE rather than depend on random initial weights.
+    action = DEFAULT_ACTION_CODEC.encode(RouteInteraction(4, 0))
+    trainer = SelfPlayTrainer(
+        config=TrainingConfig(
+            seed=seed, max_actions=100, tier_top_k=(1,) * 5, tier_epsilons=(0.0,) * 5
+        )
+    )
+    with torch.no_grad():
+        trainer.model.layer3.weight.zero_()
+        trainer.model.layer3.bias.zero_()
+        trainer.model.layer3.bias[action] = 1.0
+    return trainer
 
 
 def decision(
@@ -75,7 +92,7 @@ def trajectory(sample):
 
 class PolicyHeadTrainingTests(unittest.TestCase):
     def test_collected_policy_targets_are_legal_and_codec_aligned(self):
-        trainer = SelfPlayTrainer(config=TrainingConfig(seed=997, max_actions=100))
+        trainer = terminal_claim_trainer(seed=997)
 
         trajectory = trainer.collect_game(STATE, capture_action_limit=True)
 
@@ -609,8 +626,8 @@ class PolicyHeadTrainingTests(unittest.TestCase):
         self.assertEqual(trajectory.shadow_filter_epsilon_selected_count, 0)
 
     def test_shadow_filter_flag_does_not_change_q_or_policy_training(self):
-        enabled = SelfPlayTrainer(config=TrainingConfig(seed=992, max_actions=100))
-        disabled = SelfPlayTrainer(config=TrainingConfig(seed=992, max_actions=100))
+        enabled = terminal_claim_trainer(seed=992)
+        disabled = terminal_claim_trainer(seed=992)
 
         enabled_trajectory = enabled.collect_game(STATE, shadow_filter_audit=True)
         disabled_trajectory = disabled.collect_game(STATE, shadow_filter_audit=False)

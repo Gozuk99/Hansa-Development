@@ -8,7 +8,7 @@ from game.action_schema import (
     action_schema_metadata,
     validate_action_schema_metadata,
 )
-from game.game_info import Game
+from game.game_info import Game, apply_replay_action, is_recorded_green_city_skip
 from game.invariants import validate_game
 from game.structured_actions import (
     ControlInteraction,
@@ -153,12 +153,14 @@ def replay_game(
         bonus_marker_supply=bonus_marker_supply,
     )
     for step, action_index in enumerate(action_trace):
-        if action_index not in legal_action_indices(game):
+        if not is_recorded_green_city_skip(
+            game, action_index
+        ) and action_index not in legal_action_indices(game):
             raise GameRunError(
                 f"Replay action {action_index} is illegal at step {step}; "
                 f"player={game.current_player_index}, phase={game.turn_phase.value}"
             )
-        game.apply_ai_action(action_index)
+        apply_replay_action(game, action_index)
         validate_game(game)
     return game
 

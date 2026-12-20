@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from drawing.action_ui import action_label  # noqa: E402
+from game.game_info import apply_replay_action, is_recorded_green_city_skip  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import ROUTE_OFFICE_SLOT_START, ROUTE_OUTCOME_SLOT_START  # noqa: E402
 from game.score_details import score_details  # noqa: E402
@@ -27,6 +28,8 @@ def _route_name(route):
 
 def describe_choice(game, index):
     """Use local board order, not the draft HTN registry's post numbering."""
+    if is_recorded_green_city_skip(game, index):
+        return "Skip the green office"
     action = DEFAULT_ACTION_CODEC.decode(index)
     if isinstance(action, ControlInteraction) and (
         game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2
@@ -99,7 +102,7 @@ def replay_record(record, game, *, step=None, emit=print, before_interaction=Non
         if before_interaction is not None:
             before_interaction(number - 1, game)
         if emit is None:
-            game.apply_ai_action(index)
+            apply_replay_action(game, index)
             continue
         turn = f"Turn {game.turn_number}, seat {game.current_player_index + 1}"
         seat = game.active_player + 1
@@ -108,7 +111,7 @@ def replay_record(record, game, *, step=None, emit=print, before_interaction=Non
         phase = game.turn_phase.value
         pool_size = len(game.selected_map.bonus_marker_pool)
         label = describe_choice(game, index)
-        game.apply_ai_action(index)
+        apply_replay_action(game, index)
         if len(game.selected_map.bonus_marker_pool) < pool_size:
             label += f"; draw {game.pending_bonus_markers[-1]}"
         emit(f"{number:4}  {turn} [{phase}] {label}")

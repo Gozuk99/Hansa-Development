@@ -59,6 +59,22 @@ fixed evaluation games by batch and applies its existing map and player filters.
 Early-game evaluation is reported separately from the established fixed suite;
 these values are diagnostics and do not add or change any reward.
 
+### Try the new model inputs without replacing your model
+
+For an existing version-5 Hansa model or current-format training checkpoint,
+choose a new path on a drive that supports hard links (such as NTFS):
+
+```powershell
+python tools/migrate_observation_v6.py "PATH_TO_V5.pth" "NEW_PATH_TO_V6.pth"
+```
+
+The copy keeps all old weights and any saved training progress, including the
+optimizer state. The new inputs start with zero weights, so the copy starts
+with the same predictions before the choice filters. The command never
+overwrites the source or an existing destination and does not start training.
+For a training checkpoint, keep its matching results and source-state files
+with the experiment; converting weights does not make a different CSV match.
+
 To review one finished evaluation game without loading the model or training,
 pass its recorded game file to:
 
@@ -180,6 +196,14 @@ performance, and rolling loss. Unfinished games do not train the model. The defa
 Normal runs retain only high-level generation, play, and learning timers. Pass
 `--detailed-profiling` to collect and write the nine fine-grained hot-loop timing
 metrics for a diagnostic run; detailed profiling is disabled by default.
+
+For a separate curriculum run, pass `--full-income-square-green-city` with a
+non-default `--checkpoint`. Self-play still decides whether to take Income,
+but a paid ordinary Income choice takes the full available amount. After
+Malmö–Visby, self-play uses a square for the green office or skips the bonus if
+no legal square is available. A forced skip is replayable but is not a move
+the model trains on. The separate checkpoint remembers this choice. Existing
+runs, fixed evaluation, and other bonus markers keep their original rules.
 
 ## Practice from saved positions
 

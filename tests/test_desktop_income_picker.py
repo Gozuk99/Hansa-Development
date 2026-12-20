@@ -1,4 +1,4 @@
-"""The mouse picker commits only a confirmed, legal whole Income action."""
+"""Desktop Income uses the full Bank and keeps saved turn boundaries."""
 
 import unittest
 from pathlib import Path
@@ -9,8 +9,8 @@ import pygame
 
 from drawing.game_window import GameWindow
 from drawing.win_odds import WIN_ODDS_WIDTH
-from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, CONTROL
-from game.game_config import GameConfiguration
+from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, CONTROL, INCOME
+from game.game_config import GameConfiguration, PlayerControl
 from game.persistence import load_game
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.structured_actions import BonusMarkerInteraction
@@ -38,11 +38,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
             key = next(keys, None)
             if key is None:
                 return [pygame.event.Event(pygame.QUIT)]
-            button = (
-                window.layout.action_rects[key]
-                if type(key) is int
-                else window.income_picker.buttons[key]
-            )
+            button = window.layout.action_rects[key]
             return [
                 pygame.event.Event(
                     pygame.MOUSEBUTTONUP,
@@ -54,43 +50,57 @@ class DesktopIncomePickerTests(unittest.TestCase):
         with patch("pygame.event.get", side_effect=events):
             window.run()
 
-    def test_mouse_selects_one_trader_and_records_exact_amount(self):
+    def test_desktop_offers_every_full_mix_and_keeps_tribute_choices(self):
         window = self.make_window()
-        self.click_sequence(window, ("open", (1, 0), "take"))
-        player = window.game.current_player
-        self.assertEqual((player.general_stock_squares, player.personal_supply_squares), (5, 6))
-        self.assertEqual(player.paid_actions_spent_this_turn, 1)
-        self.assertEqual(window._htn_actions, [("income", 1, 0)])
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "income.hansa"
-            with patch("drawing.game_window.choose_save_file", return_value=path):
-                window.save_current_game()
-            game = load_game(path, restore_ai_model=False, restore_desktop_htn=True)
-            resumed = GameWindow(game)
-            self.addCleanup(resumed.live_rollouts.close)
-            self.assertEqual(resumed._htn_actions, [("income", 1, 0)])
-            self.assertEqual(resumed.game.current_player.general_stock_squares, 5)
+        game = window.game
+        player = game.current_player
+        income_indices = set(range(INCOME.start, INCOME.active_stop))
+        for bank in (3, 5, 7, 50):
+            for squares in range(9):
+                for merchants in range(5):
+                    player.bank = bank
+                    player.general_stock_squares = squares
+                    player.general_stock_circles = merchants
+                    total = min(bank, squares + merchants)
+                    expected = {
+                        INCOME.start + count
+                        for count in range(merchants + 1)
+                        if total and 0 <= total - count <= squares
+                    }
+                    self.assertEqual(set(window.legal_actions()) & income_indices, expected)
+        player.bank = 7
+        player.general_stock_squares = player.general_stock_circles = 2
+        game.begin_tribute_income_responses([player])
+        self.assertEqual(set(window.legal_actions()) & income_indices, {576, 577, 578})
 
-    def test_cancel_leaves_position_and_history_untouched(self):
+    def test_click_and_ai_use_the_same_filtered_income_choices(self):
         window = self.make_window()
-        self.click_sequence(window, ("open", (1, 0), "cancel"))
-        player = window.game.current_player
-        self.assertEqual((player.general_stock_squares, player.personal_supply_squares), (6, 5))
-        self.assertEqual(player.paid_actions_spent_this_turn, 0)
-        self.assertEqual(window._htn_actions, [])
+        game = window.game
+        player = game.current_player
+        player.general_stock_squares, player.general_stock_circles = 1, 2
+        legal = window.legal_actions()
+        self.assertEqual(set(legal) & set(range(INCOME.start, INCOME.active_stop)), {578})
+        self.assertTrue(game.ai_action_mask()[576])  # Historic partials retain their index.
+        player.control = PlayerControl.MAGNUS
+        ranked = [(index, 10.0 if index == 578 else 0.0) for index in legal]
+        with (
+            patch.object(game, "ai_model", Mock()),
+            patch.object(window, "_rank_legal_actions", return_value=ranked) as rank,
+        ):
+            self.assertEqual(window.choose_ai_action(legal), 578)
+            self.assertEqual(rank.call_args.args[1], legal)
+        player.control = PlayerControl.HUMAN
 
-    def test_maximum_choice_keeps_the_existing_ai_index(self):
-        window = self.make_window()
-        self.click_sequence(window, ("open", (1, 0), (2, 0), (3, 0), "take"))
-        self.assertEqual(window.game.current_player.general_stock_squares, 3)
-        self.assertEqual(window.game.current_player.paid_actions_spent_this_turn, 1)
-        self.assertEqual(window._htn_actions, [576])
+        self.click_sequence(window, [578])
+
+        self.assertEqual((player.general_stock_squares, player.general_stock_circles), (0, 0))
+        self.assertEqual(window._htn_actions, [578])
 
     def test_final_income_keeps_move_three_and_end_turn_available(self):
         marker = DEFAULT_ACTION_CODEC.encode(
             BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
         )
-        for clicks, expected in (([576], (3, 0)), (["open", (1, 0), "take"], (1, 0)), (None, None)):
+        for clicks, expected in (([576], (3, 0)), (None, None)):
             with self.subTest(clicks=clicks):
                 window = self.make_window()
                 game = window.game
@@ -186,34 +196,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
         actor.bonus_markers.append(BonusMarker("Move3"))
         game.OneIncomeIfOthersIncomeOwner = opponent
 
-        self.click_sequence(window, ["open", (1, 0), "take"])
+        self.click_sequence(window, [576])
 
         self.assertIs(game.pending_income_favour_owner, opponent)
-        self.assertEqual(window._htn_actions, [("income", 1, 0)])
-
-    def test_custom_income_does_not_cover_heading_or_suggestions_on_any_map(self):
-        for map_num in (1, 2, 3):
-            with self.subTest(map=map_num):
-                window = self.make_window(map_num)
-                window.suggestion = ("Model preference", "First", "Second", "Third")
-                window.draw_turn_panel(window.legal_actions())
-
-                button = window.income_picker.buttons["open"]
-                panel_x = window.game.selected_map.map_width + 810
-                panel = pygame.Rect(panel_x, 10, 280, 488)
-                heading_width = window.font.size("Player 1: Human")[0]
-                heading = pygame.Rect(panel_x + 10, 20, heading_width, window.font.get_height())
-                suggestions = pygame.Rect(panel_x + 10, 336, 260, 54 + window.font.get_height())
-
-                self.assertTrue(panel.contains(button))
-                self.assertFalse(button.colliderect(heading))
-                self.assertFalse(button.colliderect(suggestions))
-
-                window.display.resize((1024, 500))
-                target = window.display.presentation_rect()
-                width, height = window.display.logical_size
-                scaled_center = (
-                    target.x + round((button.centerx + WIN_ODDS_WIDTH) * target.width / width),
-                    target.y + round(button.centery * target.height / height),
-                )
-                self.assertTrue(button.collidepoint(window.map_position(scaled_center)))
+        self.assertEqual(window._htn_actions, [576])

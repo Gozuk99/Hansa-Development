@@ -13,13 +13,13 @@ from ai.observation_encoder import ObservationEncoder
 from drawing.action_ui import action_label, fit_text, phase_prompt, wrap_text
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import draw_end_game, post_covers_pixel, redraw_window
-from drawing.income_picker import IncomePicker
 from drawing.outlook_review import capture_outlook, compare_outlook, draw_outlook_review
 from drawing.save_dialogs import choose_htn_file, choose_practice_stage, choose_save_file
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
+from game.action_legality import minimum_full_income_merchants
 from game.action_schema import (
     GREEN_CITY_SLOT_START,
     INCOME,
@@ -88,7 +88,6 @@ class GameWindow:
         self.context_page = 0
         self.choice_rects: dict[int, pygame.Rect] = {}
         self.page_rects: dict[int, pygame.Rect] = {}
-        self.income_picker = IncomePicker()
         self.save_rect = pygame.Rect(0, 0, 0, 0)
         self.save_status = ""
         self.practice_rect = pygame.Rect(0, 0, 0, 0)
@@ -159,7 +158,12 @@ class GameWindow:
         return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
-        indices = [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
+        first_full_income = INCOME.start + minimum_full_income_merchants(self.game)
+        indices = [
+            index
+            for index, enabled in enumerate(self.game.ai_action_mask())
+            if enabled and not INCOME.start <= index < first_full_income
+        ]
         if not self.game.green_city_bonus_active:
             return indices
         catalogue = green_city_catalogue(self.game.selected_map.cities)
@@ -254,16 +258,7 @@ class GameWindow:
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
             )
 
-        self.income_picker.draw(
-            self.screen,
-            self.font,
-            panel,
-            self.game.ordinary_income_choices() if control.is_human else (),
-            self.draw_choice_button,
-        )
-        self.draw_context_choices(
-            panel, actions if control.is_human and not self.income_picker.is_open else ()
-        )
+        self.draw_context_choices(panel, actions if control.is_human else ())
 
     def draw_suggestions(self, panel, lines=None):
         width = panel.width - 20
@@ -901,23 +896,6 @@ class GameWindow:
                 ):
                     position = self.map_position(event.pos)
                     if position[0] < 0:
-                        continue
-                    consumed, income = self.income_picker.click(position, event.button)
-                    if consumed:
-                        if income is None:
-                            page_changed = True
-                        else:
-                            traders, merchants = income
-                            legacy = self.game.ordinary_income_action_index(traders, merchants)
-                            if legacy is not None:
-                                self._apply_action(legacy, hold_human_income=True)
-                            else:
-                                hold = self._hold_after_income()
-                                self.game.apply_exact_income(traders, merchants, hold_turn=hold)
-                                self._record_action(
-                                    ("income-hold" if hold else "income", traders, merchants)
-                                )
-                            action_applied = True
                         continue
                     if event.button == 1 and self.practice_rect.collidepoint(position):
                         self.save_practice_position()

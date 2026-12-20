@@ -8,7 +8,10 @@ from weakref import WeakKeyDictionary
 
 import torch
 
-from ai.observation_schema import OBSERVATION_SIZE
+from ai.observation_schema import LEGACY_OBSERVATION_SIZE_V5, OBSERVATION_SIZE
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.public_seat_facts import public_seat_facts
+from game.structured_actions import PostInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import (
     BANK_MAX_VALUES,
@@ -55,7 +58,9 @@ class ObservationEncoder:
     MOVE_SNAPSHOT_SIZE = MAX_ROUTES * MAX_POSTS_PER_ROUTE * 2
     PAID_ACTION_HISTORY_SIZE = 3
     ROUTE_REWARD_HISTORY_SIZE = MAX_ROUTES * 2
-    FEATURE_SIZE = (
+    ROUTE_FACTS_SIZE = MAX_ROUTES * 3
+    SEAT_FACTS_SIZE = MAX_PLAYERS * 5
+    ROUTE_FACTS_START = (
         GAME_SIZE
         + MAX_PLAYERS * PLAYER_SIZE
         + MAX_CITIES * CITY_SIZE
@@ -66,10 +71,12 @@ class ObservationEncoder:
         + PAID_ACTION_HISTORY_SIZE
         + ROUTE_REWARD_HISTORY_SIZE
     )
-    ROUTE_REWARD_HISTORY_START = FEATURE_SIZE - ROUTE_REWARD_HISTORY_SIZE
+    SEAT_FACTS_START = ROUTE_FACTS_START + ROUTE_FACTS_SIZE
+    FEATURE_SIZE = SEAT_FACTS_START + SEAT_FACTS_SIZE
+    ROUTE_REWARD_HISTORY_START = ROUTE_FACTS_START - ROUTE_REWARD_HISTORY_SIZE
     PAID_ACTION_HISTORY_START = ROUTE_REWARD_HISTORY_START - PAID_ACTION_HISTORY_SIZE
     MOVE_SNAPSHOT_START = PAID_ACTION_HISTORY_START - MOVE_SNAPSHOT_SIZE
-    if FEATURE_SIZE != OBSERVATION_SIZE:
+    if ROUTE_FACTS_START != LEGACY_OBSERVATION_SIZE_V5 or FEATURE_SIZE != OBSERVATION_SIZE:
         raise RuntimeError(
             f"Observation layout has {FEATURE_SIZE} values; schema declares {OBSERVATION_SIZE}"
         )
@@ -146,8 +153,9 @@ class ObservationEncoder:
 
     def build(self, game) -> AIObservation:
         observer_index = self._observer_index(game)
-        features = self.get_game_state(game, observer_index=observer_index)
-        mask = torch.tensor(game.ai_action_mask(), dtype=torch.uint8)
+        legal_actions = game.get_legal_actions()
+        features = self._encode(game, observer_index, legal_actions)
+        mask = torch.tensor(DEFAULT_ACTION_CODEC.create_mask(legal_actions), dtype=torch.uint8)
         return AIObservation(features, mask, observer_index)
 
     def get_game_state(self, game, observer_index=None):
@@ -155,7 +163,14 @@ class ObservationEncoder:
         if observer_index is None:
             observer_index = self._observer_index(game)
         self._validate_observer(game, observer_index)
+        legal_actions = (
+            game.get_legal_actions()
+            if game.turn_phase is TurnPhase.ACTIONS and observer_index == game.active_player
+            else ()
+        )
+        return self._encode(game, observer_index, legal_actions)
 
+    def _encode(self, game, observer_index, legal_actions):
         relative_players = self._relative_players(game, observer_index)
         owner_ids = {player: index + 1 for index, player in enumerate(relative_players)}
         features = list(self._structural_template(game))
@@ -181,7 +196,15 @@ class ObservationEncoder:
         features[paid_action_history_start:route_reward_history_start] = (
             self._paid_action_history_features(game)
         )
-        features[route_reward_history_start:] = self._route_reward_history_features(game)
+        features[route_reward_history_start : self.ROUTE_FACTS_START] = (
+            self._route_reward_history_features(game)
+        )
+        features[self.ROUTE_FACTS_START : self.SEAT_FACTS_START] = self._route_facts(
+            game, relative_players[0], legal_actions
+        )
+        by_seat = dict(zip(game.players, public_seat_facts(game), strict=True))
+        seat_facts = [value for player in relative_players for value in by_seat[player]]
+        features[self.SEAT_FACTS_START : self.SEAT_FACTS_START + len(seat_facts)] = seat_facts
         features = torch.frombuffer(array("h", features), dtype=torch.int16)
         if features.numel() != self.FEATURE_SIZE:
             raise RuntimeError(
@@ -309,6 +332,27 @@ class ObservationEncoder:
                 post_base = base + 18 + post_index * 4
                 features[post_base + 2] = owner_ids.get(post.owner, 0)
                 features[post_base + 3] = self.PIECE_TYPE_TO_ID[post.owner_piece_shape]
+
+    def _route_facts(self, game, observer, legal_actions):
+        legal_placement_slots = (
+            {action.post_slot for action in legal_actions if isinstance(action, PostInteraction)}
+            if game.turn_phase is TurnPhase.ACTIONS and observer is game.current_player
+            else set()
+        )
+        facts = [0] * self.ROUTE_FACTS_SIZE
+        post_slot = 0
+        for route_slot, route in enumerate(game.selected_map.routes):
+            owned = vacant = placeable = 0
+            for post in route.posts:
+                if not post.is_owned():
+                    vacant += 1
+                    placeable += post_slot in legal_placement_slots
+                elif post.owner is observer:
+                    owned += 1
+                post_slot += 1
+            start = route_slot * 3
+            facts[start : start + 3] = owned, vacant, placeable
+        return facts
 
     def _write_dynamic_optional_features(self, features, start, game, owner_ids):
         features[start : start + 6] = [int(tile in game.tile_pool) for tile in self.TILE_TYPE_TO_ID]
