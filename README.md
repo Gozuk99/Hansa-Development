@@ -91,7 +91,7 @@ checkpoint.
 
 ### Game Controls
 
-- **Custom Income**: choose how many Traders and Merchants to take, then click **Take Income**. The usual Income buttons still work.
+- **Income**: choose a Trader and Merchant mix that fills your Bank, or take everything if your General Stock has less.
 - Route post: left-click to place/displace with a Trader (square); right-click
   for a Merchant (circle).
 - Controlled-route city: left-click to claim an office; right-click to complete
@@ -105,10 +105,10 @@ checkpoint.
   fits a nearest legal post.
 - Click a choice button for bonus markers, payments, or other prompts. Click End Turn when it appears.
 
-Ordinary click actions use the same legal-action list and 768-entry codec as
-AI and headless play. Custom Income splits without a codec index are validated
-directly by the engine. When multiple routes or outcomes share a location, the
-click position selects among them.
+Ordinary clicks use the engine’s legal actions and the same 768-entry codec
+as AI and headless play. Live desktop play offers only full Income choices;
+older exact Income records still replay. When routes or outcomes share a
+location, the click position selects among them.
 
 The score panel is always visible. Click a player to see their breakdown.
 It shows each seat's projected
