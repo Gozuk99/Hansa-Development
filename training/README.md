@@ -82,6 +82,14 @@ copy. If you omit `--csv`, the runner looks for
 Converting the checkpoint does not make a different CSV match. Keep the
 original checkpoint, CSV and source-state files for recovery and review.
 
+Making this copy does not change the desktop model. A separate curriculum run
+also keeps any promoted playable export in
+`<checkpoint filename>.run/hansa_nn_model.pth` by default. Desktop AI seats and
+Suggest Move use `hansa_nn_model.pth` in the project root, not the newest copy
+or a training checkpoint. Keep the current desktop model while testing. If
+you later choose a trusted playable export for desktop use, start a new game
+after installing it at that path; an open game keeps its loaded model.
+
 To review one finished evaluation game without loading the model or training,
 pass its recorded game file to:
 
@@ -216,9 +224,10 @@ runs, fixed evaluation, and other bonus markers keep their original rules.
 
 ## Practice from saved positions
 
-A normal **Save Game** still goes to the usual saves folder. During your turn,
-click **Use for training** and choose whether the board is fresh, early, mid,
-late, or end. That makes a separate practice copy. It does not start training.
+See [Save Game and Load Saved Game](../README.md#run-the-interactive-game)
+for the normal save locations. During your turn, click **Use for training**
+and choose fresh, early, mid, late, or end to make a separate practice copy.
+This does not start training.
 
 New local positions live under `training_data/generated/training/`:
 
@@ -244,8 +253,9 @@ Repeated clicks do not create another copy. Distinct setup seeds or engine
 action orders stay separate even if the portable HTN text matches. The archive
 excludes all-AI games and known fixed evaluation setups. It does not infer
 human seats from names or imported replays. Supported games started with this
-version keep their move log through Save Game and Load Game. Older saves still
-play, but a move history that was never recorded cannot be recovered.
+version keep their move log through **Save Game** and **Load Saved Game**.
+Older saves still play, but a move history that was never recorded cannot be
+recovered.
 
 **Export HTN** still opens the usual file picker. The new archive does not
 start training, feed recorded moves into the current trainer, or put games in
@@ -336,8 +346,11 @@ the newest verified completed snapshot to new paths. Pass those paths as
 The error identifies a compatible snapshot when one is available. You can also
 verify a trusted directory without restoring it:
 
-```bash
-python -c 'from training.curriculum import verify_completed_backup; print(verify_completed_backup("training_output/backups/batch_0001"))'
+```powershell
+@'
+from training.curriculum import verify_completed_backup
+print(verify_completed_backup("training_output/backups/batch_0001"))
+'@ | python -
 ```
 
 The `game_XXXX/` snapshots taken every 100 completed training games remain as
