@@ -1082,7 +1082,26 @@ class CaptureCloseCallTests(unittest.TestCase):
                     self.assertEqual((result["saved"], result["duplicate"]), (0, 1))
             score.assert_not_called()
             (metadata,) = output.glob("state-*/capture.json")
-            self.assertEqual(json.loads(metadata.read_text())["encounter_count"], 3)
+            first = json.loads(metadata.read_text())
+            self.assertEqual(first["encounter_count"], 3)
+            saved_bytes = metadata.with_name("position.hansa").read_bytes()
+            # Ordinary multi-save capture must also reuse an exact prior match
+            # for a later display variant, both at capacity and with room to save.
+            with patch("tools.capture_close_calls.candidate_record", return_value=ranked) as score:
+                for limit in (1, 2):
+                    result = run(
+                        self.args(output, [original, variant], max_states=limit),
+                        model,
+                        "b" * 64,
+                    )
+                    self.assertEqual(
+                        (result["saved"], result["duplicate"], result["cap_skipped"]),
+                        (0, 2, 0),
+                    )
+            score.assert_not_called()
+            self.assertEqual(list(output.glob("state-*/capture.json")), [metadata])
+            self.assertEqual(json.loads(metadata.read_text()), first | {"encounter_count": 7})
+            self.assertEqual(metadata.with_name("position.hansa").read_bytes(), saved_bytes)
 
     def test_late_step_cli_reads_compressed_archive_once(self):
         witness = deepcopy(_score_witness())

@@ -108,6 +108,27 @@ class SavedPracticeTests(unittest.TestCase):
             load.assert_not_called()
             self.assertFalse(candidate.exists())
 
+    def test_unfiltered_pool_uses_selection_seed_but_explicit_filters_keep_order(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "candidate.pth"
+            args = [
+                "--checkpoint",
+                "source.pth",
+                "--output",
+                str(output),
+                "--pool",
+                "manual",
+                "--seed",
+                "321",
+            ]
+            with patch.object(cli, "select_practice_positions", return_value=[]) as select:
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cli.main(args)
+                self.assertEqual(select.call_args.kwargs["selection_seed"], 321)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cli.main([*args, "--map", "2"])
+                self.assertIsNone(select.call_args.kwargs["selection_seed"])
+
     def test_cli_requires_new_output_and_publishes_only_finished_candidate(self):
         def write_candidate(path):
             path.write_bytes(b"synthetic candidate")
