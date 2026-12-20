@@ -1,8 +1,9 @@
 # Drawing Architecture
 
-The Pygame layer presents the engine; it does not decide legality or mutate game
-state. Every submitted move must be present in `Game.get_legal_actions()` and is
-encoded through the central 768-entry codec before `Game.apply_action()`.
+The Pygame layer presents the game and passes player choices to the engine.
+Ordinary actions must appear in `Game.get_legal_actions()` and use the central
+768-entry codec. Custom Income splits without a codec index go through
+`Game.apply_exact_income()`, which validates the split before applying it.
 
 ## Responsibilities
 
@@ -16,9 +17,8 @@ encoded through the central 768-entry codec before `Game.apply_action()`.
 - `drawing/drawing_utils.py` renders maps, writing desks, markers, tiles, scores,
   and phase-specific buttons. A render pass returns `DrawLayout` hitboxes and
   does not store them on `Game`, `Player`, `Board`, or marker objects.
-- `drawing/game_window.py` owns the frame loop, legal-action browser, mouse and
-  keyboard mapping, AI turn scheduling, and the single call to
-  `Game.apply_action()`.
+- `drawing/game_window.py` owns the frame loop, mouse controls, display
+  shortcuts, AI turn scheduling, and submission of moves to the engine.
 
 ## Rules-Sensitive Presentation
 
@@ -27,7 +27,7 @@ encoded through the central 768-entry codec before `Game.apply_action()`.
 - The replacement bonus-marker supply displays its remaining count, not its
   shuffled face-down contents.
 - Opponents' used bonus markers display only face-down counts. Their types become
-  selectable through the legal-action list only while resolving the promotional
+  selectable only through legal choices while resolving the promotional
   Exchange Bonus Marker.
 - End Turn is clickable only when the codec's End Turn control is legal.
 - Income interactions `576–580` describe ordinary Income, Tribute income, or
@@ -48,13 +48,13 @@ encoded through the central 768-entry codec before `Game.apply_action()`.
   selects that route.
 - When an upgrade graphic contains several choices, such as Actions/Bank in
   Waren or the four Special Prestige values, each drawn choice is its own
-  left-click target. Every choice also remains available in the legal-action
-  browser.
+  left-click target.
 - If several completed routes can develop the same ability, click the side of
   the ability box nearest the route's other city. Each legal adjacent route is
   assigned a reachable section of the box.
-- Arrow keys navigate the legal-action browser; Enter applies the selected
-  action; `E` finishes when an engine-provided finish control is legal.
+- Use the mouse to play. In the game window, `P` toggles scores, `V` cycles
+  the score and outlook displays, and a seat number selects its breakdown
+  when the score panel is visible.
 
 The numbered action encoding remains an engine/RL compatibility boundary. New UI
 controls should use `action_label()`, the legal mask, and returned `DrawLayout`
