@@ -288,8 +288,9 @@ Choose up to 20 specific HTN files. Each needs the matching JSON file beside
 it. The command verifies the original moves in completed standard games, with
 or without Emperor's Favour, and counts choices made by human seats that
 officially won. It skips forced moves. If you keep additional evaluation
-suites, pass `--held-out-suite "path/to/suite"` once for each suite so those
-games are excluded. This only prints a report. It does not train the model
+suites, pass `--held-out-suite "path/to/suite"` once for each suite (the
+folder containing `manifest.json`, not the file itself) so those games are
+excluded. This only prints a report. It does not train the model
 or change the files.
 
 ### Compare choices on your PC
@@ -311,8 +312,9 @@ your playable model or resumable checkpoint.
 
 The fixed eval fixtures and their setup seeds are blocked from practice even if
 saved under another name. Use `--held-out-suite PATH` for each extra frozen eval
-suite you use. If an eval game suggests a useful practice scenario, capture a
-similar position from a different game rather than training on the eval game.
+suite you use, passing the folder containing `manifest.json`. If an eval game
+suggests a useful practice scenario, capture a similar position from a different
+game rather than training on the eval game.
 
 ### Collect and retire close calls
 
