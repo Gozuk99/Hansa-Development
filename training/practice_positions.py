@@ -94,6 +94,20 @@ def _target(root, game, source, stage, digest):
     )
 
 
+def _require_not_retired(root, game, source, stages, digest):
+    retired_root = root / "retired"
+    found = False
+    for stage in stages:
+        retired = _target(retired_root, game, source, stage, digest)
+        _require_unlinked(retired)
+        if retired.exists():
+            # Validate the tombstone itself without performing the eligibility check again.
+            _load_practice_position(retired, retired_root)
+            found = True
+    if found:
+        raise RetiredPracticePositionError("This exact practice position was retired")
+
+
 def _publish(document, game, *, source, stage, root, discovery=None):
     _require_playable(game)
     if stage not in PRACTICE_STAGES:
@@ -103,11 +117,10 @@ def _publish(document, game, *, source, stage, root, discovery=None):
         raise ValueError("Invalid practice position digest")
     target = _target(root, game, source, stage, digest)
     _require_unlinked(target)
-    retired = root / "retired" / target.relative_to(root)
-    _require_unlinked(retired)
-    if retired.exists():
-        load_practice_position(retired, root=root / "retired")
-        raise RetiredPracticePositionError("This exact practice position was retired")
+    # A close call is the saved payload, not its stage label. A resolved AI
+    # position must not return if the original save is captured under another stage.
+    retired_stages = PRACTICE_STAGES if source == "close_calls" else (stage,)
+    _require_not_retired(root, game, source, retired_stages, digest)
     document["practice"] = {
         "format": _FORMAT,
         "source": source,
@@ -206,6 +219,13 @@ def practice_position_metadata(path, *, root=None):
 def load_practice_position(path, *, root=None):
     """Load a trusted active practice snapshot and verify its readable metadata."""
     root = _root(root)
+    game, metadata = _load_practice_position(path, root)
+    if metadata["source"] == "close_calls":
+        _require_not_retired(root, game, "close_calls", PRACTICE_STAGES, metadata["payload_sha256"])
+    return game, metadata
+
+
+def _load_practice_position(path, root):
     path, metadata = _read_metadata(path, root)
     source, stage, digest = (metadata[key] for key in ("source", "stage", "payload_sha256"))
     game = load_game(path, restore_ai_model=False, expected_payload_sha256=digest)
@@ -224,7 +244,11 @@ def retire_practice_position(path, *, root=None):
     """Remove one trusted position from active discovery, without deleting its data."""
     root = _root(root)
     path = _active_path(path, root)
-    load_practice_position(path, root=root)
+    try:
+        load_practice_position(path, root=root)
+    except RetiredPracticePositionError:
+        # Explicit retirement may move an older stage alias that is already ineligible.
+        _load_practice_position(path, root)
     target = root / "retired" / path.relative_to(root)
     _require_unlinked(target)
     target.parent.mkdir(parents=True, exist_ok=True)

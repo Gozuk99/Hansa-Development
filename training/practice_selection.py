@@ -6,6 +6,7 @@ from pathlib import Path
 from training.practice_positions import (
     PRACTICE_ROOT,
     PRACTICE_STAGES,
+    RetiredPracticePositionError,
     load_practice_position,
     message_neutral_position_key,
     practice_position_metadata,
@@ -67,7 +68,10 @@ def select_practice_positions(
                             "Choose narrower filters to verify distinct practice positions"
                         )
                     verified_count += 1
-                    game, verified = load_practice_position(path, root=root)
+                    try:
+                        game, verified = load_practice_position(path, root=root)
+                    except RetiredPracticePositionError:
+                        continue  # An older stage alias of a resolved close call.
                     if verified != metadata:
                         raise ValueError(f"{path.name}: practice metadata changed during selection")
                     key = message_neutral_position_key(game)
