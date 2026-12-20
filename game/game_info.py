@@ -389,7 +389,7 @@ class Game:
             return DEFAULT_ACTION_CODEC.encode(IncomeInteraction(merchants))
         return None
 
-    def apply_exact_income(self, traders, merchants):
+    def apply_exact_income(self, traders, merchants, *, hold_turn=False):
         """Do one ordinary Income without changing the AI's fixed action space."""
         if (
             type(traders) is not int
@@ -401,7 +401,8 @@ class Game:
         player.income_action(traders, merchants)
         self.begin_income_favour_response(player)
         self.complete_deferred_game_end_if_ready()
-        self.switch_player_if_needed()
+        if not hold_turn:
+            self.switch_player_if_needed()
 
     def apply_action(self, action_index):
         """Apply one codec-backed action for GUI and manual callers."""
@@ -458,14 +459,21 @@ class Game:
             else:
                 raise TurnStateError("No Scotland placement permission remains")
 
-    def begin_income_favour_response(self, income_player):
-        """Offer the optional income benefit after another player's Income action."""
+    def income_favour_responder(self, income_player):
+        """Return the other player who can respond to this Income."""
         owner = self.OneIncomeIfOthersIncomeOwner
         if (
             owner is not None
             and owner is not income_player
             and (owner.general_stock_squares or owner.general_stock_circles)
         ):
+            return owner
+        return None
+
+    def begin_income_favour_response(self, income_player):
+        """Offer the optional income benefit after another player's Income action."""
+        owner = self.income_favour_responder(income_player)
+        if owner is not None:
             self.pending_income_favour_owner = owner
             self.active_player = owner.order - 1
 

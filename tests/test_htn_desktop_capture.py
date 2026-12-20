@@ -17,6 +17,7 @@ from game.game_config import GameConfiguration, PlayerControl
 from game.game_runner import legal_action_indices, run_game, select_progress_action
 from game.structured_actions import (
     BonusMarkerInteraction,
+    ControlInteraction,
     IncomeInteraction,
     PieceShape,
     PostInteraction,
@@ -221,12 +222,14 @@ class DesktopHTNCaptureTests(unittest.TestCase):
         self.assertFalse(hasattr(game, "_htn_actions"))
 
     def test_completed_desktop_game_exports_from_the_result_screen(self):
-        self.assert_completed_desktop_export(124, (22, 9, 3), 161)
+        self.assert_completed_desktop_export(124, (22, 9, 3), 161, declined_holds=3)
 
     def test_completed_desktop_export_includes_both_action_grants(self):
         self.assert_completed_desktop_export(125, (9, 20, 3), 199, prefer_grants=True)
 
-    def assert_completed_desktop_export(self, seed, scores, decisions, *, prefer_grants=False):
+    def assert_completed_desktop_export(
+        self, seed, scores, decisions, *, prefer_grants=False, declined_holds=0
+    ):
         pygame.font.init()
         game = GameConfiguration(seed=seed).create_game()
         game.players[1].control = PlayerControl.MAGNUS
@@ -290,7 +293,18 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 imported = replay(parse(text)).game
                 self.assertEqual(_public_outcome(imported), _public_outcome(game))
                 self.assertEqual(imported.projected_scores(), scores)
-                self.assertEqual(len(window._htn_actions), decisions)
+                # The real mouse path offers a final marker; declining adds an
+                # explicit End Turn to the native log but no HTN move.
+                end_turn = DEFAULT_ACTION_CODEC.encode(ControlInteraction(1))
+                held_incomes = [
+                    index
+                    for index, event in enumerate(window._htn_actions)
+                    if isinstance(event, tuple) and event[0] == "income-hold"
+                ]
+                self.assertEqual(len(held_incomes), declined_holds)
+                for index in held_incomes:
+                    self.assertEqual(window._htn_actions[index + 1], end_turn)
+                self.assertEqual(len(window._htn_actions), decisions + declined_holds)
                 if prefer_grants:
                     self.assertIn(" B A3s", text)
                     self.assertIn(" B A4s", text)

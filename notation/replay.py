@@ -381,7 +381,7 @@ class _Translator:
             for name in payment:
                 self.use_marker(name)
 
-    def item(self, text):
+    def item(self, text, *, next_is_bonus=False):
         game = self.game
         parts = text.split()
         if text.startswith("("):
@@ -409,7 +409,9 @@ class _Translator:
             traders, merchants = int(squares), int(circles)
             # The AI index selects a merchant count and always fills the Bank.
             # Human records may take fewer. Use the same validated player operation.
-            if traders == min(player.general_stock_squares, player.bank - merchants):
+            if next_is_bonus and game.turn_phase is TurnPhase.ACTIONS:
+                game.apply_exact_income(traders, merchants, hold_turn=True)
+            elif traders == min(player.general_stock_squares, player.bank - merchants):
                 self.apply(IncomeInteraction(merchants))
             else:
                 game.apply_exact_income(traders, merchants)
@@ -449,10 +451,13 @@ class _Translator:
                 f"turn {turn.number}, seat {turn.seat}: engine expects turn {game.turn_number}, "
                 f"seat {self.seat()} ({game.turn_phase.value})",
             )
-            for item in turn.items:
+            for index, item in enumerate(turn.items):
+                next_is_bonus = index + 1 < len(turn.items) and turn.items[
+                    index + 1
+                ].text.startswith("B ")
                 try:
                     _require(game.turn_number == turn.number, "Turn already ended")
-                    self.item(item.text)
+                    self.item(item.text, next_is_bonus=next_is_bonus)
                 except (
                     ValueError,
                     KeyError,
