@@ -38,7 +38,8 @@ snapshots; it does not normalize strategic equivalence. An eligible duplicate
 increments `encounter_count` without rescoring or replacing the original
 discovery. Existing records without a count start at one.
 Within one capture command, passing the same position with different display
-message settings also counts as a repeat if the first copy was just saved.
+message settings also counts as a repeat after the first copy was saved or
+matched to an exact existing capture.
 Score and random state differences still count as different positions. The
 collector does not scan earlier captures to compare message settings. To count
 a repeat against an earlier capture with different message settings, add

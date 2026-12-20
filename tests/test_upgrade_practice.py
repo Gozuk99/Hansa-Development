@@ -13,7 +13,7 @@ from game.structured_actions import RouteInteraction
 from tools.generate_training_states import main
 from training.practice_positions import practice_position_metadata
 from training.practice_selection import select_practice_positions
-from training.upgrade_practice import available_upgrade_claims
+from training.upgrade_practice import available_upgrade_claims, upgrade_practice_positions
 
 
 class UpgradePracticeTests(unittest.TestCase):
@@ -47,6 +47,18 @@ class UpgradePracticeTests(unittest.TestCase):
         self.assertEqual(player.keys_index, 1)
         game.apply_ai_action(452)
         self.assertEqual((player.keys, player.keys_index), (2, 2))
+
+    def test_default_seed_can_generate_five_distinct_claims_for_britannia_five_players(self):
+        with redirect_stdout(io.StringIO()):
+            positions = upgrade_practice_positions(3, 5, seed=1, count=5)
+        self.assertEqual(len(positions), 5)
+        self.assertEqual(
+            len({(tuple(claim["route"]), claim["upgrade"]) for claim, _ in positions}), 5
+        )
+        self.assertGreaterEqual(len({claim["seat"] for claim, _ in positions}), 2)
+        for claim, game in positions:
+            self.assertIn(claim["action_index"], legal_action_indices(game))
+            self.assertEqual(game.current_player_index + 1, claim["seat"])
 
     def test_cli_saves_verified_upgrade_claims_in_separate_pool(self):
         with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):

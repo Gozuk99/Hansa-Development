@@ -2053,6 +2053,15 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertFalse((root / "playable.pth").exists())
 
     def test_promotion_requires_tier_one_to_outperform_lower_tiers(self):
+        self.assertEqual(parse_curriculum_args([]).minimum_evaluation_completion, 0.95)
+        legacy = parse_curriculum_args(["--minimum-evaluation-completion", "0.5"])
+        self.assertEqual(legacy.minimum_evaluation_completion, 0.5)
+        with mock.patch("sys.stdout") as output, self.assertRaises(SystemExit) as help_exit:
+            parse_curriculum_args(["--help"])
+        self.assertEqual(help_exit.exception.code, 0)
+        help_text = " ".join("".join(call.args[0] for call in output.write.call_args_list).split())
+        self.assertIn("any unfinished evaluation attempt blocks stage advancement", help_text)
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             runner = self.runner(root)
@@ -2065,6 +2074,14 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertFalse(runner._should_promote(rows, rows, (tier_three_wins,), 0))
             deadlock = [{"completion_reason": "no_replacement_route"}]
             self.assertFalse(runner._should_promote(deadlock, rows, (tier_one_wins,), 0))
+            runner.config = replace(
+                runner.config,
+                promotion=replace(
+                    runner.config.promotion,
+                    minimum_evaluation_completion_rate=legacy.minimum_evaluation_completion,
+                ),
+            )
+            self.assertFalse(runner._should_promote(rows, rows, (tier_one_wins,), 0, 1))
 
     def test_promotion_splits_one_win_between_official_co_winners(self):
         with tempfile.TemporaryDirectory() as directory:

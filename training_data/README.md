@@ -42,8 +42,9 @@ active player can claim for an ability upgrade in one action. The save records
 the seat, route, upgrade, and moves leading to that position. Use `--map 3` or
 `--players 4` to narrow the batch, or `--seed 2` to look for different examples.
 
-By default, the generator saves `mid-….hansa` positions and matching JSON
-under `training_data/generated/training/upgrade_claims/mapN/Np/`. With
+By default, the generator saves `mid-….hansa` positions with embedded practice
+metadata (no separate JSON file) under
+`training_data/generated/training/upgrade_claims/mapN/Np/`. With
 `--output PATH`, it writes under `PATH/training/upgrade_claims/` instead.
 It does not start training, change checkpoints, or add the boards to evaluation.
 When you choose to train, use `--pool upgrade_claims` with

@@ -111,6 +111,11 @@ def main(argv=None):
                 stage=args.stage,
                 settings=settings,
                 limit=args.limit,
+                selection_seed=(
+                    args.seed
+                    if not any((args.map_num, args.players, args.stage, settings))
+                    else None
+                ),
             )
         else:
             selected = [(path, load_practice_position(path)[0]) for path in args.positions]

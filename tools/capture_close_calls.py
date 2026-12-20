@@ -168,7 +168,7 @@ def run(
     )
     saved_details = _empty_saved_details()
     saved_q_gaps = []
-    reuse_known_positions = known_positions is not None
+    reuse_known_positions = known_positions is not None or min(len(args.saves), args.max_inputs) > 1
     if known_positions is None:
         known_positions = {}
     selected_key = None
