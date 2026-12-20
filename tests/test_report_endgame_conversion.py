@@ -79,6 +79,9 @@ class ReportEndgameConversionTests(unittest.TestCase):
                         "starting_seat": start.current_player.order,
                     }
                 )
+                # One newly tagged fixture and one older untagged fixture.
+                if number == 1:
+                    entries[-1]["ending_condition"] = "near_completed_cities"
                 runs.append((start, start_path, witness.action_indices))
 
             def publish(number, run, actions=None, *, wrong_seed=False, **overrides):
@@ -145,13 +148,34 @@ class ReportEndgameConversionTests(unittest.TestCase):
             self.assertEqual(report["expected_starts"], 2)
             self.assertIn("not a measure of model performance", report["diagnostic"])
             self.assertEqual(report["conversion_rate_among_completed"], 1)
+            grouped = report["by_intended_ending_condition"]
+            self.assertEqual(set(grouped), {"near_completed_cities", "unknown"})
+            for group in grouped.values():
+                self.assertEqual(group["completed_games"], 1)
+                self.assertEqual(group["converted"], 1)
+                self.assertEqual(group["conversion_rate_among_completed"], 1)
+            self.assertEqual(report["games"][1]["intended_ending_condition"], "unknown")
+            self.assertEqual(report["games"][1]["ending_triggers"], ["bonus_markers"])
             duplicate = publish(3, runs[0])
             with self.assertRaisesRegex(ValueError, "duplicate or mismatched"):
                 batch_result(batch, **options)
             duplicate.unlink()
             second.unlink()
             publish(2, runs[1], ())
-            self.assertIsNone(batch_result(batch, **options)["conversion_rate_among_completed"])
+            incomplete = batch_result(batch, **options)
+            self.assertIsNone(incomplete["conversion_rate_among_completed"])
+            groups = incomplete["by_intended_ending_condition"]
+            self.assertEqual(groups["unknown"]["unfinished_games"], 1)
+            self.assertIsNone(groups["unknown"]["conversion_rate_among_completed"])
+            self.assertEqual(groups["near_completed_cities"]["conversion_rate_among_completed"], 1)
+            entries[0]["ending_condition"] = "invalid"
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Invalid locked endgame ending_condition"):
+                batch_result(
+                    batch, manifest=manifest, suite_sha256=suite_fingerprint(root, entries)[0]
+                )
+            entries[0]["ending_condition"] = "near_completed_cities"
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
             meta.write_text('{"changed":true}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
                 batch_result(batch, **options)
@@ -379,8 +403,65 @@ class BatchConversionTests(unittest.TestCase):
         self.assertEqual(report["misses"], 1)
         self.assertEqual(report["unfinished_games"], 1)
         self.assertEqual(report["conversion_rate_among_completed"], 0.5)
+        self.assertNotIn("by_intended_ending_condition", report)
         self.assertEqual([game["record"] for game in report["games"]], [p.name for p in paths])
         self.assertEqual([call.args[0] for call in read.call_args_list], paths)
+
+    def test_locked_groups_use_intended_condition_including_misses_and_unfinished(self):
+        cases = (
+            ("near_bonus_markers", "converted", ["score"]),
+            ("near_bonus_markers", "miss", ["full_cities"]),
+            ("near_score", "unfinished", []),
+            ("near_completed_cities", "converted", ["full_cities"]),
+            ("unknown", "miss", ["bonus_markers"]),
+        )
+        folder = Path("batch-7")
+        paths, starts, records, results = [], {}, [], []
+        for number, (condition, status, triggers) in enumerate(cases, 1):
+            path = folder / f"game-{number}-example.json.gz"
+            paths.append(path)
+            source = f"start-{number}.hansa"
+            digest = str(number)
+            starts[digest] = (source, 1, 3, number, number + 100, 1), condition
+            records.append(
+                (
+                    {
+                        "game": number,
+                        "batch": 7,
+                        "start_sha256": digest,
+                        "source": source,
+                        "map": 1,
+                        "player_count": 3,
+                        "state_seed": number,
+                        "scenario": "endgame",
+                        "run": "evaluation_mid_late_end",
+                    },
+                    SimpleNamespace(
+                        seed=number + 100,
+                        map_num=1,
+                        players=[None] * 3,
+                        current_player=SimpleNamespace(order=1),
+                    ),
+                )
+            )
+            results.append({"status": status, "ending_triggers": triggers})
+        with (
+            patch.object(Path, "glob", return_value=paths),
+            patch("tools.report_endgame_conversion._locked_starts", return_value=starts),
+            patch("tools.report_endgame_conversion.load_evaluation_record", side_effect=records),
+            patch("tools.report_endgame_conversion.conversion_result", side_effect=results),
+        ):
+            report = batch_result(folder, manifest=Path("manifest.json"), suite_sha256="pin")
+        grouped = report["by_intended_ending_condition"]
+        self.assertEqual(grouped["near_bonus_markers"]["completed_games"], 2)
+        self.assertEqual(grouped["near_bonus_markers"]["misses"], 1)
+        self.assertEqual(grouped["near_bonus_markers"]["conversion_rate_among_completed"], 0.5)
+        self.assertEqual(grouped["near_score"]["unfinished_games"], 1)
+        self.assertIsNone(grouped["near_score"]["conversion_rate_among_completed"])
+        self.assertEqual(grouped["near_completed_cities"]["conversion_rate_among_completed"], 1)
+        self.assertEqual(grouped["unknown"]["conversion_rate_among_completed"], 0)
+        self.assertEqual(report["completed_games"], 4)
+        self.assertIsNone(report["conversion_rate_among_completed"])
 
     def test_no_completed_games_has_no_rate(self):
         folder, paths, records = self.report_inputs(("unfinished",))
