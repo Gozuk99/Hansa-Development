@@ -82,6 +82,25 @@ def board_ownership(game):
 
 
 class BaseHTNExportTests(unittest.TestCase):
+    def test_final_income_move_three_and_decline_keep_old_htn_boundaries(self):
+        recorded, _ = play_supported_match()
+        portable = export_base_game(recorded)
+        before, after = recorded.action_trace[:43], recorded.action_trace[44:]
+        # The original final Income on turn 16 is two Traders and one Merchant.
+        with_decline = replace(recorded, action_trace=before + (("income-hold", 2, 1), 737) + after)
+        self.assertEqual(export_base_game(with_decline), portable)
+
+        # A same-turn Move Three after final Income must still belong to seat 1.
+        headers, turns = portable.strip().split("\n\n")
+        prefix = turns.splitlines()[:16]
+        self.assertEqual(prefix[-1], "16. 1: Pt HIL-PAD.1 I2t1m")
+        prefix[-1] += " B M3g[-PAD-WAR.3,+EMD-GRO.3<PAD-WAR.3]"
+        restored = replay(parse(headers + "\n\n" + "\n".join(prefix) + "\n"))
+        self.assertEqual(restored.game.turn_number, 17)
+        self.assertIn(
+            "Move3", {marker.type for marker in restored.game.players[0].used_bonus_markers}
+        )
+
     def test_failed_htn_write_or_close_does_not_publish_and_can_retry(self):
         original = tempfile.NamedTemporaryFile
         for failure in ("write", "close"):
