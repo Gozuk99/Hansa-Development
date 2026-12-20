@@ -52,9 +52,9 @@ Ordinary actions must appear in `Game.get_legal_actions()` and use the central
 - If several completed routes can develop the same ability, click the side of
   the ability box nearest the route's other city. Each legal adjacent route is
   assigned a reachable section of the box.
-- Use the mouse to play. In the game window, `P` toggles scores, `V` cycles
-  the score and outlook displays, and a seat number selects its breakdown
-  when the score panel is visible.
+- Use the mouse to play. The score panel is always visible: click a row or
+  press a seat number to select the breakdown. The outlook bar stays visible
+  on the left.
 
 The numbered action encoding remains an engine/RL compatibility boundary. New UI
 controls should use `action_label()`, the legal mask, and returned `DrawLayout`
