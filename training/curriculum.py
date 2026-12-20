@@ -771,6 +771,8 @@ class CurriculumRunner:
                 metadata = verify_completed_backup(directory)
             except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError):
                 continue
+            if metadata.get("batch_number") != int(directory.name.split("_", 1)[1]):
+                continue
             if metadata["configuration_signature"] == saved.get("configuration_signature"):
                 return f". Verified recovery pair: {directory}"
         return ""
@@ -828,6 +830,14 @@ class CurriculumRunner:
                 ] != _file_sha256(self.checkpoint_path):
                     raise ValueError("Existing completed backup has different run contents")
             return final_directory
+
+        if completed_batch and not self.playable_model_path.is_file():
+            raise ValueError(
+                "Cannot create completed backup: no playable model file at "
+                f"{self.playable_model_path}. "
+                "Copy hansa_nn_model.pth from the same completed backup to that path, "
+                "or pass --playable-model pointing to a separate existing copy."
+            )
 
         self.backup_directory.mkdir(parents=True, exist_ok=True)
         temporary_directory = Path(

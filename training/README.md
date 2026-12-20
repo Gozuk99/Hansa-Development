@@ -24,7 +24,9 @@ python tools/run_curriculum_training.py
   Use a completed checkpoint and its original CSV. A checkpoint with a CSV
   hash verifies their exact pairing; for legacy files without that hash,
   confirm provenance before resuming. Weights and optimizer state come from
-  `--checkpoint`, not `--playable-model`. Never resume a half-finished batch.
+  `--checkpoint`, not `--playable-model`. For a separate resume, also copy the
+  playable model from the same completed backup so a new recovery backup can
+  include it. Never resume a half-finished batch.
   See [Recover an interrupted run](#recover-an-interrupted-run).
 - **Start separately:** Choose a new checkpoint path to keep your existing run
   unchanged. The ordinary runner puts its default CSV and playable output in
@@ -105,13 +107,18 @@ This explicit copy is optional: the current desktop and trainer loaders can
 also load compatible v5 files directly and expand their new inputs in memory.
 The schema-checking tool checks for an exact current schema, so it reports
 an unmigrated v5 file as incompatible even when these loaders can migrate it.
-For a training checkpoint, copy `results.csv` from the same completed batch
-into your separate experiment folder. When ready to resume, point
-`--checkpoint` at the converted checkpoint and `--csv` at that separate CSV
-copy. If you omit `--csv`, the runner looks for
-`<checkpoint filename>.run/results.csv` beside the converted checkpoint.
-Converting the checkpoint does not make a different CSV match. Keep the
-original checkpoint, CSV and source-state files for recovery and review.
+For a training checkpoint, copy both `results.csv` and `hansa_nn_model.pth`
+from the same completed batch backup into your separate experiment folder.
+The playable file may still use the old compatible observation version; it
+is not used as the training seed when resuming a checkpoint. When ready to
+resume, pass `--checkpoint` pointing to the converted checkpoint and `--csv`
+and `--playable-model` pointing to those separate copies. If omitted, the
+ordinary runner looks for `results.csv` and `hansa_nn_model.pth` inside
+`<checkpoint filename>.run/` beside the converted checkpoint. A new completed
+recovery backup requires all three files; a missing playable file is not
+created from the checkpoint. Converting the checkpoint does not make a
+different CSV match. Keep the original checkpoint, CSV, playable model and
+source-state files for recovery and review.
 
 Making this copy does not change the desktop model. A separate curriculum run
 also keeps any promoted playable export in

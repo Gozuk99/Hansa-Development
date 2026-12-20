@@ -198,6 +198,46 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             self.assertEqual(resume.report_batch_number, 1)
             self.assertEqual(resume.run()["batch_number"], 2)
 
+    def test_new_completed_backup_requires_playable_file_but_reuse_does_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory), fixtures.FakeTrainer())
+            runner.run()
+            backup = runner.backup_directory / "batch_0001"
+            manifest = verify_completed_backup(backup)
+            playable = runner.playable_model_path
+            playable_bytes = playable.read_bytes()
+            checkpoint_before = runner.checkpoint_path.read_bytes()
+            csv_before = runner.csv_path.read_bytes()
+            playable.unlink()
+
+            # An existing verified backup can still be reused unchanged.
+            self.assertEqual(runner._create_rolling_backup(completed_batch=True), backup)
+            self.assertEqual(verify_completed_backup(backup), manifest)
+            self.assertFalse(playable.exists())
+
+            # A separate migration/recovery run needs all three files to publish a backup.
+            shutil.rmtree(runner.backup_directory)
+            with (
+                mock.patch("training.curriculum.shutil.copy2") as copying,
+                mock.patch("training.curriculum.tempfile.mkdtemp") as temporary,
+                self.assertRaisesRegex(ValueError, "same completed backup") as failure,
+            ):
+                runner._create_rolling_backup(completed_batch=True)
+            self.assertIn(str(playable), str(failure.exception))
+            self.assertIn("--playable-model", str(failure.exception))
+            copying.assert_not_called()
+            temporary.assert_not_called()
+            self.assertFalse(runner.backup_directory.exists())
+            self.assertFalse(playable.exists())
+            self.assertEqual(runner.checkpoint_path.read_bytes(), checkpoint_before)
+            self.assertEqual(runner.csv_path.read_bytes(), csv_before)
+
+            playable.write_bytes(playable_bytes)
+            self.assertEqual(runner._create_rolling_backup(completed_batch=True), backup)
+            self.assertEqual(
+                verify_completed_backup(backup)["model_sha256"], manifest["model_sha256"]
+            )
+
     def test_failed_backup_write_keeps_older_pair_and_republishes_on_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -233,6 +273,26 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
             older = runner.backup_directory / "batch_0001"
             newest = runner.backup_directory / "batch_0002"
             metadata = verify_completed_backup(newest)
+            # A relocated backup is still valid when explicitly verified, but its
+            # directory number must not make an older batch look newer in a recovery hint.
+            renamed = runner.backup_directory / "batch_9999"
+            shutil.copytree(older, renamed)
+            self.assertEqual(verify_completed_backup(renamed)["batch_number"], 1)
+            self.assertEqual(
+                runner._recovery_hint(trainer.curriculum_state),
+                f". Verified recovery pair: {newest}",
+            )
+            with mock.patch(
+                "training.curriculum.verify_completed_backup",
+                side_effect=[
+                    {"configuration_signature": metadata["configuration_signature"]},
+                    metadata,
+                ],
+            ):
+                self.assertEqual(
+                    runner._recovery_hint(trainer.curriculum_state),
+                    f". Verified recovery pair: {newest}",
+                )
             for filename in ("training_checkpoint.pth", "hansa_nn_model.pth", "results.csv"):
                 with self.subTest(filename=filename):
                     artifact = newest / filename
