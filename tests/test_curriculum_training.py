@@ -1994,6 +1994,28 @@ class CurriculumTrainingTests(unittest.TestCase):
             deadlock = [{"completion_reason": "no_replacement_route"}]
             self.assertFalse(runner._should_promote(deadlock, rows, (tier_one_wins,), 0))
 
+    def test_promotion_splits_one_win_between_official_co_winners(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory))
+            rows = [{}, {}]
+            # Tier 1 wins one game outright; Tiers 3 and 5 share the other win.
+            # Tier 1 therefore has 50% vs. the lower tiers' 25%, not a tie at 50%.
+            shared = SimpleNamespace(seat_tiers=(1, 3, 5), winner_indices=(1, 2))
+            trajectories = (shared, completed_trajectory())
+            self.assertTrue(runner._should_promote(rows, rows, trajectories, 0))
+            self.assertFalse(runner._should_promote(rows, rows, trajectories, 0, 1))
+
+    def test_promotion_does_not_round_an_exact_tier_tie_into_an_advantage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory))
+            rows = [{}] * 7
+            winners = ((0,), (0,), (1,), (1,), (1,), (1,), (0, 1, 2))
+            trajectories = tuple(
+                SimpleNamespace(seat_tiers=(1, 3, 5), winner_indices=indices) for indices in winners
+            )
+            # Both Tier 1 and the mean of Tiers 3 and 5 win exactly one third.
+            self.assertFalse(runner._should_promote(rows, rows, trajectories, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
