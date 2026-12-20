@@ -17,7 +17,11 @@ the nine map/player-count combinations, then plays two games from each of
    `training_data/generated/training`, not ordinary saves or review-only
    evaluation captures. Use different starting setups and cover all nine
    map/player-count combinations. The planner rejects duplicates and
-   positions from the held-out evaluation suites.
+   positions from the held-out evaluation suites. The
+   [early Move to Claim generator](../training_data/README.md) can save at
+   most 108 boards per run (12 per map/player-count combination), and it
+   may find fewer. Use non-overlapping seed ranges on additional runs or
+   include other eligible practice saves to reach 125 distinct positions.
 3. From the repository folder, use the same curriculum settings as the
    original run. For example, replacing `batch_0902` with your actual backup:
 
