@@ -516,7 +516,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
                     self.subTest(mode=mode),
                     patch.object(
                         lineage,
-                        "_load_model",
+                        "_load_frozen_model",
                         side_effect=(
                             torch.nn.Linear(1, 1),
                             torch.nn.Linear(1, 1),
