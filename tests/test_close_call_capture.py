@@ -980,6 +980,79 @@ class CaptureCloseCallTests(unittest.TestCase):
                 self.assertEqual(saved["source_evaluation"]["after_interactions"], 4)
                 self.assertEqual(saved["encounter_count"], 2)
 
+    def test_closest_batch_capture_compares_distinct_archives_without_rescoring(self):
+        witness = _score_witness()
+        later_game = deepcopy(witness.game)
+        # Give a non-acting player a different, conserved stock/supply split.
+        bystander = max(
+            (player for player in later_game.players if player is not later_game.current_player),
+            key=lambda player: player.general_stock_squares,
+        )
+        self.assertGreater(bystander.general_stock_squares, 0)
+        bystander.general_stock_squares -= 1
+        bystander.personal_supply_squares += 1
+
+        for prefer_closest, expected_gap in ((False, 0.5), (True, 0.1)):
+            with (
+                self.subTest(prefer_closest=prefer_closest),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                earlier = self._archive(root, witness.game, witness.action_indices)
+                later = self._archive(root, later_game, witness.action_indices)
+                self.assertNotEqual(earlier, later)
+                before = {
+                    path: path.read_bytes()
+                    for path in (root / "archive").rglob("*")
+                    if path.is_file()
+                }
+                model = FrozenQ(witness.game)
+                model.output.fill_(0)
+                options = self.args(
+                    root,
+                    [],
+                    evaluation_record=[earlier, later],
+                    max_inputs=2,
+                    max_states=1,
+                    prefer_closest=prefer_closest,
+                )
+                # The last step has a wider top-three spread but the closest top two.
+                gaps = iter(((0.5, 0.6), (0.4, 0.6), (0.2, 1.5), (0.1, 1.5)))
+
+                def rank(state, active_model, **kwargs):
+                    ranked = candidate_record(state, active_model, **kwargs)
+                    self.assertIsNotNone(ranked)
+                    gap, spread = next(gaps)
+                    ranked["top_q_gap"] = spread
+                    for group, value in zip(ranked["candidates"], (0.0, -gap, -spread)):
+                        group["mean_member_q"] = value
+                        for action in group["actions"]:
+                            action["raw_q"] = value
+                    return ranked
+
+                with (
+                    patch("tools.capture_close_calls.ROOT", root),
+                    patch("tools.capture_close_calls.candidate_record", side_effect=rank) as score,
+                ):
+                    report = save_evaluation_close_calls(options, model, "b" * 64)
+                self.assertEqual(report["summary"]["archives_rejected"], 0)
+                self.assertEqual(score.call_count, 4)
+                self.assertEqual(report["storage"]["saved"], 1)
+                self.assertEqual(report["storage"]["cap_skipped"], 3)
+                (metadata,) = root.glob(
+                    "training_output/review_only_close_calls/state-*/capture.json"
+                )
+                saved = json.loads(metadata.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    saved["source_evaluation"]["record"],
+                    (later if prefer_closest else earlier).name,
+                )
+                best, second = saved["candidates"][:2]
+                self.assertAlmostEqual(
+                    best["mean_member_q"] - second["mean_member_q"], expected_gap
+                )
+                self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
     def test_batch_counts_a_display_variant_of_an_existing_capture(self):
         game = Game(1, 3, seed=8, interactive_errors=True)
         game.players[0].score = GAME_END_SCORE - 1

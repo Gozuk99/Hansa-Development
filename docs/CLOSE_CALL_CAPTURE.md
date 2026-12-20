@@ -129,8 +129,8 @@ python tools/capture_close_calls.py --save-close-steps --evaluation-record game-
 
 This checks up to two archives and scores up to ten eligible positions per
 archive, keeping at most six total captures, including those already in
-`training_output/review_only_close_calls`. Captures are kept in archive and
-replay order. The report separates positions saved, repeats, invalid saves
+`training_output/review_only_close_calls`. The report separates positions
+saved, repeats, invalid saves
 and close calls skipped because storage was full. Once full, scanning
 continues within the scoring limit and repeats can still update counts.
 Each saved position keeps the source archive and action, with no second
@@ -138,14 +138,24 @@ model evaluation. This mode cannot write to the training or evaluation
 datasets, and its source metadata blocks import into managed practice.
 It takes completed evaluation archives, not HTN files.
 
-Duplicate positions keep the source and move from their first capture. Use a
-fresh output directory to save the original move from a specific replay.
+By default, captures are saved in archive and replay order, so an early archive
+can fill the review folder before a closer decision in a later archive. Add
+`--prefer-closest` to save by the smallest gap between the model's top two
+raw scores across the archives in the same run. See [how closest-first sorts
+and filters](CLOSEST_REPLAY_DECISIONS.md). With that flag, `--max-inputs`
+limits scoring to the latest eligible positions in each archive. It does not
+rescore positions or replace existing captures. If the review folder is
+already full, no new positions are saved.
+
+Duplicate positions keep the source and move from their first capture. The
+batch review command uses the fixed review folder above; pointing it at the
+same position in a different replay does not replace its source.
 
 To see the saved board without playing it or loading a model, open that
 capture's trusted `position.hansa` in the desktop inspector:
 
 ```text
-python hansa_game.py --inspect-save review-only-close-calls/state-FULL_STATE_HASH/position.hansa
+python hansa_game.py --inspect-save training_output/review_only_close_calls/state-FULL_STATE_HASH/position.hansa
 ```
 
 The window shows the saved turn, acting seat, and phase. It never plays a move

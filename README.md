@@ -59,7 +59,7 @@ In a Git checkout, **Save Game** starts in the project's `saves/` folder,
 even if you launch from another folder. Git ignores these saves. You can
 choose another folder in the save dialog. If the project folder isn't
 available for saving, the dialog starts in your usual user save folder.
-**Load Game** still starts in your user save folder. To reopen a project
+**Load Saved Game** still starts in your user save folder. To reopen a project
 save, browse to the project's `saves/` folder. Existing files aren't moved.
 
 **Game Analysis** opens a separate, read-only window for completed HTN games
@@ -135,8 +135,7 @@ python run_headless_game.py --map 2 --players 3 --seed 124
 Optional setup modules are disabled unless explicitly requested:
 
 ```console
-python run_headless_game.py --map 1 --players 3 --seed 124 \
-  --mission-cards --emperors-favour
+python run_headless_game.py --map 1 --players 3 --seed 124 --mission-cards --emperors-favour
 ```
 
 Mission Cards are valid only on Map 1. Emperor's Favour may be enabled on any

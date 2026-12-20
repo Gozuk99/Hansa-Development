@@ -73,7 +73,6 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
             if rate:
                 bounds = pygame.Rect(city.x_pos, city.y_pos, city.width, city.height)
                 pygame.draw.rect(canvas, _HEAT_COLOR, bounds.inflate(8, 8), 2 + round(7 * rate))
-        count_text = f"{matching} matching games."
         summary = "Each city shows the share of matching games where a winner controlled it."
         if not rates:
             summary = "No cities were controlled by winners in the matching games."
@@ -86,14 +85,17 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         for _, route, share in rates:
             for post in board.routes[routes[route]].posts:
                 pygame.draw.circle(canvas, _HEAT_COLOR, post.pos, 18 + round(12 * share), 4)
-        count_text = f"{matching} matching games; {heat.total_events} {events}."
         summary = (
             f"Ring size shows each route’s share of all {events} on this board."
             if rates
             else f"No {events} in the matching games."
         )
+    count_text = f"{matching} of {len(archive.games)} verified games match this view"
+    if metric != "winner_cities":
+        count_text += f"; {heat.total_events} {events}"
+    count_text += "."
     if not matching:
-        summary = "No verified games match this board and filter."
+        summary = "No verified games match this view."
 
     footer = pygame.Rect(0, board.map_height, board.map_width, _FOOTER_HEIGHT)
     pygame.draw.rect(canvas, (34, 31, 30), footer)
@@ -105,8 +107,8 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         count_text,
         f"Average final score: {score}.",
         summary,
-        f"Excluded: {archive.excluded}; unfinished: {archive.unfinished}; "
-        f"duplicates: {archive.duplicates}.",
+        f"Skipped in full scan: {archive.excluded} other exclusions; "
+        f"{archive.unfinished} unfinished; {archive.duplicates} duplicates.",
     )
     if rates:
         ranked = sorted(rates, key=lambda item: (-item[2], item[1]))[:3]

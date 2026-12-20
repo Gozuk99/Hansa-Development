@@ -148,6 +148,7 @@ class DesktopHTNResumeTests(unittest.TestCase):
                         patch("notation.played_archive.save_played_game") as archive,
                     ):
                         loaded.export_completed_htn()
+                        self.assertEqual(loaded.htn_status, "No verified move history to export")
                         loaded.save_completed_for_learning()
                     picker.assert_not_called()
                     archive.assert_not_called()

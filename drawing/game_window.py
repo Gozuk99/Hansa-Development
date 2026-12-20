@@ -555,7 +555,7 @@ class GameWindow:
             self.htn_status = "HTN export requires a finished game"
             return
         if self._htn_actions is None:
-            self.htn_status = "Start a fresh standard game to export"
+            self.htn_status = "No verified move history to export"
             return
         try:
             text, _ = self._verified_completed_htn()
