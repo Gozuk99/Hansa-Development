@@ -408,6 +408,24 @@ class TrainingResultsChartTests(unittest.TestCase):
             DASHBOARD_SCRIPT,
         )
 
+    def test_fresh_tier_one_chart_keeps_zero_win_batches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            path.write_text(
+                "game#,batch#,run,map,player_count,winner_tier,tier_to_seat_assignments\n"
+                '1,2,evaluation_fresh,1,3,[3],"[1,3,5]"\n',
+                encoding="utf-8",
+            )
+            _, _, counts = read_results(path, 100)
+        entry = counts["fresh_evaluation_map_player_batches"][("1", "3", 2)]
+        self.assertEqual(entry["tier_games"][1], 1)
+        self.assertNotIn(1, entry["tier_wins"])
+        self.assertIn(
+            """return entry && entry.tierGames['1']
+            ? (entry.tierWins['1'] || 0)/entry.tierGames['1']*100 : null;""",
+            DASHBOARD_SCRIPT,
+        )
+
     def test_evaluation_movement_metrics_are_aggregated_and_charted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.csv"

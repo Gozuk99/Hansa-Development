@@ -11,6 +11,7 @@ import torch
 from drawing import drawing_utils
 
 from ai.observation_encoder import ObservationEncoder
+from ai.observation_schema import ObservationSchemaCompatibilityError
 from drawing.action_ui import action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import (
@@ -25,6 +26,7 @@ from drawing.game_window import GameWindow
 from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH
+from game.action_schema import ActionSchemaCompatibilityError
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
 from map_data.constants import COLOR_NAMES
@@ -672,6 +674,33 @@ class DrawingTests(unittest.TestCase):
         model = construct.return_value
         model.load_model.assert_called_once_with(expected)
         rank.assert_called_once_with(model, [1])
+
+    def test_human_suggestion_reports_incompatible_model_formats(self):
+        window = GameWindow.__new__(GameWindow)
+        window.game = GameConfiguration(map_num=1, seed=124).create_game()
+        window.suggestion_model = None
+        model_path = Path("hansa_nn_model.pth")
+
+        for error_type, expected in (
+            (ActionSchemaCompatibilityError, "AI model: incompatible move format."),
+            (ObservationSchemaCompatibilityError, "AI model: incompatible board format."),
+            (RuntimeError, "Suggested moves: model could not run"),
+        ):
+            with (
+                self.subTest(error=error_type),
+                patch("drawing.game_window.ai_model_path", return_value=model_path),
+                patch("drawing.game_window.HansaNN") as construct,
+                patch.object(window, "_rank_legal_actions") as rank,
+            ):
+                model = construct.return_value
+                model.load_model.side_effect = error_type("internal model details")
+                window.suggest_move([1])
+                model.load_model.assert_called_once_with(model_path)
+                rank.assert_not_called()
+                self.assertIsNone(window.suggestion_model)
+                self.assertEqual(window.suggestion[0], expected)
+                if error_type is not RuntimeError:
+                    self.assertEqual(window.suggestion[1], "Use a compatible playable model.")
 
     def test_human_suggestion_requires_checkpoint_and_stays_hidden_for_ai_or_finished(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
