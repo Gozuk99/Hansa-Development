@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
+from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from notation.setup import TILES, city_code
@@ -13,6 +14,7 @@ MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
+FIRST_UPGRADE_LABELS = ("Actions", "Bank", "Book", "Keys", "Privilege", "No upgrade", "Unknown")
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class CompletedGame:
     starter_markers: tuple[tuple[str, str], ...] | None = None  # Route, marker code.
     offered_tiles: tuple[str, ...] | None = None
     purchased_tiles: tuple[tuple[int, str], ...] | None = None  # HTN seat, tile code.
+    # HTN seat order: None in tuple means no upgrade; None for tuple means unavailable.
+    first_upgrades: tuple[str | None, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +172,52 @@ class GameArchive:
                 seats += len(game.final_scores)
         return total / seats if seats else None
 
+    def favour_acquisition_counts(self, query: GameFilter):
+        """Count offered, bought, first bought and winner-bought tiles across matching games."""
+        matching = unknown = 0
+        offered, bought, first, winners = Counter(), Counter(), Counter(), Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if (
+                game.offered_tiles is None
+                or game.purchased_tiles is None
+                or (game.purchased_tiles and not game.winner_seats)
+            ):
+                unknown += 1
+                continue
+            offered.update(game.offered_tiles)
+            if game.purchased_tiles:
+                first[game.purchased_tiles[0][1]] += 1
+            for seat, tile in game.purchased_tiles:
+                bought[tile] += 1
+                if seat in game.winner_seats:
+                    winners[tile] += 1
+        return matching, unknown, tuple(
+            (tile, offered[tile], bought[tile], first[tile], winners[tile]) for tile in TILES
+        )
+
+    def first_upgrade_counts(self, query: GameFilter):
+        """Count every seat in matching completed games, including no upgrade and unknown."""
+        matching = 0
+        counts = Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if game.first_upgrades is None or len(game.first_upgrades) != game.player_count:
+                counts["Unknown"] += game.player_count
+            else:
+                counts.update(
+                    "No upgrade" if ability is None else ability for ability in game.first_upgrades
+                )
+        return (
+            matching,
+            counts.total(),
+            tuple((label, counts[label]) for label in FIRST_UPGRADE_LABELS),
+        )
+
     def winner_city_rates(self, query: GameFilter):
         """Return matching games and city control rates, with a denominator per map."""
         games_by_map = Counter()
@@ -183,7 +233,29 @@ class GameArchive:
         )
 
 
-def _completed_facts(record, result):
+def _observe_first_upgrades(game, first_upgrades):
+    """Record the first actually advanced ability track for each engine seat."""
+    # Canonical archive replays start every track at index zero.
+    for index, player in enumerate(game.players):
+        if first_upgrades.get(index) is not None:
+            continue
+        advanced = [
+            ability
+            for ability, changed in (
+                ("Actions", player.actions_index != 0),
+                ("Bank", player.bank != BANK_MAX_VALUES[0]),
+                ("Book", player.book != BOOK_OF_KNOWLEDGE_MAX_VALUES[0]),
+                ("Keys", player.keys_index != 0),
+                ("Privilege", player.privilege != PRIVILEGE_COLORS[0]),
+            )
+            if changed
+        ]
+        first_upgrades[index] = (
+            None if not advanced else advanced[0] if len(advanced) == 1 else "Unknown"
+        )
+
+
+def _completed_facts(record, result, *, first_upgrades=None):
     game = result.game
     displacements = Counter()
     claims = Counter()
@@ -239,6 +311,13 @@ def _completed_facts(record, result):
         winner_first_routes=tuple(
             (seat, first_routes[seat], 1) for seat in sorted(winner_seats) if seat in first_routes
         ),
+        first_upgrades=(
+            tuple(
+                first_upgrades[index] for index in sorted(range(len(game.players)), key=result.seat)
+            )
+            if first_upgrades is not None and len(first_upgrades) == len(game.players)
+            else None
+        ),
     )
 
 
@@ -250,10 +329,18 @@ def _replay_key(record):
     headers["Markers"] = " ".join(sorted(headers["Markers"].split()))
     if "Favours" in headers:
         headers["Favours"] = " ".join(headers["Favours"].split())
+
+    def item_key(item):
+        text = item.text
+        # The replay translator strips optional whitespace inside response parentheses.
+        if text.startswith("("):
+            return text[:3] + text[3:-1].strip() + ")"
+        return text
+
     return (
         tuple(sorted(headers.items())),
         tuple(
-            (turn.number, turn.seat, tuple(item.text for item in turn.items))
+            (turn.number, turn.seat, tuple(item_key(item) for item in turn.items))
             for turn in record.turns
         ),
     )
@@ -355,7 +442,11 @@ def read_game_archive(
             # A valid game and an unsupported lookalike are not interchangeable.
             if record.profile is not None:
                 raise HTNError("Experimental replay profiles are not yet supported in analysis")
-            result = replay(record)
+            first_upgrades = {}
+            result = replay(
+                record,
+                after_item=lambda game, _item: _observe_first_upgrades(game, first_upgrades),
+            )
             key = _replay_key(record)
         except (OSError, UnicodeError, HTNError):
             excluded += 1
@@ -367,6 +458,6 @@ def read_game_archive(
         if not result.game.game_end:
             unfinished += 1
             continue
-        games.append(_completed_facts(record, result))
+        games.append(_completed_facts(record, result, first_upgrades=first_upgrades))
     report(len(files))
     return GameArchive(tuple(games), unfinished, excluded, duplicates)

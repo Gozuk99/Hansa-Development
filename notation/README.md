@@ -159,6 +159,21 @@ by each official winner, once per winner. Co-winners count separately; seats
 without a recorded ordinary placement/displacement do not contribute. Rings show
 the share of these first actions, not win probabilities or the effect of choosing
 a route. Forced responses and other board interactions are not counted in this view.
+**First upgrades** shows a table instead of a route heat map. It counts each seat's
+first completed ability upgrade, including marker-granted upgrades, across the
+matching games on the displayed map and player count. Each seat contributes
+once, including non-winners. **No upgrade** means a verified seat never advanced
+an ability; **Unknown** means the upgrade facts are unavailable or their first
+order is ambiguous. Shares use all matching seats as the denominator, not just
+those who upgraded.
+Choose a map analysis layer to return to the map.
+**Tile acquisition** shows each Favour tile's offered-game count, bought-game
+count, and buy percentage among games where it was offered. First counts games
+where the tile was bought first; Winners counts purchases by any official winner,
+including co-winners. Games with no purchase are included when the tile was
+available. An unoffered tile has no buy percentage, and unavailable tile facts
+are reported separately. These descriptive counts do not establish that a tile
+causes wins.
 The footer also shows the average final score per player for the displayed
 board and all active filters. Switching layers or changing filters does
 not rescan the folder.
