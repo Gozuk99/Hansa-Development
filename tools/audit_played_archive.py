@@ -24,7 +24,11 @@ from game.invariants import validate_game  # noqa: E402
 from notation.export_base import _public_outcome, export_base_game  # noqa: E402
 from notation.export_favours import set_initial_favours  # noqa: E402
 from notation.htn import parse  # noqa: E402
-from notation.recorded_action import apply_recorded_action, valid_recorded_action  # noqa: E402
+from notation.recorded_action import (  # noqa: E402
+    apply_recorded_action,
+    is_recorded_green_city_skip,
+    valid_recorded_action,
+)
 from notation.replay import replay  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import PRACTICE_ROOT  # noqa: E402
@@ -134,6 +138,11 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
     selected_seats = set(humans) & portable_outcome[1]
     decisions = []
     for index in record.action_trace:
+        if is_recorded_green_city_skip(game, index):
+            # The desktop-only Skip has no corresponding model training choice.
+            apply_recorded_action(game, index)
+            validate_game(game)
+            continue
         if type(index) is not int:
             # An exact human Income choice has no AI label. Keep its board changes.
             if portable.seat(game.active_player) not in humans:

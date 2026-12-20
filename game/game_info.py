@@ -330,6 +330,18 @@ class Game:
             raise InvalidActionError(f"Structured action is not legal: {action!r}")
         execute_action(self, action, block_payment=block_payment)
 
+    @property
+    def green_city_bonus_active(self):
+        return self.waiting_for_bm_green_city and self.turn_phase is TurnPhase.BONUS_MARKER_CHOICE
+
+    def decline_green_city_bonus(self):
+        # Skipping the optional green office is not a model action.
+        if not self.green_city_bonus_active:
+            raise InvalidActionError("No green-city bonus to skip")
+        self.waiting_for_bm_green_city = False
+        self.complete_deferred_game_end_if_ready()
+        self.switch_player_if_needed()
+
     def apply_ai_action(self, action_index):
         """Decode and execute one action from the 768-entry AI schema."""
         try:

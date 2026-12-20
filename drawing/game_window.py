@@ -21,14 +21,17 @@ from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.action_schema import (
+    GREEN_CITY_SLOT_START,
     ROUTE_COMPLETE_SLOT,
     ROUTE_OFFICE_SLOT_START,
     ROUTE_OUTCOME_SLOT_START,
     TILE_SLOT_BY_TYPE,
+    green_city_catalogue,
 )
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
+from notation.recorded_action import GREEN_CITY_SKIP_INDEX, is_recorded_green_city_skip
 from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
@@ -78,6 +81,7 @@ class GameWindow:
         self.last_outlook = None
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
+        self.compact_suggestion_font = pygame.font.Font(None, 16)
         self.observation_encoder = ObservationEncoder()
         self.rng = random.Random()
         saved_rng_state = getattr(game, "_saved_controller_rng_state", None)
@@ -107,7 +111,10 @@ class GameWindow:
         self.score_panel_seat = 0
 
     def _apply_action(self, index):
-        self.game.apply_action(index)
+        if is_recorded_green_city_skip(self.game, index):
+            self.game.decline_green_city_bonus()
+        else:
+            self.game.apply_action(index)
         self._record_action(index)
 
     def _record_action(self, event):
@@ -121,7 +128,16 @@ class GameWindow:
         return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
-        return [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
+        indices = [index for index, enabled in enumerate(self.game.ai_action_mask()) if enabled]
+        if not self.game.green_city_bonus_active:
+            return indices
+        catalogue = green_city_catalogue(self.game.selected_map.cities)
+        return [
+            index
+            for index in indices
+            if isinstance(action := DEFAULT_ACTION_CODEC.decode(index), CityInteraction)
+            and catalogue[action.city_interaction_slot - GREEN_CITY_SLOT_START][1] == "square"
+        ] + [GREEN_CITY_SKIP_INDEX]
 
     def draw_turn_panel(self, actions):
         panel = pygame.Rect(self.game.selected_map.map_width + 810, 10, 280, 488)
@@ -172,13 +188,7 @@ class GameWindow:
             pygame.draw.rect(self.screen, (70, 110, 75), self.suggest_rect, border_radius=5)
             label = self.font.render("Suggest Move", True, (255, 255, 255))
             self.screen.blit(label, label.get_rect(center=self.suggest_rect.center))
-            if self.suggestion:
-                for row, line in enumerate(self.suggestion):
-                    status = fit_text(self.font, line, panel.width - 20)
-                    self.screen.blit(
-                        self.font.render(status, True, (30, 25, 20)),
-                        (panel.x + 10, panel.y + 326 + row * 18),
-                    )
+            self.draw_suggestions(panel)
 
         self.practice_rect = pygame.Rect(0, 0, 0, 0)
         if (
@@ -220,6 +230,31 @@ class GameWindow:
         self.draw_context_choices(
             panel, actions if control.is_human and not self.income_picker.is_open else ()
         )
+
+    def draw_suggestions(self, panel):
+        width = panel.width - 20
+        font = self.font
+        lines = self.suggestion
+        spacing = 18
+        if any(" · " in line and font.size(line)[0] > width for line in lines):
+            # Three suggestions can each use two compact lines between the choices and Save.
+            font = self.compact_suggestion_font
+            spacing = 11
+            lines = tuple(
+                part
+                for line in lines
+                for part in (
+                    line.split(" · ", 1)
+                    if " · " in line and font.size(line)[0] > width
+                    else (line,)
+                )
+            )
+        for row, line in enumerate(lines):
+            status = fit_text(font, line, width)
+            self.screen.blit(
+                font.render(status, True, (30, 25, 20)),
+                (panel.x + 10, panel.y + 326 + row * spacing),
+            )
 
     def draw_context_choices(self, panel, actions):
         self.choice_rects.clear()
@@ -342,7 +377,13 @@ class GameWindow:
             scores = (output.q_values if hasattr(output, "q_values") else output).squeeze(0)
         return [(index, float(scores[index])) for index in legal_actions]
 
+    def _model_actions(self, legal_actions):
+        if self.game.green_city_bonus_active:
+            return [action for action in legal_actions if action != GREEN_CITY_SKIP_INDEX]
+        return legal_actions
+
     def choose_ai_action(self, legal_actions):
+        legal_actions = self._model_actions(legal_actions)
         if self.game.ai_model is None:
             raise RuntimeError("The game has no shared AI model")
         return choose_ranked_ai_action(
@@ -354,6 +395,7 @@ class GameWindow:
         )
 
     def suggest_move(self, legal_actions):
+        legal_actions = self._model_actions(legal_actions)
         if (
             not legal_actions
             or self.game.game_end
@@ -557,6 +599,9 @@ class GameWindow:
                 if rect.collidepoint(position) and action in legal_actions:
                     return action
 
+        if self.game.green_city_bonus_active:
+            return self._city_action_for_click(position, button, legal_actions)
+
         if button == 1 and self.game.turn_phase == TurnPhase.ACTIONS:
             upgrade_action = self._upgrade_action_for_click(position, legal_actions)
             if upgrade_action is not None:
@@ -610,6 +655,17 @@ class GameWindow:
             ),
             None,
         )
+        if self.game.green_city_bonus_active:
+            if button == 1 and clicked_city is not None:
+                for slot, (city, shape) in enumerate(
+                    green_city_catalogue(self.game.selected_map.cities)
+                ):
+                    if city is clicked_city and shape == "square":
+                        action = DEFAULT_ACTION_CODEC.encode(
+                            CityInteraction(GREEN_CITY_SLOT_START + slot)
+                        )
+                        return action if action in legal_actions else None
+            return None
         if clicked_city is not None:
             route_actions = {}
             for route in clicked_city.routes:
@@ -742,6 +798,9 @@ class GameWindow:
         running = True
         while running:
             actions = self.legal_actions()
+            if actions == [GREEN_CITY_SKIP_INDEX] and self.game.green_city_bonus_active:
+                self._apply_action(GREEN_CITY_SKIP_INDEX)
+                actions = self.legal_actions()
             control = getattr(self.acting_player, "control", PlayerControl.HUMAN)
             self.screen.fill(TAN)
             self.layout = redraw_window(self.screen, self.game, actions)
