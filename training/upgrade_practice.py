@@ -32,11 +32,15 @@ def available_upgrade_claims(game, legal):
             continue
         attribute = upgrade.lower()
         trial = deepcopy(game)
-        before = getattr(trial.players[seat], attribute)
+        player = trial.players[seat]
+        before = getattr(player, attribute)
+        before_index = player.keys_index if upgrade == "Keys" else None
         trial.apply_ai_action(index)
-        after = getattr(trial.players[seat], attribute)
-        if before != after:
-            yield {
+        after = getattr(player, attribute)
+        after_index = player.keys_index if upgrade == "Keys" else None
+        # Consecutive Keys spaces both have a 2x multiplier.
+        if before != after or before_index != after_index:
+            claim = {
                 "seat": seat + 1,
                 "route": [city.name for city in route.cities],
                 "upgrade": upgrade,
@@ -44,6 +48,10 @@ def available_upgrade_claims(game, legal):
                 "before": before,
                 "after": after,
             }
+            if upgrade == "Keys":
+                claim["before_track_index"] = before_index
+                claim["after_track_index"] = after_index
+            yield claim
 
 
 def upgrade_practice_positions(map_num, players, *, seed, count):
