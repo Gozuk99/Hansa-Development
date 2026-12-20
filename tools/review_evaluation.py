@@ -13,6 +13,8 @@ if str(ROOT) not in sys.path:
 
 from drawing.action_ui import action_label  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
+from game.action_schema import ROUTE_OFFICE_SLOT_START, ROUTE_OUTCOME_SLOT_START  # noqa: E402
+from game.score_details import score_details  # noqa: E402
 from game.structured_actions import ControlInteraction, PostInteraction, RouteInteraction  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from notation.review import suggestions  # noqa: E402
@@ -169,6 +171,66 @@ def summarize(path):
     }
 
 
+def _claim_kind(route, slot):
+    if ROUTE_OFFICE_SLOT_START <= slot < ROUTE_OUTCOME_SLOT_START:
+        return "office"
+    if slot >= ROUTE_OUTCOME_SLOT_START:
+        if any("SpecialPrestigePoints" in city.upgrade_city_type for city in route.cities):
+            return "other"
+        return "upgrade"
+    return "other"
+
+
+def summarize_claim_choices(path):
+    """Count only paid claims where the claimed route offered both reward kinds."""
+    try:
+        with redirect_stdout(sys.stderr):
+            record, game = load_evaluation_record(path, restore_ai_model=False)
+            reason = record["completion_reason"]
+            if reason == "action_limit":
+                replay_record(record, game, emit=None)
+                return {"status": "unfinished", "completion_reason": reason}
+
+            counts = [{"office": 0, "upgrade": 0, "other": 0} for _player in game.players]
+
+            def observe(step, position):
+                if position.turn_phase is not TurnPhase.ACTIONS:
+                    return
+                action = DEFAULT_ACTION_CODEC.decode(record["action_trace"][step])
+                if not isinstance(action, RouteInteraction):
+                    return
+                route = position.selected_map.routes[action.route_slot]
+                kinds = {
+                    _claim_kind(route, choice.interaction_slot)
+                    for choice in position.get_legal_actions()
+                    if isinstance(choice, RouteInteraction)
+                    and choice.route_slot == action.route_slot
+                }
+                if {"office", "upgrade"} <= kinds:
+                    chosen = _claim_kind(route, action.interaction_slot)
+                    counts[position.current_player_index][chosen] += 1
+
+            replay_record(record, game, emit=None, before_interaction=observe)
+    except (EOFError, OSError, ValueError) as error:
+        return {"status": "unsupported", "reason": str(error)}
+    return {
+        "status": "completed",
+        "completion_reason": reason,
+        "map": game.map_num,
+        "player_count": len(game.players),
+        "by_seat": [
+            {
+                "seat": player.order,
+                "claims_with_office_and_upgrade": sum(choices.values()),
+                "chosen": choices,
+                "city_control_points": score.categories["City Control Points"],
+                "largest_network_points": score.categories["Largest Network Points"],
+            }
+            for player, choices, score in zip(game.players, counts, score_details(game))
+        ],
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("record", type=Path, help="Trusted local game-*.json.gz")
@@ -178,11 +240,22 @@ def main(argv=None):
         action="store_true",
         help="Count observed turns and exact repeats, rather than listing every interaction",
     )
+    parser.add_argument(
+        "--claim-summary",
+        action="store_true",
+        help="Count office-versus-upgrade choices on claimed routes in a completed game",
+    )
     parser.add_argument("--top", type=int, default=0, help="Show N legal next choices")
     parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top must be nonnegative")
+    if args.claim_summary:
+        if args.summary or args.step is not None or args.top:
+            parser.error("--claim-summary cannot be combined with --summary, --step or --top")
+        result = summarize_claim_choices(args.record)
+        print(json.dumps(result, indent=2))
+        return 1 if result["status"] == "unsupported" else 0
     if args.summary:
         if args.step is not None or args.top:
             parser.error("--summary cannot be combined with --step or --top")
