@@ -126,6 +126,16 @@ completed archived games. If none completed, there is no rate. The report does
 not count games for which no replay was saved, or establish that every starting
 position offered a two-action win.
 
+For a pinned synthetic endgame suite, see [the holdout preparation guide](rl/prepare-evaluation-holdout.md).
+Pass its manifest and fingerprint with `--manifest` and `--suite-sha256`.
+The locked batch includes a breakdown by the intended ending condition in
+the manifest, not the actual trigger achieved in the replay. Older manifests
+without this label are grouped as `unknown`. Each group has a completed-game
+denominator, misses, conversions and unfinished games; its rate is absent
+if any of its games are unfinished. The overall locked rate remains absent
+if any game in the batch is unfinished. A different legal winning sequence
+still qualifies for conversion.
+
 The test suite also checks two cases around a close finish. A route claim can
 give a rival a point and still win on the game’s tiebreak. A green-city follow-up
 is free but must resolve before a game can be counted as finished.

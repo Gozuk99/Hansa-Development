@@ -147,6 +147,17 @@ limits scoring to the latest eligible positions in each archive. It does not
 rescore positions or replace existing captures. If the review folder is
 already full, no new positions are saved.
 
+Use `--max-new-per-archive 3` with `--save-close-steps` to retain at most
+three new captures from each exact source archive (identified by its SHA-256)
+in this invocation, including byte-identical copies of an archive. The
+default has no separate per-archive save limit. This does not alter the
+`--max-inputs` scoring limit or the total stored `--max-states` limit. With
+`--prefer-closest`, the new-save cap applies after sorting. Repeated positions
+still update encounter counts without consuming a new-save allowance.
+The report's `archive_cap_skipped` counts otherwise eligible new captures
+skipped only by this extra limit; `cap_skipped` still counts the total-storage
+limit. Existing captures remain unchanged apart from eligible encounter counts.
+
 Duplicate positions keep the source and move from their first capture. The
 batch review command uses the fixed review folder above; pointing it at the
 same position in a different replay does not replace its source.
