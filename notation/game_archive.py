@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
+from game.action_schema import PRESTIGE_VALUES
 from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from notation.htn import HTNError, parse
 from notation.replay import replay
@@ -34,6 +35,11 @@ class CompletedGame:
     purchased_tiles: tuple[tuple[int, str], ...] | None = None  # HTN seat, tile code.
     # HTN seat order: None in tuple means no upgrade; None for tuple means unavailable.
     first_upgrades: tuple[str | None, ...] | None = None
+    # HTN seat, turn, route, acquired marker type; None means unavailable.
+    marker_acquisitions: tuple[tuple[int, int, str, str], ...] | None = None
+    winner_office_cities: tuple[str, ...] | None = None
+    # HTN seat, turn, route, special prestige VP; None means unavailable.
+    prestige_claims: tuple[tuple[int, int, str, int], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,15 @@ class RouteActivity:
 
 
 @dataclass(frozen=True)
+class MarkerAcquisitionStats:
+    matching_games: int
+    unknown_games: int
+    total_events: int
+    winner_events: int
+    counts: tuple[tuple[int, str, str, int, int], ...]  # Map, route, marker, total, winner.
+
+
+@dataclass(frozen=True)
 class GameArchive:
     games: tuple[CompletedGame, ...]
     unfinished: int
@@ -171,6 +186,53 @@ class GameArchive:
                 total += sum(game.final_scores)
                 seats += len(game.final_scores)
         return total / seats if seats else None
+
+    def marker_acquisition_counts(self, query: GameFilter) -> MarkerAcquisitionStats:
+        """Count ordinary marker acquisitions per route and type, and by official winners."""
+        matching = unknown = 0
+        counts, winner_counts = Counter(), Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if game.marker_acquisitions is None or (
+                game.marker_acquisitions and not game.winner_seats
+            ):
+                unknown += 1
+                continue
+            for seat, _turn, route, marker in game.marker_acquisitions:
+                key = (game.map_num, route, marker)
+                counts[key] += 1
+                if seat in game.winner_seats:
+                    winner_counts[key] += 1
+        return MarkerAcquisitionStats(
+            matching,
+            unknown,
+            counts.total(),
+            winner_counts.total(),
+            tuple((*key, count, winner_counts[key]) for key, count in sorted(counts.items())),
+        )
+
+    def prestige_claim_counts(self, query: GameFilter):
+        """Count games claiming each special prestige box, including claims by winners."""
+        matching = unknown = 0
+        counts, winners = Counter(), Counter()
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if game.prestige_claims is None or (game.prestige_claims and not game.winner_seats):
+                unknown += 1
+                continue
+            for seat, _turn, _route, value in game.prestige_claims:
+                counts[value] += 1
+                if seat in game.winner_seats:
+                    winners[value] += 1
+        return (
+            matching,
+            unknown,
+            tuple((value, counts[value], winners[value]) for value in PRESTIGE_VALUES),
+        )
 
     def favour_acquisition_counts(self, query: GameFilter):
         """Count offered, bought, first bought and winner-bought tiles across matching games."""
@@ -224,17 +286,32 @@ class GameArchive:
 
     def winner_city_rates(self, query: GameFilter):
         """Return matching games and city control rates, with a denominator per map."""
+        matching, _, rates = self._winner_city_rates(query, "winner_cities")
+        return matching, rates
+
+    def winner_office_rates(self, query: GameFilter):
+        """Share of verified games where a winner owns at least one office in each city."""
+        return self._winner_city_rates(query, "winner_office_cities")
+
+    def _winner_city_rates(self, query, field):
+        unknown = 0
         games_by_map = Counter()
         city_counts = Counter()
         for game in self.games:
-            if query.matches(game):
-                games_by_map[game.map_num] += 1
-                for city in game.winner_cities:
-                    city_counts[game.map_num, city] += 1
-        return games_by_map.total(), tuple(
+            if not query.matches(game):
+                continue
+            cities = getattr(game, field)
+            if cities is None:
+                unknown += 1
+                continue
+            games_by_map[game.map_num] += 1
+            for city in cities:
+                city_counts[game.map_num, city] += 1
+        rates = tuple(
             (map_num, city, count / games_by_map[map_num])
             for (map_num, city), count in sorted(city_counts.items())
         )
+        return games_by_map.total() + unknown, unknown, rates
 
 
 def _observe_first_upgrades(game, first_upgrades):
@@ -259,12 +336,25 @@ def _observe_first_upgrades(game, first_upgrades):
         )
 
 
-def _completed_facts(record, result, *, first_upgrades=None):
+def _observe_marker_acquisitions(game, item, start_seat, seen, acquisitions):
+    """Find actual markers received by the route claimant, not the replacement draw."""
+    parts = item.text.split()
+    if parts[0] != "C":
+        return
+    player = game.players[(item.seat - start_seat) % len(game.players)]
+    for marker in (*player.bonus_markers, *player.used_bonus_markers):
+        if marker not in seen:
+            seen.add(marker)
+            acquisitions.append((item.seat, item.turn, parts[1], marker.type))
+
+
+def _completed_facts(record, result, *, first_upgrades=None, marker_acquisitions=None):
     game = result.game
     displacements = Counter()
     claims = Counter()
     first_routes = {}
     purchased_tiles = []
+    prestige_claims = []
     for turn in record.turns:
         for item in turn.items:
             parts = item.text.split()
@@ -274,12 +364,28 @@ def _completed_facts(record, result, *, first_upgrades=None):
                 displacements[turn.seat, parts[1].partition(".")[0]] += 1
             elif parts[0] == "C":
                 claims[turn.seat, parts[1]] += 1
+                reward = next((part for part in parts[2:] if part.startswith("$")), None)
+                if reward:
+                    value = PRESTIGE_VALUES[int(reward[1:]) - 1]
+                    prestige_claims.append((turn.seat, turn.number, parts[1], value))
             elif parts[0] == "F":
                 purchased_tiles.append((turn.seat, parts[1][:2]))
     winners = game.end_the_game()
     winner_seats = tuple(
         result.seat(index) for index, player in enumerate(game.players) if player in winners
     )
+    acquisitions = tuple(marker_acquisitions) if marker_acquisitions is not None else None
+    prestige = game.selected_map.specialprestigepoints
+    verified_prestige = None
+    if prestige is not None:
+        owners = {
+            (result.seat(game.players.index(box["owner"])), box["value"])
+            for box in prestige.circle_data
+            if box["owner"] is not None
+        }
+        recorded = {(seat, value) for seat, _, _, value in prestige_claims}
+        if recorded == owners and len(recorded) == len(prestige_claims):
+            verified_prestige = tuple(prestige_claims)
     return CompletedGame(
         game.map_num,
         len(game.players),
@@ -293,7 +399,15 @@ def _completed_facts(record, result, *, first_upgrades=None):
                 if city.determine_controller() in winners
             )
         ),
+        winner_office_cities=tuple(
+            sorted(
+                city_code(city)
+                for city in game.selected_map.cities
+                if any(office.controller in winners for office in city.offices)
+            )
+        ),
         ending_seat=record.turns[-1].seat,
+        prestige_claims=verified_prestige,
         starter_markers=tuple(
             sorted(
                 (route, marker[:2])
@@ -315,6 +429,7 @@ def _completed_facts(record, result, *, first_upgrades=None):
         winner_first_routes=tuple(
             (seat, first_routes[seat], 1) for seat in sorted(winner_seats) if seat in first_routes
         ),
+        marker_acquisitions=acquisitions,
         first_upgrades=(
             tuple(
                 first_upgrades[index] for index in sorted(range(len(game.players)), key=result.seat)
@@ -447,10 +562,17 @@ def read_game_archive(
             if record.profile is not None:
                 raise HTNError("Experimental replay profiles are not yet supported in analysis")
             first_upgrades = {}
-            result = replay(
-                record,
-                after_item=lambda game, _item: _observe_first_upgrades(game, first_upgrades),
-            )
+            marker_acquisitions = []
+            seen_markers = set()
+            start_seat = record.headers.get("StartSeat", "1")
+
+            def observe(game, item):
+                _observe_first_upgrades(game, first_upgrades)
+                _observe_marker_acquisitions(
+                    game, item, int(start_seat), seen_markers, marker_acquisitions
+                )
+
+            result = replay(record, after_item=observe)
             key = _replay_key(record)
         except (OSError, UnicodeError, HTNError):
             excluded += 1
@@ -462,6 +584,22 @@ def read_game_archive(
         if not result.game.game_end:
             unfinished += 1
             continue
-        games.append(_completed_facts(record, result, first_upgrades=first_upgrades))
+        final_markers = {
+            marker
+            for player in result.game.players
+            for marker in (*player.bonus_markers, *player.used_bonus_markers)
+        }
+        games.append(
+            _completed_facts(
+                record,
+                result,
+                first_upgrades=first_upgrades,
+                marker_acquisitions=(
+                    marker_acquisitions
+                    if first_upgrades and seen_markers == final_markers
+                    else None
+                ),
+            )
+        )
     report(len(files))
     return GameArchive(tuple(games), unfinished, excluded, duplicates)
