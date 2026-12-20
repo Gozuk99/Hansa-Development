@@ -234,7 +234,6 @@ class DrawingTests(unittest.TestCase):
                     seed=124,
                 ).create_game()
                 window = GameWindow(game)
-                self.assertFalse(window.show_score_panel)
                 with patch.object(game, "get_mission_card_points", side_effect=AssertionError):
                     before = window.score_panel_lines()
                     self.assertIn("Mission points excluded", before)
@@ -245,16 +244,22 @@ class DrawingTests(unittest.TestCase):
                     self.assertNotEqual(before, after)
                     self.assertIn("  Initial Points: 3", after)
                     window.draw_score_panel()
-                    window.show_score_panel = True
                     with patch("pygame.draw.rect", wraps=pygame.draw.rect) as draw_rect:
                         window.draw_score_panel()
                     panel = draw_rect.call_args_list[0].args[2]
                     self.assertLessEqual(panel.bottom, window.height)
                     window.score_panel_seat = count - 1
                     selected = window.score_panel_lines()
-                    self.assertIn(f"Details: Player {count} (keys 1–{count})", selected)
+                    self.assertTrue(
+                        any(line.startswith(f"Details: Player {count} · ") for line in selected)
+                    )
                     self.assertNotIn("  Initial Points: 3", selected)
-                    self.assertIn("Player 1: 3", selected)
+                    self.assertTrue(
+                        any(
+                            line.startswith("Player 1 · ") and line.endswith(": 3")
+                            for line in selected
+                        )
+                    )
 
     def test_turn_panel_shows_unclipped_city_help_and_long_prompt_on_each_map(self):
         pygame.display.init()
@@ -300,7 +305,7 @@ class DrawingTests(unittest.TestCase):
                     10 + 66 + font.get_linesize() + font.get_height() + 1, first_choice.top
                 )
                 self.assertLess(first_choice.bottom, window.save_rect.top)
-                self.assertLess(window.save_rect.bottom, window.suggest_rect.top)
+                self.assertLess(window.save_rect.bottom, window.practice_rect.top)
                 self.assertLessEqual(game.selected_map.map_width + 1090, window.screen.get_width())
                 self.assertTrue(
                     window.display.window.get_rect().contains(window.display.presentation_rect())
@@ -324,21 +329,49 @@ class DrawingTests(unittest.TestCase):
             ],
         ):
             window.run()
-        self.assertFalse(window.show_score_panel)
         self.assertEqual(window.score_panel_seat, 1)
         self.assertEqual(window.game.current_player.actions_remaining, before)
 
-    def test_view_cycle_leaves_game_state_unchanged(self):
+    def test_score_rows_select_players_with_mouse_at_normal_and_narrow_sizes(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
-        window = GameWindow(GameConfiguration(seed=124).create_game())
-        self.addCleanup(window.live_rollouts.close)
-        before = window.legal_actions()
-        self.assertEqual(window.evaluation_mode(), 0)
-        for state in ((True, True), (False, False), (True, False), (False, True)):
-            window.cycle_evaluation_mode()
-            self.assertEqual((window.show_score_panel, window.show_outlook), state)
-        self.assertEqual(window.legal_actions(), before)
+        for finished, size in ((False, (1600, 900)), (True, (640, 480))):
+            with self.subTest(finished=finished, size=size):
+                if finished:
+                    _, game = completed_rotation_game()
+                else:
+                    game = GameConfiguration(seed=124).create_game()
+                window = GameWindow(game)
+                window.clock = Mock()
+                window.display.resize(size)
+                window.draw_score_panel()
+                area = window.display.presentation_rect()
+                logical_width, logical_height = window.display.logical_size
+                # At game end click the paired outlook row, not the seat-ordered row.
+                rows = window.score_rows[len(game.players) :] if finished else window.score_rows
+                rect, _ = next((rect, seat) for rect, seat in rows if seat == 1)
+                point = (
+                    area.x + round((rect.centerx + WIN_ODDS_WIDTH) * area.width / logical_width),
+                    area.y + round(rect.centery * area.height / logical_height),
+                )
+                self.assertTrue(rect.collidepoint(window.map_position(point)))
+                before = game.current_player.actions_remaining
+                font = Mock(wraps=window.font)
+                window.font = font
+                with patch(
+                    "pygame.event.get",
+                    side_effect=[
+                        [pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)],
+                        [pygame.event.Event(pygame.QUIT)],
+                    ],
+                ):
+                    window.run()
+                self.assertEqual(window.score_panel_seat, 1)
+                self.assertEqual(game.current_player.actions_remaining, before)
+                self.assertIn(
+                    "Details: Player 2 · Blue",
+                    [call.args[0] for call in font.render.call_args_list],
+                )
 
     def test_extra_context_choices_page_with_mouse_and_do_not_list_board_posts(self):
         pygame.display.init()
@@ -394,7 +427,13 @@ class DrawingTests(unittest.TestCase):
         with patch.object(game, "projected_score_breakdown", side_effect=AssertionError):
             lines = window.score_panel_lines()
         self.assertEqual(
-            lines[:4], ["Official final scores", "Player 1: 21", "Player 2: 22", "Player 3: 23"]
+            lines[:4],
+            [
+                "Official final scores",
+                "Player 1 · Green: 21",
+                "Player 2 · Blue: 22",
+                "Player 3 · Purple: 23",
+            ],
         )
         self.assertIn("  Mission City Points: 2", lines)
 
@@ -419,7 +458,6 @@ class DrawingTests(unittest.TestCase):
         ):
             with self.subTest(finished=game.game_end):
                 window = GameWindow(game)
-                window.show_outlook = False
                 pygame.event.clear()
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
                 with (
@@ -494,7 +532,7 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(
             window.suggestion,
             (
-                "Model preference (not win odds)",
+                "Suggested moves (not win odds)",
                 "62.2%: Suggested legal move",
                 "37.8%: Suggested legal move",
             ),
@@ -511,15 +549,10 @@ class DrawingTests(unittest.TestCase):
         window.display.resize(window.display.logical_size)
         window.suggestion_model = object()
         legal = window.legal_actions()
-        window.draw_turn_panel(legal)
-        x, y = window.suggest_rect.center
         # Three equivalent Groningen–Emden posts average 10. Three other legal
         # choices include one equal score and one finite score below the display.
         ranked = {0: 9.0, 1: 11.0, 2: 10.0, 3: 10.0, 7: 0.0, 9: 0.0, 12: float("inf")}
         pygame.event.clear()
-        pygame.event.post(
-            pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(x + WIN_ODDS_WIDTH, y))
-        )
         pygame.event.post(pygame.event.Event(pygame.QUIT))
         rng = window.rng.getstate()
         remaining = game.current_player.actions_remaining
@@ -542,28 +575,39 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(game.current_player.actions_remaining, remaining)
         with patch.object(window, "_rank_legal_actions", return_value=[(0, float("inf"))]):
             window.suggest_move((0,))
-        self.assertEqual(window.suggestion, ("No finite suggestion scores",))
+        self.assertEqual(window.suggestion, ("Suggested moves: no finite scores",))
 
-    def test_suggestion_click_and_score_panel_do_not_overlap(self):
+    def test_suggestions_refresh_only_after_a_move_in_the_window(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
-        window = GameWindow(GameConfiguration(seed=124).create_game())
-        window.clock = Mock()  # Scripted events do not need real-time frame pacing.
+        game = GameConfiguration(seed=124).create_game()
+        window = GameWindow(game)
+        window.clock = Mock()
         window.suggestion_model = object()
-        legal = window.legal_actions()
-        window.draw_turn_panel(legal)
-        point = window.suggest_rect.center
-        before = window.game.current_player.actions_remaining
+        window.draw_turn_panel(window.legal_actions())
+        window.draw_score_panel()
+        post = game.selected_map.routes[0].posts[0]
+
+        def click(point):
+            return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)
+
         with (
             patch(
                 "pygame.event.get",
                 side_effect=[
-                    [pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=point)],
-                    [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p)],
+                    [click(window.score_rows[1][0].center)],
+                    [pygame.event.Event(pygame.VIDEORESIZE, size=(800, 600))],
+                    [click(window.save_rect.center)],
+                    [click(post.pos)],
                     [pygame.event.Event(pygame.QUIT)],
                 ],
             ),
-            patch.object(window, "_rank_legal_actions", return_value=[(a, 0.0) for a in legal]),
+            patch.object(window, "save_current_game") as save,
+            patch.object(
+                window,
+                "_rank_legal_actions",
+                side_effect=lambda _model, legal: [(action, 0.0) for action in legal],
+            ) as rank,
             patch.object(
                 window.display,
                 "to_logical",
@@ -571,21 +615,12 @@ class DrawingTests(unittest.TestCase):
             ),
         ):
             window.run()
-        self.assertTrue(window.show_score_panel)
-        self.assertEqual(len(window.suggestion), 4)
-        self.assertEqual(window.game.current_player.actions_remaining, before)
-        self.assertEqual(window.choice_rects, {})
-        self.assertLess(10 + 326 + 3 * 18 + window.font.get_linesize(), 508)
-        with patch(
-            "pygame.event.get",
-            return_value=[
-                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-                pygame.event.Event(pygame.QUIT),
-            ],
-        ):
-            window.run()
-        self.assertEqual(len(window.suggestion), 4)
-        self.assertEqual(window.game.current_player.actions_remaining, before)
+        save.assert_called_once_with()
+        self.assertEqual(rank.call_count, 2)
+        self.assertEqual(window.score_panel_seat, 1)
+        self.assertIs(post.owner, game.current_player)
+        self.assertEqual(game.current_player.actions_remaining, 1)
+        self.assertTrue(window.suggestion)
 
     def test_suggestion_keeps_long_action_and_exact_route_visible(self):
         pygame.display.init()
@@ -648,7 +683,13 @@ class DrawingTests(unittest.TestCase):
             patch("drawing.game_window.HansaNN") as model,
         ):
             window.suggest_move([1])
-            self.assertEqual(window.suggestion, ("Install trusted hansa_nn_model.pth",))
+            self.assertEqual(
+                window.suggestion,
+                (
+                    "Suggested moves unavailable",
+                    "Add hansa_nn_model.pth to Hansa.",
+                ),
+            )
             game.current_player.control = PlayerControl.EASY
             window.suggest_move([1])
             game.current_player.control = PlayerControl.HUMAN

@@ -104,16 +104,11 @@ class WinOddsTests(TestCase):
         self.assertEqual(tuple(canvas.get_at((1, half - 1)))[:3], game.players[1].color)
         self.assertEqual(tuple(canvas.get_at((1, half)))[:3], game.players[0].color)
 
-    def test_score_only_does_not_render_postgame_outlook(self):
+    def test_completed_game_pairs_score_panel_with_postgame_outlook(self):
         game = GameConfiguration(seed=101).create_game()
         window = GameWindow(game)
         game.game_end = True
-        window.show_score_panel = True
         with patch("drawing.game_window.draw_outlook_review") as review:
-            window.show_outlook = False
-            window.draw_score_panel()
-            review.assert_not_called()
-            window.show_outlook = True
             window.draw_score_panel()
             review.assert_called_once()
             self.assertIs(review.call_args.args[0], window.screen)
