@@ -29,6 +29,7 @@ from tools.capture_close_calls import (
     main,
     run,
     scan_evaluations,
+    save_evaluation_close_calls,
 )
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
@@ -923,6 +924,61 @@ class CaptureCloseCallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Evaluation or unverified capture"):
                 trusted_close_call_input(metadata.with_name("position.hansa"))
             self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_prioritized_batch_capture_prefers_top_two_gap_and_later_ties(self):
+        witness = deepcopy(_score_witness())
+        for gaps, max_inputs in (((0.5, 0.1), 2), ((0.1, 0.1), 2), ((0.5, 0.1), 1)):
+            with (
+                self.subTest(gaps=gaps, max_inputs=max_inputs),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                archive = self._archive(root, witness.game, witness.action_indices)
+                duplicate = archive.with_name("copy-" + archive.name)
+                duplicate.write_bytes(archive.read_bytes())
+                model = FrozenQ(witness.game)
+                model.output.fill_(0)
+                options = self.args(
+                    root,
+                    [],
+                    prefer_closest=True,
+                    max_states=1,
+                    max_inputs=max_inputs,
+                    evaluation_record=[archive, duplicate],
+                )
+                # Every scanned game has the same two eligible steps. At top=3,
+                # step one has a wider top-three span but the tighter top-two gap.
+                values = iter(list(zip(gaps[-max_inputs:], (0.6, 1.5)[-max_inputs:])) * 2)
+
+                def rank(state, active_model, **kwargs):
+                    value = candidate_record(state, active_model, **kwargs)
+                    self.assertIsNotNone(value)
+                    gap, span = next(values)
+                    value["top_q_gap"] = span
+                    for group, score in zip(value["candidates"], (0.0, -gap, -span)):
+                        group["mean_member_q"] = score
+                        for action in group["actions"]:
+                            action["raw_q"] = score
+                    return value
+
+                with (
+                    patch("tools.capture_close_calls.ROOT", root),
+                    patch("tools.capture_close_calls.candidate_record", side_effect=rank) as score,
+                ):
+                    report = save_evaluation_close_calls(options, model, "b" * 64)
+                self.assertEqual(report["summary"]["archives_rejected"], 0)
+                self.assertEqual(score.call_count, 2 * max_inputs)
+                self.assertEqual(
+                    report["summary"]["positions_skipped_at_limit"], 2 * (2 - max_inputs)
+                )
+                self.assertEqual(report["storage"]["saved"], 1)
+                self.assertEqual(report["storage"]["duplicate"], 1)
+                self.assertEqual(report["storage"]["cap_skipped"], 2 * (max_inputs - 1))
+                review = root / "training_output" / "review_only_close_calls"
+                (metadata,) = review.glob("state-*/capture.json")
+                saved = json.loads(metadata.read_text(encoding="utf-8"))
+                self.assertEqual(saved["source_evaluation"]["after_interactions"], 4)
+                self.assertEqual(saved["encounter_count"], 2)
 
     def test_batch_counts_a_display_variant_of_an_existing_capture(self):
         game = Game(1, 3, seed=8, interactive_errors=True)
