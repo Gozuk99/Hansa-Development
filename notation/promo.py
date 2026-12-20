@@ -235,7 +235,7 @@ class _Promo(_Translator):
         else:
             super().apply(action)
 
-    def item(self, text):
+    def item(self, text, *, next_is_bonus=False):
         game = self.game
         if game.pending_tribute_income_owners:
             return self._tribute_receipt(text)
@@ -243,7 +243,7 @@ class _Promo(_Translator):
             return self._placement(text)
         if text.startswith(("B TR", "B BL", "B XB")):
             return self._promo_marker(text)
-        super().item(text)
+        super().item(text, next_is_bonus=next_is_bonus)
 
     def _placement(self, text):
         game = self.game

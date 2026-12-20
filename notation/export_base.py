@@ -361,6 +361,8 @@ def export_base_game(record, *, initial_favours=None):
             previous_posts = permanent.capture(game, action, posts)
         elif marker_item is not None:
             item = marker_item
+        elif phase is TurnPhase.TURN_COMPLETE and action == ControlInteraction(1):
+            pass  # HTN records the turn boundary implicitly.
         elif phase == TurnPhase.REPLACE_BONUS_MARKERS:
             if isinstance(action, RouteInteraction):
                 item = "*" + routes[action.route_slot]
@@ -446,7 +448,7 @@ def export_base_game(record, *, initial_favours=None):
 
         squares, circles = actor.general_stock_squares, actor.general_stock_circles
         if exact:
-            game.apply_exact_income(*exact)
+            game.apply_exact_income(*exact, hold_turn=index[0] == "income-hold")
         elif skipped_green:
             game.decline_green_city_bonus()
         else:
@@ -499,6 +501,14 @@ def export_base_game(record, *, initial_favours=None):
                 (circles - actor.general_stock_circles, "m"),
             )
             item = "I" + "".join(f"{count}{shape}" for count, shape in taken if count)
+        if (
+            not item
+            and action == ControlInteraction(1)
+            and phase is TurnPhase.TURN_COMPLETE
+            and game.turn_number != turn
+            and outcomes
+        ):
+            outcomes[-1] = _public_outcome(game)
         if item:
             turns.setdefault(turn, [f"{turn}. {actor.order}:"]).append(item)
             outcomes.append(_public_outcome(game))

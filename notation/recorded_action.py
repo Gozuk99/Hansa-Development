@@ -17,7 +17,7 @@ def exact_income_counts(event):
     if (
         isinstance(event, (tuple, list))
         and len(event) == 3
-        and event[0] == "income"
+        and event[0] in ("income", "income-hold")
         and all(type(count) is int and 0 <= count <= 50 for count in event[1:])
         and any(event[1:])
     ):
@@ -39,4 +39,4 @@ def apply_recorded_action(game, event):
     if counts is None:
         game.apply_ai_action(event)
     else:
-        game.apply_exact_income(*counts)
+        game.apply_exact_income(*counts, hold_turn=event[0] == "income-hold")
