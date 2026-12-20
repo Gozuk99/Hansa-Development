@@ -27,6 +27,7 @@ from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
+from map_data.constants import COLOR_NAMES
 from tests.test_htn_rotation_export import completed_rotation_game
 
 
@@ -451,7 +452,26 @@ class DrawingTests(unittest.TestCase):
         route = game.selected_map.routes[1]
         first, second = (city.name for city in route.cities)
         post_slot = len(game.selected_map.routes[0].posts)
-        self.assertEqual(action_label(post_slot, game), f"{first}–{second} #1: Trader")
+        address = f"{first}–{second} #1"
+        self.assertEqual(action_label(post_slot, game), f"Place trader · {address}")
+
+        post = route.posts[0]
+        post.owner = game.players[1]
+        post.owner_piece_shape = "circle"
+        color = COLOR_NAMES[post.owner.color].title()
+        self.assertEqual(
+            action_label(post_slot, game), f"Displace {color} with a trader · {address}"
+        )
+
+        game.waiting_for_bm_move3 = True
+        self.assertEqual(action_label(post_slot, game), f"Pick up merchant · {address}")
+        game.waiting_for_bm_move3 = False
+        post.owner = game.current_player
+        self.assertEqual(action_label(post_slot, game), f"Pick up merchant · {address}")
+
+        post.owner = None
+        game.current_player.holding_pieces = [("square", game.current_player, None)]
+        self.assertEqual(action_label(post_slot, game), f"Move trader here · {address}")
 
     def test_human_suggestion_ranks_only_legal_actions_for_active_responder(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
@@ -513,9 +533,9 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(
             window.suggestion[1:],
             (
-                "36.6%: Groningen–Emden #2: Trader",
-                "36.6%: Emden–Osnabruck #1: Trader",
-                "13.4%: Kampen–Osnabruck #1: Trader",
+                "36.6%: Place trader · Groningen–Emden #2",
+                "36.6%: Place trader · Emden–Osnabruck #1",
+                "13.4%: Place trader · Kampen–Osnabruck #1",
             ),
         )
         self.assertEqual(window.rng.getstate(), rng)
@@ -566,6 +586,23 @@ class DrawingTests(unittest.TestCase):
             window.run()
         self.assertEqual(len(window.suggestion), 4)
         self.assertEqual(window.game.current_player.actions_remaining, before)
+
+    def test_suggestion_keeps_long_action_and_exact_route_visible(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        window = GameWindow(GameConfiguration(map_num=2, seed=124).create_game())
+        self.addCleanup(window.live_rollouts.close)
+        panel = pygame.Rect(0, 0, 280, 488)
+        verb = "100.0%: Displace Purple with a trader"
+        route = "Waren–Havelberg #1"
+        window.suggestion = (f"{verb} · {route}",)
+        compact = Mock(wraps=window.compact_suggestion_font)
+        window.compact_suggestion_font = compact
+        self.assertGreater(window.font.size(window.suggestion[0])[0], panel.width - 20)
+        window.draw_suggestions(panel)
+        drawn = [call.args[0] for call in compact.render.call_args_list]
+        self.assertIn("100.0%: Displace Purple with a trader", drawn[0])
+        self.assertIn("Waren–Havelberg #1", " ".join(drawn))
 
     def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()

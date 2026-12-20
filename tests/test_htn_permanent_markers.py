@@ -15,11 +15,12 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 from notation.export_base import _public_outcome, export_base_game
 from notation.htn import parse
-from notation.replay import replay
+from notation.recorded_action import GREEN_CITY_SKIP_INDEX, apply_recorded_action
+from notation.replay import _Translator, replay
 from notation.setup import board_addresses, city_code
 
 
-def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False):
+def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False, skip_green=False):
     m = 3 if kind in ("Place2ScotlandOrWales", "MoveAny2") else 2
     g = create_headless_game(m, count, seed)
     rng = Random(seed)
@@ -52,6 +53,12 @@ def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False)
             return g.post_context(a.post_slot)
 
         if g.waiting_for_bm_green_city:
+            if skip_green:
+                assert GREEN_CITY_SKIP_INDEX not in [codec.encode(action) for action in legal]
+                apply_recorded_action(g, GREEN_CITY_SKIP_INDEX)
+                validate_game(g)
+                trace.append(GREEN_CITY_SKIP_INDEX)
+                continue
             a = next(
                 a
                 for a in legal
@@ -179,6 +186,24 @@ def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False)
 
 
 class PermanentMarkerExportTests(TestCase):
+    def test_green_office_skip_round_trips_without_changing_the_model_mask(self):
+        record, expected, _ = play_fixture("ClaimGreenCity", skip_green=True)
+        text = export_base_game(record)
+        self.assertNotIn(" +GC[", text)
+        imported = replay(parse(text)).game
+        self.assertTrue(imported.game_end)
+        self.assertEqual(_public_outcome(imported), _public_outcome(expected))
+
+        # Older HTN can still explicitly place a Merchant through the replay workflow.
+        translator = _Translator(parse(text).headers, None)
+        game = translator.game
+        player = game.current_player
+        game.waiting_for_bm_green_city = True
+        player.personal_supply_circles = 1
+        translator.permanent("GC[BEL:m]")
+        self.assertEqual(translator.cities["BEL"].offices[0].owner_piece_shape, "circle")
+        self.assertEqual(player.personal_supply_circles, 0)
+
     def test_completed_games_preserve_permanent_marker_choices(self):
         cases = (
             ("ClaimGreenCity", 124, 1, (37, 15, 8), 1, "+GC[BEL:t]"),
