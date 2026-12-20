@@ -450,7 +450,7 @@ def draw_end_turn(win, game):
     start_x = game.selected_map.map_width + 415
     start_y = game.selected_map.map_height - 170
     is_displacement = game.waiting_for_displaced_player
-    skip_bonus = game.pending_britannia_place2
+    skip_bonus = game.pending_britannia_place2 or game.green_city_bonus_active
     end_turn_width = 145 if is_displacement or skip_bonus else 75
     end_turn_height = 70
 
