@@ -576,6 +576,9 @@ def show_capture(folder):
             f"Scoring model: {record['model_sha256'][:12]}",
             f"Gap across top {count} choices: {record['top_q_gap']:.3f} raw Q (not a percentage)",
         ]
+        cutoff = record.get("max_q_gap")
+        if type(cutoff) in (int, float) and 0 <= cutoff <= sys.float_info.max:
+            lines.append(f"Capture cutoff for that gap: {cutoff:.3f} raw Q")
         for candidate in candidates:
             move = label(candidate["actions"][0]["index"])
             lines.append(f"{candidate['rank']}. {move} (mean Q {candidate['mean_member_q']:.3f})")
