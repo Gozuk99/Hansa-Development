@@ -22,6 +22,7 @@ from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
 from game.action_schema import (
     GREEN_CITY_SLOT_START,
+    INCOME,
     ROUTE_COMPLETE_SLOT,
     ROUTE_OFFICE_SLOT_START,
     ROUTE_OUTCOME_SLOT_START,
@@ -36,7 +37,6 @@ from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
     CityInteraction,
-    IncomeInteraction,
     PieceShape,
     PlayerInteraction,
     PostInteraction,
@@ -111,20 +111,21 @@ class GameWindow:
         self.show_outlook = True
         self.score_panel_seat = 0
 
-    def _apply_action(self, index):
+    def _apply_action(self, index, *, hold_human_income=False):
         game = self.game
         if is_recorded_green_city_skip(game, index):
             game.decline_green_city_bonus()
             self._record_action(index)
             return
-        action = DEFAULT_ACTION_CODEC.decode(index)
         actor = game.current_player
         if (
-            isinstance(action, IncomeInteraction)
+            hold_human_income
+            and INCOME.is_assigned(index)
             and game.turn_phase is TurnPhase.ACTIONS
             and getattr(actor, "control", PlayerControl.HUMAN).is_human
             and self._hold_after_income()
         ):
+            action = DEFAULT_ACTION_CODEC.decode(index)
             merchants = action.merchant_count
             traders = min(actor.general_stock_squares, actor.bank - merchants)
             game.apply_exact_income(traders, merchants, hold_turn=True)
@@ -905,7 +906,7 @@ class GameWindow:
                             traders, merchants = income
                             legacy = self.game.ordinary_income_action_index(traders, merchants)
                             if legacy is not None:
-                                self._apply_action(legacy)
+                                self._apply_action(legacy, hold_human_income=True)
                             else:
                                 hold = self._hold_after_income()
                                 self.game.apply_exact_income(traders, merchants, hold_turn=hold)
@@ -936,7 +937,10 @@ class GameWindow:
                             continue
                     action = self.action_for_click(position, event.button, actions)
                     if action is not None:
-                        self._apply_action(action)
+                        if INCOME.is_assigned(action):
+                            self._apply_action(action, hold_human_income=True)
+                        else:
+                            self._apply_action(action)
                         action_applied = True
 
             if action_applied:
