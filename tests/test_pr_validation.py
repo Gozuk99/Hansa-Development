@@ -135,7 +135,7 @@ class WorkflowContractTests(unittest.TestCase):
             "python tools/validate_pr.py --syntax-only",
             "python -m ruff check .",
             "python tools/validate_pr.py --format-only",
-            "python -m unittest discover -s tests -v",
+            "python tools/run_complete_tests.py",
         )
         for command in expected_commands:
             with self.subTest(command=command):
