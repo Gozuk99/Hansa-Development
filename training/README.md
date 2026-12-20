@@ -185,6 +185,15 @@ supported player count, and bonus-marker setup. Fresh evaluation begins from
 the untouched initial position with deterministic optional modules. CSV `run`
 values identify `evaluation_mid_late_end` versus `evaluation_fresh`, and the
 dashboard provides a shared filtered view for both evaluation sets.
+
+Keep the same `--evaluation-suite` directory, manifest and board files when
+resuming a run if you want comparable results. The checkpoint and results CSV
+are checked against each other, not against the evaluation suite.
+If the manifest is missing, the runner warns and uses newly generated
+evaluation boards (suite version 0) instead of the fixed 54. The generated
+boards can differ between batches. A suite version and size are labels, not
+proof that the underlying boards are identical.
+
 Across all generated states, a positive starting score is
 accepted only when that player controls a city or occupies a spent special
 prestige/bonus-VP circle.
@@ -317,17 +326,30 @@ The report separates files not opened because of `--max-inputs`
 (`inputs_skipped_at_input_limit`) from files validated but skipped when
 `--max-states` was reached (`loaded_inputs_skipped_at_save_limit`).
 `examined` counts positions checked for eligibility and repeats;
-`positions_scored` counts only those sent to the model.
+`positions_scored` counts only those sent to the model. `retired` counts
+already-retired close calls skipped without blocking the remaining inputs.
 
-If repeated completed comparisons show one choice clearly wins more often,
-move the position out of the active pool with:
+Preview which AI-found close-call positions have a clear top move under two
+models, without changing any files:
+
+```powershell
+python tools/retire_resolved_close_calls.py PATH_TO_POSITION.hansa --models MODEL_A.pth MODEL_B.pth --min-gap MARGIN
+```
+
+Use a positive raw Q-score margin for `MARGIN`. Both model files must have
+different hashes, agree on the best legal action group, and exceed or meet
+that margin over the next-ranked group. Add `--apply` only when you want to
+move the eligible positions to the retired folder without deleting them.
+
+You can also explicitly retire one managed practice position yourself:
 
 ```powershell
 python tools/capture_close_calls.py --retire-practice PATH_TO_POSITION.hansa
 ```
 
-A bigger gap between model scores does not retire a save automatically. Your
-manual picks stay available until you choose to retire them.
+A bigger gap between model scores does not retire a save automatically.
+The two-model tool only accepts AI-found close calls; your manual picks stay
+available until you choose to retire them.
 
 ## Recover an interrupted run
 
