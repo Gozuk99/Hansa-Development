@@ -33,8 +33,11 @@ The table lists proven fixtures, not generator success rates. Each succeeds with
 | 11 | 3 | 3 | 3 | 8 | 1 |
 | 17 | 4 | 4 | 2 | 27 | 3 |
 | 20 | 5 | 4 | 3 | 33 | 3 |
+| 5 | 3 | 5 | 3 | 14 | 2 |
 
-Move5 remains allowed by the search but has no verified fixture here.
+All score-mode examples start tied at 19 board points, and their projected
+final scores are within three points of each other. The Move5 example moves
+three pieces with capacity for five.
 
 For the bonus-marker ending, pass
 `ending_condition=EndingCondition.NEAR_BONUS_MARKERS`. The supply pile is empty,

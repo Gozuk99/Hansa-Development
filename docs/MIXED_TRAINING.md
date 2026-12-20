@@ -15,9 +15,15 @@ the nine map/player-count combinations, then plays two games from each of
    want to try them. Paths may be absolute or relative to the JSON file.
    These must be active managed practice saves under
    `training_data/generated/training`, not ordinary saves or review-only
-   evaluation captures. Use different starting setups and cover all nine
-   map/player-count combinations. The planner rejects duplicates and
-   positions from the held-out evaluation suites. The
+   evaluation captures. Each save must have its original integer setup seed.
+   Choose only one position per map, player count and setup seed, even if the
+   board changes between turns. Cover all nine map/player-count combinations.
+   A manual game without a recorded seed cannot be used in this mixed run,
+   but can still be used for standalone practice if its source is known not
+   to be evaluation. The planner rejects duplicates and starts from the fixed
+   evaluation suite and the suite selected by `--evaluation-suite`; it does not
+   discover other private suites automatically. Keep all other evaluation
+   positions out of the list too. The
    [early Move to Claim generator](../training_data/README.md) can save at
    most 108 boards per run (12 per map/player-count combination), and it
    may find fewer. Use non-overlapping seed ranges on additional runs or
