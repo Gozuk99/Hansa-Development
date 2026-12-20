@@ -16,9 +16,11 @@ from training.balanced_state_generator import (
     StartingPosition,
     _ensure_move_capacity,
     _ensure_move_origin_posts,
+    _place_staged_piece,
     generate_balanced_state,
 )
 from training.targeted_state_generator import StateGenerationError
+from training.upgrade_practice import ABILITIES, available_upgrade_claims
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,73 @@ def _completed_city_targets(game, capacity):
                 yield slot, endpoint
 
 
+def _add_upgrade_distractor(game, target_slot, origins, ending_condition, claim_outcome, proof):
+    """Stage one useful but nonterminal alternative without changing the proven win."""
+    routes = [
+        slot
+        for slot, route in enumerate(game.selected_map.routes)
+        if slot != target_slot
+        and route.bonus_marker is None
+        and not route.has_permanent_bm_type
+        and all(not post.is_owned() for post in route.posts)
+        and game.check_brown_blue_priv(route)
+        and (
+            ending_condition is not EndingCondition.NEAR_SCORE
+            or all(city.get_controller() is None for city in route.cities)
+        )
+    ]
+    Random(game.seed).shuffle(routes)
+    original_scores = game.projected_scores()
+    for slot in routes:
+        if not any(
+            ability in ABILITIES
+            for city in game.selected_map.routes[slot].cities
+            for ability in city.upgrade_city_type
+        ):
+            continue
+        candidate = deepcopy(game)
+        actor = candidate.current_player
+        route = candidate.selected_map.routes[slot]
+        if not all(
+            _place_staged_piece(actor, post, post.required_shape or "square")
+            for post in route.posts
+        ):
+            continue
+        legal = candidate.get_legal_actions()
+        if not any(isinstance(action, IncomeInteraction) for action in legal):
+            continue
+        upgrade_indices = [
+            DEFAULT_ACTION_CODEC.encode(action)
+            for action in legal
+            if isinstance(action, RouteInteraction)
+            and action.route_slot == slot
+            and action.interaction_slot >= 3
+        ]
+        if not upgrade_indices or candidate.projected_scores() != original_scores:
+            continue
+        quiet = deepcopy(candidate)
+        quiet.current_player.messages_enabled = False
+        for upgrade in available_upgrade_claims(quiet, upgrade_indices):
+            trial = deepcopy(quiet)
+            player = trial.current_player
+            before = player.paid_actions_spent_this_turn
+            trial.apply_ai_action(upgrade["action_index"])
+            if (
+                trial.game_end
+                or trial.game_end_pending_immediate_resolution
+                or trial.current_player is not player
+                or trial.turn_phase is not TurnPhase.ACTIONS
+                or player.paid_actions_spent_this_turn - before != 1
+            ):
+                continue
+            new_proof = _play_witness(
+                candidate, target_slot, origins, ending_condition, claim_outcome=claim_outcome
+            )
+            if new_proof == proof:
+                return candidate
+    return None
+
+
 def generate_near_term_win(
     seed,
     *,
@@ -112,8 +181,9 @@ def generate_near_term_win(
     map_num=1,
     max_attempts=60,
     ending_condition=EndingCondition.NEAR_SCORE,
+    include_upgrade_distractor=False,
 ):
-    """Build a close two-action witness with Income as a distractor."""
+    """Build a close two-action witness, optionally adding a legal upgrade alternative."""
     ending_condition = EndingCondition(ending_condition)
     marker_finish = ending_condition is EndingCondition.NEAR_BONUS_MARKERS
     city_finish = ending_condition is EndingCondition.NEAR_COMPLETED_CITIES
@@ -215,18 +285,27 @@ def generate_near_term_win(
             ):
                 continue
             slots = {post: index for index, (_, post) in enumerate(candidate._post_catalogue)}
+            origin_slots = [slots[post] for post in origins]
             proof = _play_witness(
                 candidate,
                 route_slot,
-                [slots[post] for post in origins],
+                origin_slots,
                 ending_condition,
                 claim_outcome=claim_outcome,
             )
             if proof is None:
                 continue
+            if include_upgrade_distractor:
+                candidate = _add_upgrade_distractor(
+                    candidate, route_slot, origin_slots, ending_condition, claim_outcome, proof
+                )
+                if candidate is None:
+                    continue
             validate_game(candidate)
             validate_loaded_game(candidate)
             return NearTermWin(candidate, route_slot, proof)
+    qualifier = " with an upgrade distractor" if include_upgrade_distractor else ""
     raise StateGenerationError(
-        f"No two-paid-action {ending_condition.value} win for seed {seed} within {max_attempts} attempts"
+        f"No two-paid-action {ending_condition.value} win{qualifier} for seed {seed} "
+        f"within {max_attempts} attempts"
     )
