@@ -57,10 +57,24 @@ To open the dashboard for the default run, run this from the repository root:
 python tools/chart_training_results.py --open
 ```
 
-It reads the existing `training_output/curriculum/results.csv` and writes
-`training_output/curriculum/results_chart.html`; it does not start training.
-For a separate run, set both `--input` and `--output`. Changing only `--input`
-still writes to the default chart path and can replace the default dashboard.
+It always reads `training_output/curriculum/results.csv` and writes
+`training_output/curriculum/results_chart.html`; it does not start training or
+search for the newest run.
+
+For a separate run (including a version-6 model experiment), pass the exact
+CSV path from your training command's `--csv` option. If you omitted that option
+on an ordinary custom-checkpoint run, use `<checkpoint filename>.run/results.csv`.
+Choose a separate chart output in the same folder as that CSV. For example,
+replace `model-v6-YOUR-RUN` with the folder used by your current run:
+
+```powershell
+python tools/chart_training_results.py --input "training_output/model-v6-YOUR-RUN/results.csv" --output "training_output/model-v6-YOUR-RUN/results_chart.html" --open
+```
+
+Changing only `--input` still writes to the default chart path and can replace
+the default dashboard. Use the run's actual results CSV, not a backup copy.
+The dashboard header shows which CSV was read. Rerun the command to include new
+results; reopening or refreshing an already generated HTML file does not reread the CSV.
 The dashboard calculates rolling loss statistics from the recorded `latest_loss`.
 
 Every training and evaluation row also records the raw paid-action movement
@@ -374,7 +388,11 @@ python tools/capture_close_calls.py --retire-practice PATH_TO_POSITION.hansa
 
 A bigger gap between model scores does not retire a save automatically.
 The two-model tool only accepts AI-found close calls; your manual picks stay
-available until you choose to retire them.
+available until you choose to retire them. Retiring an AI-found close call
+also excludes copies of the exact same saved payload under other stage labels.
+Automatic practice selection skips those copies; explicitly selecting one fails
+rather than silently training it. Existing files are not moved or deleted by
+this check; you can still explicitly retire an ineligible copy if desired.
 
 ## Recover an interrupted run
 

@@ -1,6 +1,7 @@
 import unittest
 
 from game.game_info import Game
+from game.public_seat_facts import public_seat_facts
 
 
 class ProjectedNetworkTests(unittest.TestCase):
@@ -22,6 +23,10 @@ class ProjectedNetworkTests(unittest.TestCase):
                             for player in game.players
                         }
                         self.assertEqual(game._largest_network_sizes(), expected)
+                        self.assertEqual(
+                            tuple(row[0] for row in public_seat_facts(game)),
+                            tuple(expected[player] for player in game.players),
+                        )
                         self.assertEqual(
                             game.projected_scores(),
                             tuple(

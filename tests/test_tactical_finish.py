@@ -6,7 +6,12 @@ from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_runner import create_headless_game
 from game.loaded_state_validation import validate_loaded_game
-from game.structured_actions import BonusMarkerInteraction, IncomeInteraction, RouteInteraction
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    IncomeInteraction,
+    PieceShape,
+    RouteInteraction,
+)
 from game.tactical_finish import _prove, _stock_line, find_tactical_finish
 from map_data.map_attributes import BonusMarker
 from training.balanced_state_generator import EndingCondition
@@ -102,6 +107,82 @@ class TacticalFinishTests(unittest.TestCase):
         self.assertEqual(game.get_legal_actions(), legal)
         self.assertEqual(game.rng.getstate(), rng)
 
+    def test_move_then_office_can_fill_the_last_city(self):
+        game = generate_near_term_win(
+            8, ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1
+        ).game
+        game.set_interactive_errors(False)
+        before = game.projected_scores()
+        legal = game.get_legal_actions()
+        rng = game.rng.getstate()
+        result = find_tactical_finish(game, max_seconds=3)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.winner_seat, 3)
+        self.assertEqual(result.final_scores, (25, 26, 29))
+        claim = CODEC.decode(result.action_indices[-1])
+        self.assertIsInstance(claim, RouteInteraction)
+        self.assertIn(claim.interaction_slot, (1, 2))
+
+        replay = deepcopy(game)
+        actor = replay.current_player
+        for index in result.action_indices:
+            self.assertIs(replay.current_player, actor)
+            replay.apply_ai_action(index)
+        self.assertTrue(replay.game_end)
+        self.assertEqual(replay.end_the_game(), [actor])
+        self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+        self.assertEqual(replay.current_full_cities_count, replay.selected_map.max_full_cities)
+        self.assertEqual(game.projected_scores(), before)
+        self.assertEqual(game.get_legal_actions(), legal)
+        self.assertEqual(game.rng.getstate(), rng)
+        self.assertFalse(game.game_end)
+
+        # Removing a different full city's final office makes the same line non-terminal.
+        control = deepcopy(game)
+        route = control.selected_map.routes[claim.route_slot]
+        city = next(
+            city
+            for city in control.selected_map.cities
+            if city.city_is_full() and city not in route.cities
+        )
+        office = next(office for office in reversed(city.offices) if office.controller)
+        owner = office.controller
+        stock = f"general_stock_{office.owner_piece_shape}s"
+        setattr(owner, stock, getattr(owner, stock) + 1)
+        office.controller = office.owner_piece_shape = None
+        office.color = office.printed_privilege
+        control.check_for_game_end()
+        validate_loaded_game(control)
+        self.assertIsNone(find_tactical_finish(control, max_seconds=3))
+        for index in result.action_indices:
+            control.apply_ai_action(index)
+        self.assertFalse(control.game_end)
+
+        # Two pieces on the target route, then a full round of ordinary Income.
+        # Remove the one other owned post, so no Move origin can complete this route.
+        stock_game = deepcopy(game)
+        for index in (7, 52, 29, 30, 576, 576, 576, 576, 576, 576):
+            stock_game.apply_ai_action(index)
+        actor = stock_game.current_player
+        target = stock_game.selected_map.routes[10]
+        for route, post in stock_game._post_catalogue:
+            if route is not target and post.owner is actor:
+                field = f"general_stock_{post.owner_piece_shape}s"
+                setattr(actor, field, getattr(actor, field) + 1)
+                post.owner = post.owner_piece_shape = None
+        validate_loaded_game(stock_game)
+        self.assertEqual(actor.actions_remaining, 2)
+        stock_result = find_tactical_finish(stock_game, max_seconds=3)
+        self.assertIsNotNone(stock_result)
+        self.assertEqual(stock_result.action_indices, (31, 316))
+        self.assertEqual(stock_result.winner_seat, actor.order)
+        self.assertEqual(stock_result.final_scores, (25, 26, 29))
+        for index in stock_result.action_indices:
+            stock_game.apply_ai_action(index)
+        self.assertTrue(stock_game.game_end)
+        self.assertEqual(stock_game.end_the_game(), [actor])
+        self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+
     def test_rejects_illegal_actions_and_turn_handover(self):
         game = self.game
         actions = tuple(map(CODEC.decode, self.fixture.action_indices))
@@ -165,6 +246,14 @@ class TacticalFinishTests(unittest.TestCase):
         ]
         line = _stock_line(actor, game.get_legal_actions(), 6, empty)
         self.assertEqual(tuple(map(CODEC.encode, line)), (595, 18, 19, 262))
+        merchant_line = _stock_line(
+            actor, game.get_legal_actions(), 6, empty, claim_slot=1, need_merchant=True
+        )
+        self.assertIn(
+            PieceShape.MERCHANT,
+            [getattr(action, "shape", None) for action in merchant_line],
+        )
+        self.assertEqual(merchant_line[-1], RouteInteraction(6, 1))
         self.assertEqual(_prove(game, line, lambda: False).final_scores, (26, 30, 26))
         actor.bonus_markers.clear()
         self.assertFalse(_stock_line(actor, game.get_legal_actions(), 6, empty))
