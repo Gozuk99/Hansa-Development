@@ -3,8 +3,10 @@
 The Pygame layer presents the game and passes player choices to the engine.
 Ordinary actions must appear in `Game.get_legal_actions()` and use the central
 768-entry codec. Live desktop play filters normal Income choices to full
-Bank capacity or all available stock. Replays can still apply older exact
-Income splits through `Game.apply_exact_income()`.
+Bank capacity or all available stock. The Malmö–Visby permanent bonus offers
+square office placements only, plus a separate recorded skip control that is
+not scored by the model. Replays can still apply older exact Income splits
+through `Game.apply_exact_income()`.
 
 ## Responsibilities
 

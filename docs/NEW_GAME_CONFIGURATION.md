@@ -19,9 +19,10 @@ builds and validates one immutable configuration before any `Game` is created.
 6. `GameConfiguration.create_game()` validates the complete selection, creates
    the engine, applies manual pools, and attaches controller metadata to each
    player.
-7. `GameWindow` submits only indices from the engine's legal-action mask.
+7. `GameWindow` submits ordinary actions from the engine's legal-action mask.
    Right-clicking a controlled route's city scores the route, left-clicking
    claims an office, and left-clicking a drawn upgrade box selects that upgrade.
+   The Malmö–Visby green-office skip is a separate recorded control.
 8. **Load Saved Game** restores an exact validated `.hansa` game, including
    in-progress workflows and controller configuration.
 
@@ -44,8 +45,10 @@ Equivalent legal clicks count as one choice, just as in training evaluation.
 The model's average score for each group sets its rank. Easy, Medium and Hard
 sample within the shortlist using the same inverse-square-root rank weights,
 then choose a legal click in the selected group. Magnus still picks the
-highest-scoring individual legal move, with no random draw. Desktop uses the full engine-legal action list without
-training-only restrictions or epsilon exploration.
+highest-scoring individual legal move, with no random draw. Desktop does not
+apply training-only restrictions or epsilon exploration, but it filters ordinary
+Income to full Bank capacity or all available stock and Malmö–Visby green-office
+placements to squares only. The separate skip is not scored by the model.
 
 An old save keeps the shortlist sizes it stored, including custom sizes. For
 example, the old default Hard shortlist is still 5 in those saves; a new Hard
