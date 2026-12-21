@@ -15,6 +15,8 @@ from notation.game_archive import CompletedGame, GameArchive, GameFilter, _compl
 from notation.htn import parse
 from notation.replay import replay
 
+from tests.htn_fixtures import LEGACY_RULES
+
 
 def _choose_prestige(game, legal, rng):
     # Legal scripted opening: first seat seeks one special prestige box.
@@ -69,9 +71,11 @@ class SpecialPrestigeAnalysisTests(unittest.TestCase):
                     "game.game_runner.select_progress_action",
                     side_effect=_choose_prestige,
                 ):
-                    text = export_base_game(run_game(map_num, 3, seed).replay_record())
+                    text = export_base_game(
+                        run_game(map_num, 3, seed, **LEGACY_RULES).replay_record()
+                    )
                 record = parse(text)
-                result = replay(record)
+                result = replay(record, **LEGACY_RULES)
                 self.assertTrue(result.game.game_end)
                 game = _completed_facts(record, result)
                 self.assertEqual(game.winner_seats, (winner,))
@@ -89,7 +93,7 @@ class SpecialPrestigeAnalysisTests(unittest.TestCase):
                     return f"{match[1]}{(int(match[2]) + 1) % 3 + 1}:"
 
                 rotated = parse(re.sub(r"(?m)(^\d+\. |\()([1-3]):", rotate_seat, rotated))
-                other = _completed_facts(rotated, replay(rotated))
+                other = _completed_facts(rotated, replay(rotated, **LEGACY_RULES))
                 self.assertEqual(other.prestige_claims, ((3, 7, route, 7),))
                 # A record with inconsistent final box ownership is not a known zero.
                 result.game.selected_map.specialprestigepoints.circle_data[0]["owner"] = None

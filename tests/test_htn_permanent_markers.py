@@ -19,10 +19,12 @@ from notation.recorded_action import GREEN_CITY_SKIP_INDEX, apply_recorded_actio
 from notation.replay import _Translator, replay
 from notation.setup import board_addresses, city_code
 
+from tests.htn_fixtures import LEGACY_RULES, rules_of
+
 
 def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False, skip_green=False):
     m = 3 if kind in ("Place2ScotlandOrWales", "MoveAny2") else 2
-    g = create_headless_game(m, count, seed)
+    g = create_headless_game(m, count, seed, **LEGACY_RULES)
     rng = Random(seed)
     trace = []
     events = []
@@ -42,7 +44,7 @@ def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False,
         if g.game_end:
             if not marker_seen:
                 raise ValueError("Target marker never occurred")
-            return ReplayRecord(m, count, seed, tuple(trace)), g, events
+            return ReplayRecord(m, count, seed, tuple(trace), **rules_of(g)), g, events
         actor = g.current_player
         legal = g.get_legal_actions()
 
@@ -231,6 +233,7 @@ class PermanentMarkerExportTests(TestCase):
 
                 imported = replay(
                     parse(text),
+                    **rules_of(trace),
                     after_item=check_arrivals,
                     on_post_entry=lambda *event: arrivals.append(event),
                 ).game
@@ -257,4 +260,6 @@ class PermanentMarkerExportTests(TestCase):
         self.assertTrue(any(event[2] == "PW-decline" for event in events))
         text = export_base_game(trace)
         self.assertNotIn("+PW", text)
-        self.assertEqual(_public_outcome(replay(parse(text)).game), _public_outcome(finished))
+        self.assertEqual(
+            _public_outcome(replay(parse(text), **rules_of(trace)).game), _public_outcome(finished)
+        )

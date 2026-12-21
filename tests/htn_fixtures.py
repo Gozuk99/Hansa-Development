@@ -10,9 +10,26 @@ from game.structured_actions import BonusMarkerInteraction
 from notation.export_base import export_base_game
 
 
+LEGACY_RULES = {"explicit_bonus_end_turn": False, "britannia_rules_version": 0}
+
+
+def rules_of(game_or_record):
+    return {
+        "explicit_bonus_end_turn": game_or_record.explicit_bonus_end_turn,
+        "britannia_rules_version": game_or_record.britannia_rules_version,
+    }
+
+
+def set_fixture_rules(game, rules):
+    """Set historical replay modes on a newly constructed desktop test fixture."""
+    game.explicit_bonus_end_turn = rules["explicit_bonus_end_turn"]
+    game.britannia_rules_version = rules["britannia_rules_version"]
+    return game
+
+
 @cache
 def base_seed_124_record():
-    return run_game(1, 3, 124).replay_record()
+    return run_game(1, 3, 124, **LEGACY_RULES).replay_record()
 
 
 @cache
@@ -30,7 +47,7 @@ def favour_htn(seed, purchase):
 
 @cache
 def east_seed_185_htn():
-    return export_base_game(run_game(2, 3, 185).replay_record())
+    return export_base_game(run_game(2, 3, 185, **LEGACY_RULES).replay_record())
 
 
 @cache
@@ -44,7 +61,7 @@ def base_seed_129_develop_record():
         return develop if develop in legal else select_progress_action(game, legal, rng)
 
     with patch("game.game_runner.select_progress_action", side_effect=choose):
-        return run_game(1, 3, 129).replay_record()
+        return run_game(1, 3, 129, **LEGACY_RULES).replay_record()
 
 
 @cache

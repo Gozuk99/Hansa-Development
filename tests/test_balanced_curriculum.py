@@ -408,6 +408,47 @@ class BalancedCurriculumTests(unittest.TestCase):
                 ).hexdigest()[:16]
                 self.assertEqual(save_path.stem == f"state-{old_hash}", not changed)
 
+    def test_britannia_scoring_layout_does_not_overwrite_previous_state(self):
+        request = BalancedGenerationRequest(
+            seed=8675312,
+            map_num=3,
+            player_count=3,
+            ending_condition=EndingCondition.NEAR_SCORE,
+            regional_focus=RegionalFocus.WALES,
+            starting_position=StartingPosition.IMMEDIATE_FINISH,
+        )
+        generated = generate_balanced_state(request)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch(
+                    "training.balanced_state_generator.save_game",
+                    side_effect=lambda game, path: path,
+                ),
+                mock.patch("training.balanced_state_generator.load_game"),
+                mock.patch.object(Path, "write_text"),
+                mock.patch(
+                    "training.balanced_state_generator.hashlib.sha256", wraps=hashlib.sha256
+                ) as digest,
+            ):
+                new_path, _ = save_balanced_state(generated, root)
+            identity = json.loads(digest.call_args.args[0])
+            self.assertEqual(identity.pop("britannia_scoring_layout_version"), 1)
+            old_hash = hashlib.sha256(
+                json.dumps(identity, sort_keys=True, default=str).encode()
+            ).hexdigest()[:16]
+            old_path = new_path.with_name(f"state-{old_hash}.hansa")
+            self.assertNotEqual(new_path, old_path)
+            old_path.parent.mkdir(parents=True)
+            old_path.write_bytes(b"preserved prior board")
+            saved, metadata = save_balanced_state(generated, root)
+            self.assertEqual(saved, new_path)
+            self.assertEqual(old_path.read_bytes(), b"preserved prior board")
+            self.assertEqual(
+                json.loads(metadata.read_text())["britannia_scoring_layout_version"], 1
+            )
+            self.assertTrue(validate_loaded_game(load_game(saved)))
+
     def test_representative_move3_move4_move5_continuation_states_are_legal(self):
         cases = (
             (12_345, 1, 3, MoveContinuationScenario.CAPACITY_PRACTICE, 3, 1),

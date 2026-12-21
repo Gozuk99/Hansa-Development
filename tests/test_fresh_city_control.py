@@ -11,6 +11,8 @@ from game.persistence import save_game
 from tools.fresh_city_control import count_winner_city_control, main
 from training.evaluation_records import save_evaluation_record
 
+from tests.htn_fixtures import rules_of
+
 
 class FreshCityControlTests(unittest.TestCase):
     def test_counts_only_completed_fresh_games_and_rejects_duplicate_ids(self):
@@ -28,6 +30,7 @@ class FreshCityControlTests(unittest.TestCase):
                 final_scores=result.final_scores,
                 winner_indices=tuple(player.order - 1 for player in winners),
                 action_trace=result.action_trace,
+                **rules_of(result),
             )
             row = {
                 "batch#": 1,
@@ -114,6 +117,7 @@ class FreshCityControlTests(unittest.TestCase):
                         final_scores=result.final_scores,
                         winner_indices=tuple(player.order - 1 for player in start.end_the_game()),
                         action_trace=result.action_trace,
+                        **rules_of(result),
                     ),
                     {
                         "batch#": 1,

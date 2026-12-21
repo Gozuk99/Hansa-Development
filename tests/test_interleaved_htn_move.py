@@ -12,6 +12,8 @@ from notation.htn import HTNError, parse
 from notation.replay import _Translator, replay
 from tests.test_htn_export_base import play_supported_match
 
+from tests.htn_fixtures import rules_of
+
 
 class InterleavedHTNMoveTests(unittest.TestCase):
     def test_disjoint_move_can_be_written_as_three_relocations(self):
@@ -46,7 +48,9 @@ class InterleavedHTNMoveTests(unittest.TestCase):
         self.assertIn(claim, game.get_legal_actions())
         actual.apply(claim)
         self.assertTrue(game.game_end)
-        record = ReplayRecord(1, 3, 124, (*trace, DEFAULT_ACTION_CODEC.encode(claim)))
+        record = ReplayRecord(
+            1, 3, 124, (*trace, DEFAULT_ACTION_CODEC.encode(claim)), **rules_of(game)
+        )
         with (
             patch("notation.export_base.create_headless_game", return_value=deepcopy(initial)),
             patch(

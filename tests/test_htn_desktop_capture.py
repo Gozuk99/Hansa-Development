@@ -27,7 +27,7 @@ from map_data.constants import PRIVILEGE_COLORS
 from notation.export_base import _public_outcome
 from notation.htn import parse
 from notation.replay import replay
-from tests.htn_fixtures import base_seed_124_record
+from tests.htn_fixtures import LEGACY_RULES, base_seed_124_record, rules_of, set_fixture_rules
 from tests.test_htn_export_base import play_supported_match
 
 
@@ -81,6 +81,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                     player_controls=(PlayerControl.HUMAN,) * players,
                     seed=seed,
                 ).create_game()
+                set_fixture_rules(game, rules_of(record))
                 window = GameWindow(game, record_htn=True)
                 self.addCleanup(window.live_rollouts.close)
                 for index in record.action_trace:
@@ -113,7 +114,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                             upgrades.append(level - levels[player.order])
                         levels[player.order] = level
 
-                imported = replay(result, after_item=check_privilege).game
+                imported = replay(result, after_item=check_privilege, **rules_of(record)).game
                 if map_num == 2:
                     self.assertEqual(upgrades, [1])
                 self.assertEqual(_public_outcome(imported), _public_outcome(expected))
@@ -232,7 +233,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
         self, seed, scores, decisions, *, prefer_grants=False, declined_holds=0
     ):
         pygame.font.init()
-        game = GameConfiguration(seed=seed).create_game()
+        game = set_fixture_rules(GameConfiguration(seed=seed).create_game(), LEGACY_RULES)
         game.players[1].control = PlayerControl.MAGNUS
         rng = random.Random(seed)
         display = Mock()
@@ -356,7 +357,7 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 return marker if marker in legal else select_progress_action(game, legal, rng)
 
             with patch("game.game_runner.select_progress_action", side_effect=choose_grant):
-                unsupported = run_game(1, 3, 131)
+                unsupported = run_game(1, 3, 131, **LEGACY_RULES)
             self.assertIn(marker, unsupported.action_trace)
             supported_game = window.game
             window.game = unsupported.replay_record().replay()

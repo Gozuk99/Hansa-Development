@@ -36,6 +36,8 @@ from notation.replay import replay
 from run_headless_game import main
 from tools.import_htn import main as import_htn
 
+from tests.htn_fixtures import LEGACY_RULES, rules_of, set_fixture_rules
+
 
 def _keeps_income_piece(action, holder):
     if not isinstance(action, IncomeInteraction):
@@ -53,14 +55,16 @@ def play_ef_fixture(seed, purchase):
 
 @cache
 def _play_ef_fixture(seed, purchase):
-    game = create_headless_game(1, 3, seed, use_emperors_favour=True)
+    game = create_headless_game(1, 3, seed, use_emperors_favour=True, **LEGACY_RULES)
     rng = Random(seed)
     trace, responses = [], []
     for _ in range(650):
         if game.game_end:
             if purchase and not responses:
                 raise AssertionError("Fixture did not exercise an Income Favour reply")
-            return ReplayRecord(1, 3, seed, tuple(trace), use_emperors_favour=True), game
+            return ReplayRecord(
+                1, 3, seed, tuple(trace), use_emperors_favour=True, **rules_of(game)
+            ), game
         legal = game.get_legal_actions()
         if holder := game.pending_income_favour_owner:
             stock = holder.general_stock_squares + holder.general_stock_circles
@@ -190,6 +194,7 @@ class FavourExportTests(TestCase):
             emperor_tile_mode="manual",
             emperor_tiles=tuple(reversed(default.tile_pool)),
         ).create_game()
+        set_fixture_rules(game, rules_of(self.record))
         window = GameWindow(game, record_htn=True)
         self.addCleanup(window.live_rollouts.close)
         for action in self.record.action_trace:
@@ -214,6 +219,7 @@ class FavourExportTests(TestCase):
             terminal_reason="game_end",
             final_scores=(28, 12, 38),
             action_trace=self.record.action_trace,
+            **rules_of(self.record),
             use_emperors_favour=True,
         )
         with TemporaryDirectory() as directory:

@@ -9,7 +9,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.evaluation_suite import lineage_action_seed, suite_fingerprint
+from tools.evaluation_suite import (
+    CURRENT_EVALUATION_RULES_PROTOCOL,
+    HISTORICAL_EVALUATION_RULES_PROTOCOL,
+    lineage_action_seed,
+    suite_fingerprint,
+)
 from tools.evaluation_turns import TurnRecords
 from tools.report_paired_evaluation import holdout_plan, main, report
 
@@ -37,6 +42,42 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 (("v9", "current", "v9"), swapped_scores),
             )
         ]
+
+    def test_rules_protocol_keeps_history_descriptive_and_rejects_mixed_rules(self):
+        historical = self.pair("first", [20, 4, 3], [3, 20, 4])
+        modern = [
+            {**row, "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL}
+            for row in historical
+        ]
+        old = report(historical, "v9", "T0")
+        current = report(modern, "v9", "T0")
+        self.assertEqual(old.pop("evaluation_rules_protocol"), HISTORICAL_EVALUATION_RULES_PROTOCOL)
+        self.assertEqual(
+            current.pop("evaluation_rules_protocol"), CURRENT_EVALUATION_RULES_PROTOCOL
+        )
+        self.assertEqual(old, current)
+        with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
+            report(historical[:1] + modern[1:], "v9", "T0")
+        with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
+            report(historical, "v9", "T0", rules_protocol=CURRENT_EVALUATION_RULES_PROTOCOL)
+        with self.assertRaisesRegex(ValueError, "Unknown evaluation rules protocol"):
+            report([{**historical[0], "evaluation_rules_protocol": ""}], "v9", "T0")
+
+    def test_cli_rejects_non_mapping_run_config(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            details = root / "game_details.csv"
+            details.write_text("", encoding="utf-8")
+            for invalid in ("[]", "1", "null"):
+                with self.subTest(invalid=invalid):
+                    (root / "run_config.json").write_text(invalid, encoding="utf-8")
+                    with (
+                        redirect_stderr(StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as exit_info,
+                    ):
+                        main([str(details), "--archive", "v9", "--mode", "T0"])
+                    self.assertEqual(exit_info.exception.code, 2)
+                    self.assertIn("Invalid evaluation rules protocol record", stderr.getvalue())
 
     def test_plain_report_rejects_mixed_current_models(self):
         first = self.pair("first", [20, 4, 3], [3, 20, 4])
@@ -683,6 +724,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 scenario="",
                 retry_count="0",
                 action_seed=str(lineage_action_seed(entries[0]["seed"], 0)),
+                evaluation_rules_protocol=CURRENT_EVALUATION_RULES_PROTOCOL,
             )
         actual = report(pair, "v9", "T0", expected=expected)
         self.assertEqual(actual["complete_pairs"], 1)

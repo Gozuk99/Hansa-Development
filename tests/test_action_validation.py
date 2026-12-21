@@ -16,6 +16,8 @@ from game.invariants import GameInvariantError, validate_game
 from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
 from map_data.map_attributes import BonusMarker
 
+from tests.htn_fixtures import rules_of
+
 
 def occupy_route(player, route):
     for post in route.posts:
@@ -363,7 +365,7 @@ class ExhaustiveActionValidationTests(unittest.TestCase):
             trace.append(action)
             original.apply_ai_action(action)
 
-        replay = replay_game(trace, map_num=2, num_players=3, seed=124)
+        replay = replay_game(trace, map_num=2, num_players=3, seed=124, **rules_of(original))
 
         self.assertEqual(state_fingerprint(original), state_fingerprint(replay))
         self.assertEqual(original.ai_action_mask(), replay.ai_action_mask())

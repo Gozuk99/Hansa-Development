@@ -32,6 +32,8 @@ from game.game_runner import replay_game
 from map_data.constants import COLOR_NAMES
 from tests.test_htn_rotation_export import completed_rotation_game
 
+from tests.htn_fixtures import rules_of
+
 
 class DrawingTests(unittest.TestCase):
     @classmethod
@@ -222,6 +224,38 @@ class DrawingTests(unittest.TestCase):
             [("PlaceAdjacent", -1), ("PlaceAdjacent", 1)],
         )
         self.assertEqual(state.promo_markers, ["PlaceAdjacent"])
+
+    def test_legacy_britannia_review_labels_recorded_and_corrected_scores(self):
+        game = GameConfiguration(
+            map_num=3,
+            player_count=3,
+            player_controls=(PlayerControl.HUMAN,) * 3,
+            seed=124,
+        ).create_game()
+        player = game.current_player
+        hereford = next(city for city in game.selected_map.cities if city.name == "Hereford")
+        hereford.offices[0].controller = player
+        hereford.offices[0].owner_piece_shape = "square"
+        player.personal_supply_squares -= 1
+        player.score = 20
+        game.britannia_rules_version = 0
+        game.check_for_game_end()
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.score_panel_seat = 0
+        lines = window.score_panel_lines()
+        self.assertIn("Historical final scores", lines)
+        self.assertNotIn("Official final scores", lines)
+        self.assertIn("  Britannia Region Points: 7", lines)
+        self.assertIn("  Corrected score: 23", lines)
+        with (
+            patch("drawing.game_window.choose_save_file", side_effect=AssertionError),
+            patch("notation.export_file.write_htn", side_effect=AssertionError),
+            patch("notation.played_archive.save_played_game", side_effect=AssertionError),
+        ):
+            window.save_current_game()
+            window.export_completed_htn()
+            window.save_completed_for_learning()
 
     def test_score_panel_public_totals_refresh_and_never_read_missions(self):
         pygame.display.init()
@@ -450,7 +484,11 @@ class DrawingTests(unittest.TestCase):
     def test_main_scoreboard_switches_to_final_points_for_co_winners(self):
         record, finished = completed_rotation_game()
         before = replay_game(
-            record.action_trace[:-1], record.map_num, record.num_players, record.seed
+            record.action_trace[:-1],
+            record.map_num,
+            record.num_players,
+            record.seed,
+            **rules_of(record),
         )
         self.assertFalse(before.game_end)
         self.assertTrue(finished.game_end)

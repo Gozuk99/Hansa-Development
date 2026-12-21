@@ -42,8 +42,11 @@ class PairTests(TestCase):
             return result
 
         trainer.collect_game.side_effect = collect
-        with patch(
-            "training.mixed_batch_runner.unmasked_action_groups", return_value=((0, 1), (2,))
+        with (
+            patch("training.mixed_batch_runner.configure_simulation_rules"),
+            patch(
+                "training.mixed_batch_runner.unmasked_action_groups", return_value=((0, 1), (2,))
+            ),
         ):
             pair, retry = collect_saved_pair(trainer, board, seed=124, retry_limit=1)
         self.assertEqual(pair, (winner_first, winner_second))
@@ -64,8 +67,11 @@ class PairTests(TestCase):
         trainer = Mock()
         trainer.collect_game.side_effect = [arm(0), arm(1)]
         board = SimpleNamespace(ai_action_mask=lambda: [True, True, True])
-        with patch(
-            "training.mixed_batch_runner.unmasked_action_groups", return_value=((0, 1), (2,))
+        with (
+            patch("training.mixed_batch_runner.configure_simulation_rules"),
+            patch(
+                "training.mixed_batch_runner.unmasked_action_groups", return_value=((0, 1), (2,))
+            ),
         ):
             with self.assertRaisesRegex(CurriculumRunError, "distinct legal"):
                 collect_saved_pair(trainer, board, seed=124, retry_limit=0)

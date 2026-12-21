@@ -43,6 +43,7 @@ from tools.evaluate_model_lineage import (
     summarize_head_to_head,
     summarize_standard,
 )
+from tools.evaluation_suite import CURRENT_EVALUATION_RULES_PROTOCOL
 from tools.evaluation_turns import TurnRecords
 from training.curriculum import ACTION_SEED_OFFSET, EVALUATION_RETRY_LIMIT, CurriculumRunner
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
@@ -1130,6 +1131,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             standard_details = tuple(
                 {
                     "comparison": "standard",
+                    "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
                     "model": artifact.name,
                     "evaluation_state": "state",
                     "state_seed": 42,
@@ -1144,6 +1146,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     head_to_head_details.append(
                         {
                             "comparison": "head_to_head",
+                            "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
                             "selection_mode": selection_mode,
                             "archived_model": archive.name,
                             "current_model": current.name,
@@ -1413,6 +1416,15 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     RuntimeError, "original evaluation suite cannot be verified"
                 ):
                     resume()
+                historical_config = dict(config)
+                historical_config.pop("evaluation_rules_protocol")
+                config_path.write_text(json.dumps(historical_config), encoding="utf-8")
+                details_path = run_directory / "game_details.csv"
+                historical_details = details_path.read_bytes()
+                with self.assertRaisesRegex(RuntimeError, "evaluation rules changed"):
+                    resume()
+                self.assertEqual(details_path.read_bytes(), historical_details)
+                self.assertEqual(json.loads(config_path.read_text()), historical_config)
                 config_path.write_text(json.dumps(config), encoding="utf-8")
                 with self.assertRaisesRegex(
                     RuntimeError, "original evaluation rotation and limits"

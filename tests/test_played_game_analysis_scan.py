@@ -1,10 +1,15 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from game.game_runner import ReplayRecord, run_game
 from notation.game_archive import ArchiveScanCancelled, GameFilter, read_game_archive
+from notation.export_base import export_base_game
+from notation.played_archive import save_played_game
 from tests.htn_fixtures import base_seed_124_htn, east_seed_185_htn
+from tests.test_htn_permanent_markers import play_fixture
 
 
 class PlayedGameAnalysisScanTests(unittest.TestCase):
@@ -29,6 +34,107 @@ class PlayedGameAnalysisScanTests(unittest.TestCase):
             )
             self.assertEqual(archive.route_displacements(GameFilter()).matching_games, 2)
             self.assertEqual(archive.route_displacements(GameFilter(map_num=2)).total_events, 11)
+
+    def test_local_britannia_uses_verified_historical_rules_not_current_defaults(self):
+        cases = (
+            ("MoveAny2", 125, 2, (48, 33, 37), (46, 33, 38)),
+            ("MoveAny2", 142, 1, (39, 33, 24), (40, 31, 24)),
+            ("Place2ScotlandOrWales", 135, 1, (30, 44, 45), (27, 45, 45)),
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = []
+            historical = []
+            for kind, seed, moves, old_scores, current_scores in cases:
+                record, game, _ = play_fixture(kind, seed, move_count=moves)
+                text = export_base_game(record)
+                path = save_played_game(
+                    text,
+                    map_num=3,
+                    player_count=3,
+                    setup_seed=seed,
+                    human_seats=(1,),
+                    action_trace=record.action_trace,
+                    root=root,
+                )
+                files.append(path)
+                historical.append((old_scores, tuple(p.order for p in game.end_the_game())))
+                # An ordinary external portable HTN has no exact provenance.
+                external = root / "portable"
+                external.mkdir(exist_ok=True)
+                portable = external / path.name
+                portable.write_text(text, encoding="utf-8")
+                self.assertEqual(read_game_archive(external).games[0].final_scores, current_scores)
+                portable.unlink()
+
+            original = {
+                file: file.read_bytes()
+                for path in files
+                for file in (path, path.with_suffix(".json"))
+            }
+            archive = read_game_archive(root / "played_games", played_archive=True)
+            self.assertEqual(archive.excluded, 0)
+            self.assertCountEqual(
+                [(game.final_scores, game.winner_seats) for game in archive.games], historical
+            )
+            self.assertEqual({file: file.read_bytes() for file in original}, original)
+            self.assertEqual(read_game_archive(files[0].parent), archive)
+
+            # An identified local game has no portable fallback if provenance is absent or invalid.
+            files[0].with_suffix(".json").unlink()
+            sidecar = files[1].with_suffix(".json")
+            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+            payload["britannia_rules_version"] = 1
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
+            archive = read_game_archive(root / "played_games", played_archive=True)
+            self.assertEqual(archive.excluded, 2)
+            self.assertEqual([game.final_scores for game in archive.games], [cases[2][3]])
+            self.assertEqual(read_game_archive(files[0].parent), archive)
+            self.assertTrue(all(path.read_bytes() == original[path] for path in files))
+
+    def test_canonical_modes_take_priority_over_a_portable_duplicate(self):
+        record = run_game(
+            3, 3, 131, explicit_bonus_end_turn=False, britannia_rules_version=0
+        ).replay_record()
+        text = export_base_game(record)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            old_path = save_played_game(
+                text,
+                map_num=3,
+                player_count=3,
+                setup_seed=record.seed,
+                human_seats=(1,),
+                action_trace=record.action_trace,
+                root=root,
+            )
+            # The same actual indexed trace must also be legal in the corrected mode.
+            current = ReplayRecord(
+                3, 3, record.seed, record.action_trace, britannia_rules_version=1
+            )
+            self.assertEqual(export_base_game(current), text)
+            save_played_game(
+                text,
+                map_num=3,
+                player_count=3,
+                setup_seed=record.seed,
+                human_seats=(1,),
+                action_trace=record.action_trace,
+                britannia_rules_version=1,
+                root=root,
+            )
+            # Arbitrary portable copies can sort before or after canonical IDs.
+            for name in ("000-copy.htn", "zzz-copy.htn"):
+                (old_path.parent / name).write_text(text, encoding="utf-8")
+            for archive in (
+                read_game_archive(root / "played_games", played_archive=True),
+                read_game_archive(old_path.parent),
+            ):
+                self.assertEqual((len(archive.games), archive.duplicates), (2, 2))
+                self.assertCountEqual(
+                    [entry.final_scores for entry in archive.games],
+                    [(19, 9, 14), (12, 9, 14)],
+                )
 
     def test_tree_uses_one_budget_and_cancels_between_files(self):
         with TemporaryDirectory() as directory:

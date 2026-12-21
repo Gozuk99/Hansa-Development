@@ -42,6 +42,9 @@ def _score_witness():
     return generate_near_term_win(14_000_042, max_attempts=2)
 
 
+from tests.htn_fixtures import rules_of
+
+
 class FrozenQ:
     def __init__(self, game):
         self.output = torch.full((1, len(game.ai_action_mask())), 3.0)
@@ -1207,6 +1210,7 @@ class CaptureCloseCallTests(unittest.TestCase):
         trajectory = SimpleNamespace(
             seat_tiers=[1] * len(game.players),
             action_trace=trace,
+            **rules_of(game),
             final_scores=[player.final_score for player in end.players],
             winner_indices=[p.order - 1 for p in end.end_the_game()] if end.game_end else [],
         )
