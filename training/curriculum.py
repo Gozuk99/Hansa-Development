@@ -217,6 +217,7 @@ CSV_FIELDS = (
     "move_action_count",
     "spent_action_count",
     "pointless_move_workflows",
+    "avoidable_move_undo_candidates",
     "pointless_normal_move_workflows",
     "pointless_move_any2_workflows",
     "immediate_one_piece_q_undos",
@@ -1175,6 +1176,18 @@ class CurriculumRunner:
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),
+            "avoidable_move_undo_candidates": (
+                sum(
+                    bool(getattr(decision, "undo_initial_alternative_groups", ()))
+                    for decision in trajectory.decisions
+                )
+                if (
+                    is_training
+                    and trajectory.completed
+                    and self.trainer.config.learn_avoidable_move_undos
+                )
+                else None
+            ),
             "pointless_normal_move_workflows": getattr(
                 trajectory, "pointless_normal_move_workflows", 0
             ),

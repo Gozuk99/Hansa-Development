@@ -310,6 +310,41 @@ no legal square is available. A forced skip is replayable but is not a move
 the model trains on. The separate checkpoint remembers this choice. Existing
 runs, fixed evaluation, and other bonus markers keep their original rules.
 
+### Optional learning from avoidable Move undos
+
+This experiment is off by default. It does not block Moves, change ordinary
+game rewards, or punish a necessary final restoration. During training, it
+marks only the initial pickup of a completed paid Move that restores the
+exact board, when an already-legal direct Place at that initial decision
+would have filled the last empty post of a route (with at least two paid
+actions remaining). The model is taught to rank the wasted pickup below
+the best such Place. This is a limited preference, not proof that the Place
+is strategically best: a different productive Move can share the same initial
+pickup. It does not directly increase the alternative Place's Q-value.
+The ordinary discounted return, final-placement preference,
+and existing repeated/all-Move penalties are unchanged.
+This experiment applies only to ordinary generated self-play. Standalone
+saved-position practice, forced Map 2 openings, mixed-position runs, and
+evaluation do not use this lesson. Keep dedicated regional Move→Claim
+practice separate from this experiment.
+
+Use copies of a verified completed training checkpoint, matching results CSV,
+and playable model in a separate run directory. With the same copy layout as
+the opening-upgrade experiment below, start the experiment with:
+
+```powershell
+python tools/run_curriculum_training.py --checkpoint experiments/undo.pth --learn-avoidable-move-undos --undo-backup "PATH_TO_VERIFIED_COMPLETED_BACKUP" --iterations 500 --batch 1 --disable-evaluation-sleep
+```
+
+The copied model and results must be in `experiments/undo.pth.run/` unless
+explicitly supplied. The checkpoint remembers the experiment on resume.
+`avoidable_move_undo_candidates` counts qualifying initial decisions in each
+completed training game, not the number sampled for model updates. Existing
+historical rows, disabled runs and evaluation rows leave this field blank.
+A count of zero means the narrow lesson had no qualifying event, not that
+every Move was useful. Compare against the unchanged fixed evaluation before
+judging whether the lesson helps.
+
 ## Practice from saved positions
 
 See [Save Game and Load Saved Game](../README.md#run-the-interactive-game)
