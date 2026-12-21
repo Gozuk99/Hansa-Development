@@ -1,0 +1,246 @@
+"""Opt-in 250 normal + 250 on-demand focused games on one resumable model."""
+
+from contextlib import redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import move_workflow_exploration_categories
+from game.persistence import save_game
+from game.structured_actions import PostInteraction
+from game.turn_state import TurnPhase
+from tools.generate_move_claim_early import board_fingerprint
+from training.balanced_curriculum import (
+    BalancedCurriculumRunner,
+    _PROFILE_BY_NAME,
+    starting_bonus_marker_routes,
+)
+from training.curriculum import CurriculumRunError, StateDescriptor
+from training.focused_plan import (
+    FOCUSED_BATCH_SIZE,
+    FOCUSED_PROFILE,
+    FOCUSED_SEED_WINDOW,
+    focused_resume_origin,
+    focused_seed,
+    focused_slot,
+)
+from training.focused_states import generate_focused_start
+from training.practice_overlap import verified_holdout
+from training.self_play import (
+    _post_contexts_by_slot,
+    apply_full_income_square_green_city_policy,
+    loaded_normal_move_context,
+    move1_scaffold_action_mask,
+    training_action_mask,
+    training_move_scaffold_action_families,
+)
+from training.targeted_state_generator import StateGenerationError, _development_total
+
+
+def _policy_identity(config, curriculum_config):
+    return {
+        "full_income_square_green_city": config.full_income_square_green_city,
+        "disable_move_action": config.disable_move_action,
+        "move_general_stock_threshold": config.move_general_stock_threshold,
+        "curriculum_seed": curriculum_config.seed,
+        "retry_limit": curriculum_config.retry_limit,
+    }
+
+
+def verify_focused_policy(start, config):
+    """Witnesses must remain visible under the real training filters, not just rules."""
+    for trace in (start.proof, start.alternate_proof):
+        if not trace:
+            continue
+        game = deepcopy(start.game)
+        contexts = _post_contexts_by_slot(game)
+        placement_begun = False
+        for step, index in enumerate(trace):
+            mask = training_action_mask(
+                game,
+                disable_move_action=config.disable_move_action,
+                move_general_stock_threshold=config.move_general_stock_threshold,
+                post_contexts=contexts,
+                restrict_fresh_opening=False,
+            )
+            if config.full_income_square_green_city and apply_full_income_square_green_city_policy(
+                game, mask
+            ):
+                raise StateGenerationError("Focused witness requires a policy-skipped green office")
+            if game.turn_phase is TurnPhase.MOVE_PIECES and not placement_begun:
+                context = loaded_normal_move_context(game, contexts)
+                if context is None:
+                    raise StateGenerationError("Focused Move is missing its normal Move context")
+                legal = tuple(mask.nonzero(as_tuple=False).flatten().tolist())
+                categories = move_workflow_exploration_categories(
+                    game, legal, post_contexts=contexts
+                )
+                pickups, placements = training_move_scaffold_action_families(
+                    1,
+                    len(game.current_player.holding_pieces),
+                    False,
+                    min(game.current_player.book, context.movable_pieces_at_start),
+                    categories,
+                    evaluation=False,
+                )
+                mask = move1_scaffold_action_mask(mask, pickups, placements)
+            if not bool(mask[index]):
+                raise StateGenerationError("Focused witness is hidden by the current training mask")
+            if (
+                step == 0
+                and start.alternatives
+                and not any(bool(mask[alternative]) for alternative in start.alternatives)
+            ):
+                raise StateGenerationError("Focused witness has no policy-visible alternate action")
+            if game.turn_phase is TurnPhase.MOVE_PIECES:
+                action = DEFAULT_ACTION_CODEC.decode(index)
+                if isinstance(action, PostInteraction):
+                    placement_begun |= not game.post_context(action.post_slot)[1].is_owned()
+            game.apply_ai_action(index)
+
+
+class FocusedCurriculumRunner(BalancedCurriculumRunner):
+    """Use the existing full-game collector/optimizer/evaluation for every start."""
+
+    _supports_focused_profile = True
+
+    def __init__(self, trainer, config, *args, **kwargs):
+        saved = trainer.curriculum_state or {}
+        if config.training_games_per_batch != FOCUSED_BATCH_SIZE:
+            raise ValueError("Focused curriculum requires exactly 500 training games per batch")
+        if (
+            config.opening_upgrade_bonus
+            or trainer.config.opening_placement_preference
+            or getattr(trainer.config, "learn_avoidable_move_undos", False)
+        ):
+            raise ValueError(
+                "Keep focused curriculum separate from experimental reward/undo settings"
+            )
+        if "mixed_plan_id" in saved:
+            raise ValueError("Restore a normal completed checkpoint, not a mixed experiment")
+        if saved.get("batch_complete") is not True or not saved.get("results_sha256"):
+            raise ValueError(
+                "Restore a verified completed training batch before focused curriculum"
+            )
+        super().__init__(trainer, config, *args, **kwargs)
+        self.focused_holdout_origins, self.focused_holdout_id = verified_holdout(
+            (self.evaluation_suite_directory,), pin_assets=True
+        )
+        self.focused_origin_generation = focused_resume_origin(
+            saved,
+            self.training_generation_number,
+            self.focused_holdout_id,
+            _policy_identity(trainer.config, config),
+        )
+        self._focused_board_keys = set()
+        self._pending_focused_key = None
+
+    def _current_focus_slot(self):
+        return focused_slot(
+            self.config.seed, self.training_generation_number - self.focused_origin_generation
+        )
+
+    def _configuration_for_game(self):
+        slot = self._current_focus_slot()
+        return slot.map_num, slot.player_count
+
+    def _maturity_for_game(self, generation_number=None):
+        if generation_number is None:
+            generation_number = self._current_focus_slot().index
+        return super()._maturity_for_game(generation_number)
+
+    def _move_continuation_spec(self, maturity, generation_number=None):
+        if generation_number is None:
+            generation_number = self._current_focus_slot().index
+        return super()._move_continuation_spec(maturity, generation_number)
+
+    def _curriculum_state(self, *, batch_complete=True):
+        return {
+            **super()._curriculum_state(batch_complete=batch_complete),
+            "focused_profile": FOCUSED_PROFILE,
+            "focused_origin_generation": self.focused_origin_generation,
+            "focused_holdout_id": self.focused_holdout_id,
+            "focused_policy": _policy_identity(self.trainer.config, self.config),
+        }
+
+    def _record_completed_training_game(self):
+        if self._pending_focused_key is not None:
+            self._focused_board_keys.add(self._pending_focused_key)
+            self._pending_focused_key = None
+        super()._record_completed_training_game()
+
+    @staticmethod
+    def _verify_seed_window(setup_seed, actual_seed):
+        if (
+            type(actual_seed) is not int
+            or not setup_seed <= actual_seed < setup_seed + FOCUSED_SEED_WINDOW
+        ):
+            raise StateGenerationError("Generator escaped its reserved setup seed window")
+
+    def _verify_origin(self, map_num, player_count, seed):
+        if (map_num, player_count, seed) in self.focused_holdout_origins:
+            raise StateGenerationError("Generated starting position belongs to held-out evaluation")
+
+    def _generate_state(self, stage, seed, directory, *, map_num=None, player_count=None):
+        # Evaluation is the untouched parent path, never the focused timetable.
+        if map_num is not None or player_count is not None:
+            return super()._generate_state(
+                stage, seed, directory, map_num=map_num, player_count=player_count
+            )
+        slot = self._current_focus_slot()
+        self._pending_focused_key = None
+        if (
+            self.training_generation_number - self.focused_origin_generation
+        ) % FOCUSED_BATCH_SIZE == 0:
+            self._focused_board_keys.clear()
+        retry = seed - (self.config.seed + self.game_number * 10_007)
+        setup_seed = focused_seed(self.training_generation_number, retry, self.config.retry_limit)
+        if not slot.focused:
+            descriptor = super()._generate_state(stage, setup_seed, directory)
+            actual_seed = descriptor.seed
+            if descriptor.metadata_path is not None:
+                actual_seed = json.loads(descriptor.metadata_path.read_text())["attempt_seed"]
+            self._verify_seed_window(setup_seed, actual_seed)
+            self._verify_origin(descriptor.map_num, descriptor.player_count, actual_seed)
+            return descriptor
+
+        with redirect_stdout(StringIO()):
+            move_profile = _PROFILE_BY_NAME[("mid", "late", "end")[slot.occurrence % 3]]
+            start = generate_focused_start(slot, setup_seed, move_profile=move_profile)
+            verify_focused_policy(start, self.trainer.config)
+        game = start.game
+        self._verify_seed_window(setup_seed, game.seed)
+        self._verify_origin(game.map_num, len(game.players), game.seed)
+        key = board_fingerprint(game)
+        if key in self._focused_board_keys:
+            raise StateGenerationError("Focused board repeats a completed position in this batch")
+        self._pending_focused_key = key
+        path = save_game(game, directory / f"focus-{game.seed}.hansa")
+        descriptor = StateDescriptor(
+            path=path,
+            metadata_path=None,
+            map_num=game.map_num,
+            player_count=len(game.players),
+            seed=game.seed,
+            scenario=f"{start.stage}+focus_{start.label}",
+            starting_position=start.stage,
+            starting_scores_by_seat=tuple(player.score for player in game.players),
+            starting_development_by_seat=tuple(
+                _development_total(game, player) for player in game.players
+            ),
+            mission_cards_enabled=game.use_mission_cards,
+            emperors_favour_enabled=game.use_emperors_favour,
+            emperors_favour_tiles=tuple(game.tile_pool),
+            bonus_marker_supply_mode="standard",
+            bonus_marker_draw_supply=tuple(game.selected_map.bonus_marker_pool),
+            starting_bonus_marker_routes=starting_bonus_marker_routes(game),
+        )
+        self._latest_descriptor = descriptor
+        return descriptor
+
+    def _collect_evaluation(self, stage, directory):
+        origins, identity = verified_holdout((self.evaluation_suite_directory,), pin_assets=True)
+        if origins != self.focused_holdout_origins or identity != self.focused_holdout_id:
+            raise CurriculumRunError("Held-out evaluation changed during focused curriculum")
+        return super()._collect_evaluation(stage, directory)

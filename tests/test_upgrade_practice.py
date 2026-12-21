@@ -13,7 +13,14 @@ from game.structured_actions import RouteInteraction
 from tools.generate_training_states import main
 from training.practice_positions import practice_position_metadata
 from training.practice_selection import select_practice_positions
-from training.upgrade_practice import available_upgrade_claims, upgrade_practice_positions
+from training.upgrade_practice import (
+    EARLY_INTERACTION_LIMIT,
+    EARLY_ROUND_LIMIT,
+    EARLY_SCORE_LIMIT,
+    available_upgrade_claims,
+    generate_early_upgrade_claim,
+    upgrade_practice_positions,
+)
 
 
 class UpgradePracticeTests(unittest.TestCase):
@@ -119,3 +126,64 @@ class UpgradePracticeTests(unittest.TestCase):
     def test_upgrade_practice_cannot_write_evaluation(self):
         with self.assertRaisesRegex(SystemExit, "cannot be combined"):
             main(["--upgrade-claim-practice", "--eval"])
+
+    def test_early_upgrade_claims_are_reachable_and_bounded_across_board_sizes(self):
+        with redirect_stdout(io.StringIO()):
+            for map_num in (1, 2, 3):
+                for players in (3, 4, 5):
+                    with self.subTest(map_num=map_num, players=players):
+                        result = None
+                        for seed in range(1, 13):
+                            result = generate_early_upgrade_claim(map_num, players, seed=seed)
+                            if result is not None:
+                                break
+                        self.assertIsNotNone(result)
+                        claim, game = result
+                        self.assertEqual(claim["stage"], "early")
+                        self.assertEqual(claim["seat"], game.current_player.order)
+                        self.assertEqual(claim["setup_seed"], game.seed)
+                        self.assertLessEqual(game.round_number, EARLY_ROUND_LIMIT)
+                        self.assertLessEqual(max(p.score for p in game.players), EARLY_SCORE_LIMIT)
+                        self.assertLessEqual(len(claim["action_trace"]), EARLY_INTERACTION_LIMIT)
+                        legal = legal_action_indices(game)
+                        self.assertIn(claim["action_index"], legal)
+                        self.assertIn(claim["alternate_action_index"], legal)
+                        self.assertNotEqual(claim["action_index"], claim["alternate_action_index"])
+
+                        # Rebuild and replay the exact legal prefix; no fabricated board.
+                        replay = GameConfiguration(
+                            map_num=map_num,
+                            player_count=players,
+                            player_controls=human_players(players),
+                            seed=claim["setup_seed"],
+                            randomize_starting_bonus_marker_locations=True,
+                        ).create_game()
+                        replay.set_interactive_errors(False)
+                        for index in claim["action_trace"]:
+                            self.assertIn(index, legal_action_indices(replay))
+                            replay.apply_ai_action(index)
+                        self.assertEqual(replay.current_player.order, claim["seat"])
+                        action = DEFAULT_ACTION_CODEC.decode(claim["action_index"])
+                        route = replay.selected_map.routes[action.route_slot]
+                        self.assertTrue(route.is_controlled_by(replay.current_player))
+                        self.assertIn(claim["action_index"], legal_action_indices(replay))
+                        self.assertIn(claim["alternate_action_index"], legal_action_indices(replay))
+                        replay.apply_ai_action(claim["alternate_action_index"])
+                        alternative_player = replay.players[claim["seat"] - 1]
+                        self.assertEqual(
+                            getattr(alternative_player, claim["upgrade"].lower()), claim["before"]
+                        )
+                        if claim["upgrade"] == "Keys":
+                            self.assertEqual(
+                                alternative_player.keys_index, claim["before_track_index"]
+                            )
+
+    def test_early_upgrade_claim_validation_and_options(self):
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            generate_early_upgrade_claim(1, 3, seed=-1)
+        with self.assertRaisesRegex(ValueError, "seat"):
+            generate_early_upgrade_claim(1, 3, seed=1, seat=4)
+        with self.assertRaisesRegex(ValueError, "ability"):
+            generate_early_upgrade_claim(1, 3, seed=1, ability="missing")
+        with self.assertRaisesRegex(ValueError, "Mission Cards"):
+            generate_early_upgrade_claim(2, 3, seed=1, use_mission_cards=True)
