@@ -12,6 +12,7 @@ from unittest.mock import patch
 from tools.evaluation_suite import (
     CURRENT_EVALUATION_RULES_PROTOCOL,
     HISTORICAL_EVALUATION_RULES_PROTOCOL,
+    PREVIOUS_EVALUATION_RULES_PROTOCOL,
     lineage_action_seed,
     suite_fingerprint,
 )
@@ -56,6 +57,17 @@ class PairedEvaluationReportTests(unittest.TestCase):
             current.pop("evaluation_rules_protocol"), CURRENT_EVALUATION_RULES_PROTOCOL
         )
         self.assertEqual(old, current)
+        previous = [
+            {**row, "evaluation_rules_protocol": PREVIOUS_EVALUATION_RULES_PROTOCOL}
+            for row in historical
+        ]
+        prior = report(previous, "v9", "T0")
+        self.assertEqual(prior.pop("evaluation_rules_protocol"), PREVIOUS_EVALUATION_RULES_PROTOCOL)
+        self.assertEqual(prior, current)
+        with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
+            report(previous[:1] + modern[1:], "v9", "T0")
+        with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
+            report(previous, "v9", "T0", rules_protocol=CURRENT_EVALUATION_RULES_PROTOCOL)
         with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
             report(historical[:1] + modern[1:], "v9", "T0")
         with self.assertRaisesRegex(ValueError, "different evaluation rules protocols"):
