@@ -955,7 +955,11 @@ class TrainingResultsChartTests(unittest.TestCase):
                 writer = csv.DictWriter(
                     output,
                     fieldnames=(
-                        "game#", "run_type", "completion_reason", "latest_loss", "retry_count"
+                        "game#",
+                        "run_type",
+                        "completion_reason",
+                        "latest_loss",
+                        "retry_count",
                     ),
                 )
                 writer.writeheader()
