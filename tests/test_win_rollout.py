@@ -15,7 +15,7 @@ from game.win_rollout import (
     score_outlook,
     snapshot_for_rollout,
 )
-from training.near_term_win import generate_near_term_win
+from tests.near_term_fixtures import shared_near_term_win
 
 
 class WinRolloutTests(TestCase):
@@ -96,7 +96,7 @@ class WinRolloutTests(TestCase):
             self.assertLessEqual(abs(3 * (share - points / sum(scores))), 0.1)
 
     def test_a_verified_finish_overrides_score_outlook(self):
-        game = generate_near_term_win(14_000_042, max_attempts=2).game
+        game = shared_near_term_win(14_000_042, max_attempts=2).game
         snapshot = snapshot_for_rollout(game)
         with patch("game.win_rollout.score_outlook") as estimate:
             result = analyze_position(snapshot, 5, stop=Event())

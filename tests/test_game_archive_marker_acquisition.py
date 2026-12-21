@@ -3,10 +3,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
-from game.game_runner import run_game, select_progress_action
-from game.structured_actions import BonusMarkerInteraction
 from notation.export_base import export_base_game
 from notation.game_archive import (
     CompletedGame,
@@ -18,6 +14,7 @@ from notation.game_archive import (
 )
 from notation.htn import parse
 from notation.replay import replay
+from tests.htn_fixtures import base_seed_124_htn, base_seed_129_develop_htn
 from tests.test_htn_permanent_markers import play_fixture
 
 
@@ -43,7 +40,7 @@ def marker_facts(text):
 
 class MarkerAcquisitionTests(unittest.TestCase):
     def test_acquired_type_is_not_the_replacement_draw_and_last_marker_counts(self):
-        text = export_base_game(run_game(1, 3, 124).replay_record())
+        text = base_seed_124_htn()
         record, facts, result = marker_facts(text)
         self.assertEqual(len(facts.marker_acquisitions), 13)
         self.assertEqual(facts.marker_acquisitions[0], (1, 4, "GOS-HIL", "Move3"))
@@ -68,15 +65,7 @@ class MarkerAcquisitionTests(unittest.TestCase):
         )
 
     def test_spending_markers_does_not_count_the_same_marker_twice(self):
-        develop = DEFAULT_ACTION_CODEC.encode(
-            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]),
-        )
-
-        def choose(game, legal, rng):
-            return develop if develop in legal else select_progress_action(game, legal, rng)
-
-        with patch("game.game_runner.select_progress_action", side_effect=choose):
-            text = export_base_game(run_game(1, 3, 129).replay_record())
+        text = base_seed_129_develop_htn()
         _, facts, result = marker_facts(text)
         self.assertIn("B DVs[B]", text)
         self.assertIn("B DVs[L]", text)

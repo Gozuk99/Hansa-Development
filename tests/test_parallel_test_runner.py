@@ -12,6 +12,7 @@ from tools.run_complete_tests import _ids, _stop_child
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/run_complete_tests.py"
 TARGET = "test_targeted_state_generator.py"
 OTHER = "test_other.py"
+SECOND_TARGET = "test_action_validation.py"
 
 FIXTURE = """
 import unittest
@@ -94,13 +95,15 @@ class EarlyExit(unittest.TestCase):
 
 
 class CompleteTestRunnerTests(unittest.TestCase):
-    def run_fixture(self, targeted, remaining, *arguments):
+    def run_fixture(self, targeted, remaining, *arguments, second_target=None):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             if targeted is not None:
                 (root / TARGET).write_text(targeted, encoding="utf-8")
             if remaining is not None:
                 (root / OTHER).write_text(remaining, encoding="utf-8")
+            if second_target is not None:
+                (root / SECOND_TARGET).write_text(second_target, encoding="utf-8")
             return subprocess.run(
                 [
                     sys.executable,
@@ -116,14 +119,15 @@ class CompleteTestRunnerTests(unittest.TestCase):
             )
 
     def test_serial_and_parallel_preserve_test_ids_and_module_class_fixture_order(self):
-        serial = self.run_fixture(FIXTURE, FIXTURE, "--serial")
-        parallel = self.run_fixture(FIXTURE, FIXTURE)
+        serial = self.run_fixture(FIXTURE, FIXTURE, "--serial", second_target=FIXTURE)
+        parallel = self.run_fixture(FIXTURE, FIXTURE, second_target=FIXTURE)
         self.assertEqual(serial.returncode, 0, serial.stderr)
         self.assertEqual(parallel.returncode, 0, parallel.stderr)
-        self.assertIn("Ran 4 tests", serial.stderr)
-        self.assertIn("Running 2 remaining tests and 2 targeted tests", parallel.stdout)
-        self.assertEqual(parallel.stderr.count("Ran 2 tests"), 2)
-        for module in ("test_targeted_state_generator", "test_other"):
+        self.assertIn("Ran 6 tests", serial.stderr)
+        self.assertIn("Running 2 remaining tests and 4 targeted tests", parallel.stdout)
+        self.assertIn("Ran 2 tests", parallel.stderr)
+        self.assertIn("Ran 4 tests", parallel.stderr)
+        for module in ("test_action_validation", "test_targeted_state_generator", "test_other"):
             for method in ("test_a", "test_b"):
                 case = f"{method} ({module}.Fixture.{method})"
                 self.assertEqual(serial.stderr.count(case), 1)
@@ -180,6 +184,7 @@ class CompleteTestRunnerTests(unittest.TestCase):
             _ids([case, case])
         with TemporaryDirectory() as directory:
             (Path(directory) / TARGET).write_text(FIXTURE, encoding="utf-8")
+            (Path(directory) / SECOND_TARGET).write_text(FIXTURE, encoding="utf-8")
             result = subprocess.run(
                 [
                     sys.executable,
@@ -188,7 +193,11 @@ class CompleteTestRunnerTests(unittest.TestCase):
                     "--start-directory",
                     directory,
                 ],
-                input='["wrong.test"]',
+                input=(
+                    '["test_action_validation.Fixture.test_a",'
+                    '"test_targeted_state_generator.Fixture.test_a",'
+                    '"test_targeted_state_generator.Fixture.test_b"]'
+                ),
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -207,7 +216,7 @@ class CompleteTestRunnerTests(unittest.TestCase):
         self.assertEqual(child.wait.call_args_list, [call(timeout=5), call()])
 
     def test_missing_target_is_rejected_in_parallel_mode(self):
-        result = self.run_fixture(None, FIXTURE)
+        result = self.run_fixture(None, FIXTURE, second_target=FIXTURE)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("nonempty suite", result.stderr)
         serial = self.run_fixture(None, FIXTURE, "--serial")

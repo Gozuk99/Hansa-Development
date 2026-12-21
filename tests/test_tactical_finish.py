@@ -1,4 +1,3 @@
-import pickle
 import unittest
 from copy import deepcopy
 
@@ -20,14 +19,8 @@ from training.near_term_win import generate_near_term_win
 
 
 class TacticalFinishTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        fixture = generate_near_term_win(14_000_042, max_attempts=2)
-        cls._fixture_bytes = pickle.dumps(fixture, protocol=pickle.HIGHEST_PROTOCOL)
-
     def setUp(self):
-        self.fixture = pickle.loads(self._fixture_bytes)
+        self.fixture = shared_near_term_win(14_000_042, max_attempts=2)
         self.game = self.fixture.game
         self.game.current_player.messages_enabled = False
 

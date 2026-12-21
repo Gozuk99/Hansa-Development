@@ -5,11 +5,8 @@ from unittest.mock import patch
 import pygame
 
 from drawing import game_analysis
-from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
-from game.game_runner import create_headless_game, run_game, select_progress_action
-from game.structured_actions import BonusMarkerInteraction, RouteInteraction
-from notation.export_base import export_base_game
+from game.game_runner import create_headless_game
+from game.structured_actions import RouteInteraction
 from notation.game_archive import (
     CompletedGame,
     GameArchive,
@@ -21,6 +18,7 @@ from notation.game_archive import (
 )
 from notation.htn import parse
 from notation.replay import replay
+from tests.htn_fixtures import base_seed_129_develop_htn
 
 
 class FirstUpgradeAnalysisTests(unittest.TestCase):
@@ -43,15 +41,7 @@ class FirstUpgradeAnalysisTests(unittest.TestCase):
         self.assertEqual(archive.first_upgrade_counts(GameFilter(map_num=1))[:2], (0, 0))
 
     def test_develop_ability_marker_counts_first_upgrade_not_later_upgrade(self):
-        develop = DEFAULT_ACTION_CODEC.encode(
-            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]),
-        )
-
-        def choose(game, legal, rng):
-            return develop if develop in legal else select_progress_action(game, legal, rng)
-
-        with patch("game.game_runner.select_progress_action", side_effect=choose):
-            record = parse(export_base_game(run_game(1, 3, 129).replay_record()))
+        record = parse(base_seed_129_develop_htn())
         previous, first, steps = {}, {}, []
         item_number = 0
 
