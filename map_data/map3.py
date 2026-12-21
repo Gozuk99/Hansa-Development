@@ -73,6 +73,15 @@ class Map3(Map):
         else:
             self.bonus_marker_positions[("Carlisle", "Newcastle")] = (721, 202)
 
+    def regional_scoring_cities(self, region):
+        """Return the cities whose printed banner belongs to this scoring region."""
+        color = {"Wales": BLACKISH_BROWN, "Scotland": DARK_BLUE}[region]
+        # Scotland has no blue cities on the three-player side. The Isle of
+        # Man counts for both countries only on the side that includes both.
+        if not any(city.color == color for city in self.cities):
+            return []
+        return [city for city in self.cities if city.color == color or city.name == "IsleOfMan"]
+
     def create_cities_and_routes(self, num_players):
         # Define Map3-specific cities and offices
         # Define cities
