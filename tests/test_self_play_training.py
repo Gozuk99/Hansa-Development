@@ -3384,9 +3384,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         elif marker_type == "ClaimGreenCity":
                             self.assertEqual(replay.waiting_for_bm_green_city, useful)
                         elif marker_type == "MoveAny2":
-                            self.assertEqual(
-                                bool(replay.ai_action_mask()[: 2 * MAX_POSTS].any()), useful
-                            )
+                            self.assertEqual(any(replay.ai_action_mask()[: 2 * MAX_POSTS]), useful)
                         result = self._collect_scripted_reward_trace(game, (index,))
                         self.assertEqual(result.spent_action_count, 1)
                         self.assertEqual(
@@ -3488,7 +3486,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         self.assertTrue(replay.game_end_pending_immediate_resolution)
                         self.assertFalse(replay.game_end)
                         self.assertEqual(
-                            replay.ai_action_mask().nonzero().flatten().tolist(), [736]
+                            [
+                                index
+                                for index, allowed in enumerate(replay.ai_action_mask())
+                                if allowed
+                            ],
+                            [736],
                         )
                         replay.apply_ai_action(script[1])
                         validate_loaded_game(replay)
