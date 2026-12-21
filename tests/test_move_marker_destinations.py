@@ -10,6 +10,7 @@ from game.loaded_state_validation import validate_loaded_game
 from game.persistence import _deserialize_snapshot, _serialize_snapshot
 from game.structured_actions import BonusMarkerInteraction, ControlInteraction, RouteInteraction
 from map_data.constants import MAX_POSTS
+from map_data.map_attributes import BonusMarker
 
 
 def add_piece(post, player, shape):
@@ -22,6 +23,74 @@ def add_piece(post, player, shape):
 
 
 class MoveMarkerDestinationTests(unittest.TestCase):
+    def test_eastern_move_three_keeps_trader_destinations_after_merchant(self):
+        for seats in (4, 5):
+            with self.subTest(seats=seats):
+                game = create_headless_game(2, seats, seed=124)
+                game.set_interactive_errors(False)
+                player, opponent = game.players[:2]
+                # A late, crowded but stock-conserving board. Every flexible
+                # post is occupied by a trader; maritime merchant-only posts are open.
+                for owner in game.players:
+                    for ability in ("Keys", "Privilege", "Actions", "Bank"):
+                        while owner.perform_upgrade(ability):
+                            pass
+                    owner.start_turn()
+                game.round_number = 20
+                game.turn_number = 19 * seats + 1
+                posts = [post for route in game.selected_map.routes for post in route.posts]
+                traders = [post for post in posts if post.required_shape is None]
+                trader_posts = traders[:2]
+                merchant_post = next(post for post in posts if post.required_shape == "circle")
+                for post in trader_posts:
+                    add_piece(post, opponent, "square")
+                add_piece(merchant_post, opponent, "circle")
+                for post in traders[2:]:
+                    owner = next(
+                        owner
+                        for owner in game.players
+                        if owner.general_stock_squares + owner.personal_supply_squares
+                    )
+                    add_piece(post, owner, "square")
+                game.selected_map.bonus_marker_pool.remove("Move3")
+                player.bonus_markers.append(BonusMarker("Move3", owner=player))
+                validate_loaded_game(game)
+
+                def click(post, *, merchant=False):
+                    return DEFAULT_ACTION_CODEC.decode(
+                        posts.index(post) + (MAX_POSTS if merchant else 0)
+                    )
+
+                game.apply_structured_action(
+                    BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
+                )
+                paid_before = player.paid_actions_spent_this_turn
+                actions_before = player.actions_remaining
+                game.apply_structured_action(click(merchant_post, merchant=True))
+                for post in trader_posts:
+                    game.apply_structured_action(click(post))
+                validate_loaded_game(game)
+                self.assertEqual(
+                    [piece[0] for piece in player.holding_pieces], ["circle", "square", "square"]
+                )
+
+                for post in trader_posts:
+                    stranded = click(post, merchant=True)
+                    self.assertNotIn(stranded, game.get_legal_actions())
+                    self.assertFalse(game.ai_action_mask()[DEFAULT_ACTION_CODEC.encode(stranded)])
+                safe = click(merchant_post, merchant=True)
+                self.assertIn(safe, game.get_legal_actions())
+                game.apply_structured_action(safe)
+                for post in trader_posts:
+                    placement = click(post)
+                    self.assertIn(placement, game.get_legal_actions())
+                    game.apply_structured_action(placement)
+                    validate_loaded_game(game)
+                self.assertFalse(player.holding_pieces)
+                self.assertFalse(game.waiting_for_bm_move3)
+                self.assertEqual(player.paid_actions_spent_this_turn, paid_before)
+                self.assertEqual(player.actions_remaining, actions_before)
+
     def test_britannia_movement_markers_keep_a_destination_for_the_second_piece(self):
         for marker in ("Move3", "MoveAny2"):
             with self.subTest(marker=marker):
