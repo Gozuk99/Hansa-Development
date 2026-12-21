@@ -786,6 +786,7 @@ def human_import_positions(args):
             replay_rules = {
                 "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
                 "britannia_rules_version": indexed.britannia_rules_version,
+                "green_city_tribute_rules_version": indexed.green_city_tribute_rules_version,
             }
             setup_seed = indexed.seed
             if (indexed.map_num, indexed.num_players, setup_seed) in held_out:
@@ -850,10 +851,13 @@ def human_import_positions(args):
             copied = deepcopy(game)
             try:
                 configure_simulation_rules(
-                    copied, explicit_bonus_end_turn=True, britannia_rules_version=1
+                    copied,
+                    explicit_bonus_end_turn=True,
+                    britannia_rules_version=1,
+                    green_city_tribute_rules_version=1,
                 )
             except ValueError:
-                # An old Britannia midturn cannot be safely converted for training.
+                # A midturn under historical rules may not safely convert for training.
                 skipped_rule_states += 1
                 return
             # Imported HTN has no original controller RNG; match the native

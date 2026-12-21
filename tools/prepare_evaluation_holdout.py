@@ -87,6 +87,7 @@ def planned_position(record, target_round):
         record.seed,
         explicit_bonus_end_turn=record.explicit_bonus_end_turn,
         britannia_rules_version=record.britannia_rules_version,
+        green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     )
     if target_round is None:
         return 0, game
