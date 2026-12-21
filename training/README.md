@@ -344,31 +344,27 @@ demand and checked for an available useful choice under the actual training
 mask. The witness is not a forced model move. Only completed games train; this
 does not automatically select manually saved or close-call practice positions.
 
-Begin from a verified **completed ordinary** training backup, not a fresh
-model. Pick the newest `batch_NNNN` folder inside your ordinary run's
-`training_checkpoint.pth.run/backups/` (or `training_output/backups/` for
-the default run). Substitute its actual path below. Do not use a rolling
-`game_NNNN` or legacy backup.
+The same training script and default files can be used. Begin with a verified
+**completed ordinary** backup matching the current checkpoint, model, and
+results CSV. From the repository root:
 
 ```powershell
-$source = "training_output/model-v6-YOUR-RUN/training_checkpoint.pth.run/backups/batch_NNNN"
-python -c "from training.curriculum import verify_completed_backup; import sys; print(verify_completed_backup(sys.argv[1])['batch_number'])" "$source"
-if ($LASTEXITCODE -ne 0) { throw "Backup verification failed" }
-$run = "training_output/focused-v2-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
-Copy-Item "$source/training_checkpoint.pth","$source/results.csv","$source/hansa_nn_model.pth" -Destination $run -ErrorAction Stop
-python tools/run_curriculum_training.py --checkpoint "$run/training_checkpoint.pth" --csv "$run/results.csv" --playable-model "$run/hansa_nn_model.pth" --focused-curriculum --focused-backup "$source" --iterations 500 --batch 100 --full-income-square-green-city --disable-evaluation-sleep
+python tools/run_curriculum_training.py --focused-curriculum --iterations 500 --batch 100 --disable-evaluation-sleep
 ```
 
-This preserves your original model and history. Keep the copied run's model
-policy: omit `--full-income-square-green-city` if your original ordinary
-run did not use that opt-in policy. For a resumed v2 run, use its exact same
-paths and settings, and omit `--focused-backup` after the first completed
-batch. Resume only completed batches. Focused v1 checkpoints cannot resume
-under v2; preserve them and start a separate v2 copy from a verified ordinary
-backup instead. Do not combine this profile with the mixed, opening-preference,
-opening-upgrade or avoidable-Move-undo experiments. Change `--batch` to adjust
-the number of 500-game learning and evaluation cycles.
+The script finds a matching completed backup in the usual training folders and
+checks all three files before training. If no unique match is found, specify its
+folder with `--focused-backup`. No new model or experiment folder is required. The current run
+continues from the same history and optimizer; separate custom paths remain
+supported. Normal backup retention keeps the newest two completed batches.
+
+After your first completed focused batch, use the same command to resume.
+
+The saved full-Income and square-only green-office policy is retained. Focused
+v1 and mixed or unfinished checkpoints cannot resume as v2; use a verified
+completed ordinary backup instead. Do not combine this profile with mixed,
+opening-preference, opening-upgrade or avoidable-Move-undo experiments.
+Change `--batch` to adjust the number of 500-game training and evaluation cycles.
 
 ## Practice from saved positions
 

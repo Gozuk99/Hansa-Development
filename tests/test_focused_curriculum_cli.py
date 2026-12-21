@@ -1,6 +1,7 @@
 """Validate CLI routing and copy safeguards without collecting games or updating weights."""
 
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,7 +89,10 @@ class FocusedCurriculumCLITests(unittest.TestCase):
         self.runner.assert_not_called()
 
     def test_reject_other_experiments_and_wrong_batch_size(self):
-        with self.assertRaisesRegex(SystemExit, "separate existing checkpoint copy"):
+        with (
+            patch.object(cli, "DEFAULT_CHECKPOINT", self.root / "missing.pth"),
+            self.assertRaisesRegex(SystemExit, "existing completed checkpoint"),
+        ):
             cli.main(["--focused-curriculum", "--iterations", "500"])
         with self.assertRaisesRegex(SystemExit, "exactly 500"):
             cli.main([*self.first, "--iterations", "250"])
@@ -112,3 +116,62 @@ class FocusedCurriculumCLITests(unittest.TestCase):
                 playable_model_path=self.playable,
                 csv_path=self.csv,
             )
+
+    def test_default_focused_transition_and_resume_use_canonical_outputs(self):
+        default_directory = self.checkpoint.parent
+        default_backup = default_directory.parent / "backups"
+        default_backup.mkdir()
+        nested = self.root / "previous-run/training_checkpoint.pth.run/backups/batch_0923"
+        nested.mkdir(parents=True)
+        for file in self.source.iterdir():
+            (nested / file.name).write_bytes(file.read_bytes())
+        with (
+            patch.object(cli, "DEFAULT_DIRECTORY", default_directory),
+            patch.object(cli, "DEFAULT_CHECKPOINT", self.checkpoint),
+            patch.object(cli, "DEFAULT_PLAYABLE_MODEL", self.playable),
+            patch.object(cli, "DEFAULT_CSV", self.csv),
+        ):
+            args = ["--focused-curriculum", "--iterations", "500"]
+            first = [*args, "--focused-backup", str(nested)]
+            with self.assertRaisesRegex(SystemExit, "--focused-backup"):
+                cli.main(args)
+            self.runner.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "default model and results paths"):
+                cli.main([*first, "--csv", str(self.root / "other.csv")])
+            self.csv.write_text("tampered")
+            with self.assertRaisesRegex(SystemExit, "does not match the completed backup"):
+                cli.main(first)
+            self.csv.write_bytes((nested / "results.csv").read_bytes())
+            self.verify.reset_mock()
+            (nested / "metadata.json").write_text(
+                json.dumps({"backup_kind": "completed_batch", **self.metadata})
+            )
+            duplicate = default_backup / "batch_0923"
+            duplicate.mkdir()
+            for file in nested.iterdir():
+                (duplicate / file.name).write_bytes(file.read_bytes())
+            with self.assertRaisesRegex(SystemExit, "No unique completed backup"):
+                cli.main(args)
+            self.verify.assert_not_called()
+            for file in duplicate.iterdir():
+                file.unlink()
+            duplicate.rmdir()
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(args)
+            self.verify.assert_called_once_with(nested)
+            self.assertEqual(self.runner.call_args.kwargs["backup_directory"], default_backup)
+            self.assertEqual(self.runner.call_args.kwargs["checkpoint_path"], self.checkpoint)
+            self.assertEqual(self.runner.call_args.kwargs["playable_model_path"], self.playable)
+            self.assertEqual(self.runner.call_args.kwargs["csv_path"], self.csv)
+            self.assertTrue(self.runner.call_args.args[0].config.full_income_square_green_city)
+            self.trainer.curriculum_state = {**self.state, "focused_profile": FOCUSED_PROFILE}
+            self.verify.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(args)
+            self.verify.assert_not_called()
+            self.assertEqual(self.runner.return_value.run.call_count, 2)
+            self.assertEqual(
+                self.checkpoint.read_bytes(), (nested / self.checkpoint.name).read_bytes()
+            )
+            self.assertEqual(self.playable.read_bytes(), (nested / self.playable.name).read_bytes())
+            self.assertEqual(self.csv.read_bytes(), (nested / self.csv.name).read_bytes())

@@ -794,23 +794,27 @@ class CurriculumRunner:
         self.report_batch_number = 0
         if self.csv_path.is_file():
             with self.csv_path.open(newline="", encoding="utf-8-sig") as source:
-                rows = list(csv.DictReader(source))
-            if rows:
-                self.report_game_number = max(int(row["game#"]) for row in rows)
-                self.report_batch_number = max(int(row["batch#"]) for row in rows)
-                if (
-                    saved.get("batch_number", 0)
-                    and "batch_complete" not in saved
-                    and not any(
-                        int(row["batch#"]) == self.report_batch_number
-                        and interpret_results_row(row).run_type == "evaluation"
-                        for row in rows
-                    )
-                ):
-                    raise ValueError(
-                        "Legacy checkpoint has no evaluation in the latest results batch; "
-                        "restore a completed batch"
-                    )
+                rows = csv.DictReader(source)
+                first = next(rows, None)
+                if first is not None:
+                    self.report_game_number = int(first["game#"])
+                    self.report_batch_number = int(first["batch#"])
+                    for row in rows:
+                        self.report_game_number = max(self.report_game_number, int(row["game#"]))
+                        self.report_batch_number = max(self.report_batch_number, int(row["batch#"]))
+                    if saved.get("batch_number", 0) and "batch_complete" not in saved:
+                        # Only legacy checkpoints need this additional check. Stream again so
+                        # even unsorted history needs no retained rows.
+                        source.seek(0)
+                        if not any(
+                            int(row["batch#"]) == self.report_batch_number
+                            and interpret_results_row(row).run_type == "evaluation"
+                            for row in csv.DictReader(source)
+                        ):
+                            raise ValueError(
+                                "Legacy checkpoint has no evaluation in the latest results batch; "
+                                "restore a completed batch"
+                            )
         if self.stage_index >= len(config.stages):
             raise ValueError("Checkpoint curriculum stage is not configured")
 
