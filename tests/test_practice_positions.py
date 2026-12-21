@@ -11,7 +11,7 @@ from game.game_config import GameConfiguration
 from game.game_info import GAME_END_SCORE
 from game.persistence import save_game
 from tests.test_close_call_capture import FrozenQ
-from tools.capture_close_calls import main
+from tests.close_call_storage_fixtures import capture_fixture as main
 from training.practice_positions import (
     RetiredPracticePositionError,
     load_practice_position,
@@ -24,7 +24,7 @@ from training.practice_positions import (
 
 
 class PracticePositionTests(unittest.TestCase):
-    def test_close_call_cli_reports_both_limits_without_extra_scoring(self):
+    def test_close_call_storage_reports_both_limits_without_extra_scoring(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             games = [GameConfiguration(seed=seed).create_game() for seed in (9001, 9002, 9003)]
@@ -86,7 +86,7 @@ class PracticePositionTests(unittest.TestCase):
                     self.assertEqual(len(list(root.rglob("*.hansa"))), 1)
             self.assertEqual({path: path.read_bytes() for path in saves}, original)
 
-    def test_close_call_cli_skips_retired_positions_and_continues(self):
+    def test_close_call_storage_skips_retired_positions_and_continues(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             root = folder / "training"
@@ -248,7 +248,7 @@ class PracticePositionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "settings"):
                 load_practice_position(path, root=root)
 
-    def test_cli_rejects_copied_held_out_game_before_model_or_output(self):
+    def test_storage_rejects_copied_held_out_game_before_model_or_output(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             root = folder / "training"
@@ -284,7 +284,7 @@ class PracticePositionTests(unittest.TestCase):
             model_type.assert_not_called()
             self.assertFalse(root.exists())
 
-    def test_cli_imports_exact_non_eval_close_call_and_blocks_eval_provenance(self):
+    def test_storage_preserves_exact_non_eval_snapshot_and_blocks_eval_provenance(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             root = folder / "training"

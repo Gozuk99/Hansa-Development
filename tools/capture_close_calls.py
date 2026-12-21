@@ -23,16 +23,27 @@ from ai.observation_schema import observation_schema_metadata  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import action_schema_metadata  # noqa: E402
 from game.game_info import GAME_END_SCORE  # noqa: E402
+from game.game_runner import configure_simulation_rules  # noqa: E402
+from game.loaded_state_validation import validate_loaded_game  # noqa: E402
 from game.persistence import (  # noqa: E402
     SAVE_FORMAT_VERSION,
+    _deserialize_snapshot,
+    _serialize_snapshot,
     load_game,
     save_game,
 )
 from game.turn_state import TurnPhase  # noqa: E402
+from notation.export_base import export_base_game  # noqa: E402
+from notation.htn import parse  # noqa: E402
+from notation.played_archive import read_played_archive  # noqa: E402
+from notation.replay import replay  # noqa: E402
 from notation.review import ranked_action_values  # noqa: E402
 from tools.review_evaluation import describe_choice, replay_record  # noqa: E402
-from training.evaluation_records import load_evaluation_record_with_digest  # noqa: E402
-from training.practice_overlap import verify_practice_disjoint  # noqa: E402
+from training.evaluation_records import (  # noqa: E402
+    FORMAT as EVALUATION_RECORD_FORMAT,
+    load_evaluation_record_with_digest,
+)
+from training.practice_overlap import verified_holdout, verify_practice_disjoint  # noqa: E402
 from training.practice_positions import (  # noqa: E402
     PRACTICE_STAGES,
     RetiredPracticePositionError,
@@ -164,7 +175,13 @@ def run(
     args.output.mkdir(parents=True, exist_ok=True)
     stored = sum(p.is_dir() for p in args.output.glob("state-*"))
     summary = dict(
-        examined=0, ineligible=0, not_close=0, duplicate=0, saved=0, invalid=0, cap_skipped=0
+        examined=0,
+        ineligible=0,
+        not_close=0,
+        duplicate=0,
+        saved=0,
+        invalid=0,
+        cap_skipped=0,
     )
     saved_details = _empty_saved_details()
     saved_q_gaps = []
@@ -272,7 +289,8 @@ def run(
                 if source_evaluation is not None:
                     record["source_evaluation"] = source_evaluation
                 (staging / "capture.json").write_text(
-                    json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                    json.dumps(record, indent=2, allow_nan=False) + "\n",
+                    encoding="utf-8",
                 )
                 staging.rename(target)
                 known_positions[key] = (target, fingerprint, snapshot["payload"])
@@ -392,7 +410,10 @@ def scan_evaluations(args, model, *, keep=None, prefer_closest=False):
             digest, record, game = _load_completed_evaluation(options)
             if prefer_closest:
                 replay_record(
-                    record, deepcopy(game), emit=None, before_interaction=remember_late_step
+                    record,
+                    deepcopy(game),
+                    emit=None,
+                    before_interaction=remember_late_step,
                 )
             else:
                 replay_record(record, deepcopy(game), emit=None)
@@ -425,7 +446,11 @@ def scan_evaluations(args, model, *, keep=None, prefer_closest=False):
                 played_index = record["action_trace"][step]
                 played = next(
                     (
-                        action | {"rank": group["rank"], "mean_member_q": group["mean_member_q"]}
+                        action
+                        | {
+                            "rank": group["rank"],
+                            "mean_member_q": group["mean_member_q"],
+                        }
                         for group in close["candidates"]
                         for action in group["actions"]
                         if action["index"] == played_index
@@ -643,7 +668,13 @@ def show_capture(folder):
 
 def capture_practice(args, inputs, model, model_sha256):
     summary = dict(
-        examined=0, positions_scored=0, ineligible=0, not_close=0, duplicate=0, retired=0, saved=0
+        examined=0,
+        positions_scored=0,
+        ineligible=0,
+        not_close=0,
+        duplicate=0,
+        retired=0,
+        saved=0,
     )
     seen = set()
     for game, document in inputs:
@@ -667,7 +698,11 @@ def capture_practice(args, inputs, model, model_sha256):
         seen.add(key)
         summary["positions_scored"] += 1
         ranking = candidate_record(
-            game, model, top=args.top, max_q_gap=args.max_q_gap, min_best_q=args.min_best_q
+            game,
+            model,
+            top=args.top,
+            max_q_gap=args.max_q_gap,
+            min_best_q=args.min_best_q,
         )
         if ranking is None:
             summary["not_close"] += 1
@@ -695,17 +730,275 @@ def capture_practice(args, inputs, model, model_sha256):
     return summary
 
 
-def main(argv=None):
+def human_import_positions(args):
+    """Verify complete, explicitly attested human HTN before any model scoring."""
+    missions = None
+    if args.missions is not None:
+        missions = json.loads(args.missions.read_text(encoding="utf-8"))
+        if not isinstance(missions, dict):
+            raise ValueError("Mission mapping must be a confirmed JSON object")
+    positions = []
+    source_count = 0
+    eligible_count = 0
+    skipped_rule_states = 0
+    seen_sources = set()
+    held_out, _ = verified_holdout(args.held_out_suite)
+    for requested in args.trusted_human_htn:
+        path = requested.absolute()
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            raise ValueError("Human imports must use unlinked paths")
+        path = path.resolve(strict=True)
+        if (
+            path.suffix.lower() != ".htn"
+            or path.is_relative_to(ROOT / "training_output")
+            or path.is_relative_to(ROOT / "training_data/generated/evaluation")
+        ):
+            raise ValueError(f"{path.name}: choose an imported human HTN, not training/evaluation")
+        with path.open("rb") as stream:
+            raw = stream.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            raise ValueError(f"{path.name}: HTN exceeds the import limit")
+        digest = hashlib.sha256(raw).hexdigest()
+        record = parse(raw.decode("utf-8-sig"))
+        if record.profile is not None:
+            raise ValueError("Experimental HTN profiles cannot provide training practice states")
+        replay_rules = {}
+        setup_seed = None
+        archive_identity = None
+        archive_root = path.parent.parent.parent
+        if (
+            archive_root.name == "played_games"
+            and path.parent.parent.name in ("map1", "map2", "map3")
+            and path.parent.name in ("3p", "4p", "5p")
+        ):
+            # A known desktop archive has stronger provenance than external
+            # notation. Never accept its AI turns via a human attestation.
+            archive_identity, text, record, indexed, humans, tiles = read_played_archive(
+                path,
+                archive_root.parent,
+                raw=raw,
+                max_sidecar_bytes=4 * 1024 * 1024,
+            )
+            if humans != set(range(1, indexed.num_players + 1)):
+                raise ValueError("The recorded desktop game is not entirely human-played")
+            if export_base_game(indexed, initial_favours=tiles) != text:
+                raise ValueError("The desktop archive does not reproduce its imported HTN")
+            replay_rules = {
+                "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
+                "britannia_rules_version": indexed.britannia_rules_version,
+            }
+            setup_seed = indexed.seed
+            if (indexed.map_num, indexed.num_players, setup_seed) in held_out:
+                raise ValueError("The indexed human game belongs to held-out evaluation")
+        else:
+            companion = path.with_suffix(".json")
+            if companion.is_symlink():
+                raise ValueError("Cannot verify linked HTN provenance")
+            if companion.is_file():
+                with companion.open("rb") as stream:
+                    payload = stream.read(4 * 1024 * 1024 + 1)
+                if len(payload) > 4 * 1024 * 1024:
+                    raise ValueError("HTN provenance exceeds the limit")
+                try:
+                    metadata = json.loads(payload)
+                except (UnicodeError, ValueError):
+                    metadata = None  # Unrelated malformed JSON is not evidence of origin.
+                if isinstance(metadata, dict):
+                    if metadata.get("format") in (
+                        "hansa-played-game-v1",
+                        "hansa-played-game-v2",
+                    ):
+                        # A known copied archive must retain its verified path/identity.
+                        # An attestation cannot override contradictory or damaged provenance.
+                        raise ValueError(
+                            "Known played-game provenance requires its canonical archive"
+                        )
+                    if (
+                        metadata.get("format") == EVALUATION_RECORD_FORMAT
+                        or "source_evaluation" in metadata
+                        or (
+                            isinstance(metadata.get("metadata"), dict)
+                            and "source_evaluation" in metadata["metadata"]
+                        )
+                    ):
+                        raise ValueError("Evaluation provenance cannot provide human captures")
+        source_key = (digest, archive_identity)
+        if source_key in seen_sources:
+            continue
+        seen_sources.add(source_key)
+        source_count += 1
+
+        latest = deque(maxlen=args.max_inputs)
+        item_number = 0
+        start_seat = int(record.headers.get("StartSeat", "1"))
+
+        def before_item(game, item):
+            nonlocal eligible_count, item_number, skipped_rule_states
+            item_number += 1
+            reasons = late_game_reasons(
+                game,
+                score_gap=args.score_gap,
+                city_gap=args.city_gap,
+                markers_remaining=args.markers_remaining,
+            )
+            if not reasons:
+                return
+            active_seat = (game.active_player + start_seat - 1) % len(game.players) + 1
+            if active_seat != item.seat:
+                raise ValueError("Imported item does not identify the active human seat")
+            eligible_count += 1
+            copied = deepcopy(game)
+            try:
+                configure_simulation_rules(
+                    copied, explicit_bonus_end_turn=True, britannia_rules_version=1
+                )
+            except ValueError:
+                # An old Britannia midturn cannot be safely converted for training.
+                skipped_rule_states += 1
+                return
+            # Imported HTN has no original controller RNG; match the native
+            # loader's explicit unknown field before snapshotting.
+            copied._saved_controller_rng_state = None
+            provenance = {
+                "kind": "trusted_imported_human_htn",
+                "file": path.name,
+                "htn_sha256": digest,
+                "source_setup_seed": setup_seed,
+                "source_archive_id": archive_identity,
+                "reconstructed_replay_seed": copied.seed,
+                "turn": item.turn,
+                "seat": active_seat,
+                "item_number": item_number,
+                "line": item.line,
+                "column": item.column,
+                "human_item": item.text,
+            }
+            latest.append((copied, provenance, reasons))
+
+        result = replay(record, missions=missions, before_item=before_item, **replay_rules)
+        if not result.game.game_end:
+            raise ValueError(f"{path.name}: a completed human game is required")
+        # Native unpickling normalizes incidental replay-graph memo references.
+        # Normalize only the retained, verified pre-item states before ranking.
+        for copied, provenance, reasons in latest:
+            state = _deserialize_snapshot(_serialize_snapshot(copied, None))
+            normalized = state["game"]
+            normalized._saved_controller_rng_state = state.get("controller_rng_state")
+            validate_loaded_game(normalized)
+            if (
+                normalized.get_legal_actions() != copied.get_legal_actions()
+                or normalized.projected_scores() != copied.projected_scores()
+                or normalized.rng.getstate() != copied.rng.getstate()
+            ):
+                raise ValueError("Native normalization changed a human capture")
+            positions.append((normalized, provenance, reasons))
+    verify_practice_disjoint([game for game, _, _ in positions], held_out=held_out)
+    return positions, {
+        "human_games_verified": source_count,
+        "late_positions": eligible_count,
+        "positions_skipped_at_limit": eligible_count - skipped_rule_states - len(positions),
+        "incompatible_legacy_positions": skipped_rule_states,
+    }
+
+
+def save_human_close_calls(args, positions, model, model_sha256, summary):
+    """Rank verified human positions once, then publish closest new examples."""
+    summary.update(positions_scored=0, duplicate=0, not_close=0, retired=0, saved=0)
+    seen = set()
+    ranked_positions = []
+    for game, provenance, reasons in positions:
+        key = message_neutral_position_key(game)
+        if key in seen:
+            summary["duplicate"] += 1
+            continue
+        seen.add(key)
+        summary["positions_scored"] += 1
+        ranking = candidate_record(
+            game,
+            model,
+            top=args.top,
+            max_q_gap=args.max_q_gap,
+            min_best_q=args.min_best_q,
+        )
+        if ranking is None:
+            summary["not_close"] += 1
+            continue
+        ranked_positions.append(
+            (
+                ranking["top_q_gap"],
+                -provenance["item_number"],
+                game,
+                provenance,
+                reasons,
+                ranking,
+            )
+        )
+    with TemporaryDirectory(prefix="hansa-human-capture-") as directory:
+        for _, _, game, provenance, reasons, ranking in sorted(
+            ranked_positions, key=lambda item: item[:2]
+        ):
+            if summary["saved"] >= args.max_states:
+                break
+            snapshot = save_game(game, Path(directory) / "position.hansa")
+            document = json.loads(snapshot.read_text(encoding="utf-8"))
+            restored = load_game(
+                snapshot,
+                restore_ai_model=False,
+                expected_payload_sha256=document["metadata"]["payload_sha256"],
+            )
+            if (
+                message_neutral_position_key(restored) != message_neutral_position_key(game)
+                or restored.get_legal_actions() != game.get_legal_actions()
+                or restored.projected_scores() != game.projected_scores()
+                or restored.rng.getstate() != game.rng.getstate()
+            ):
+                raise ValueError("Human capture did not survive native save/load")
+            document["source_human_htn"] = provenance
+            try:
+                _, created = save_close_call_practice(
+                    restored,
+                    document,
+                    stage="late",
+                    discovery={
+                        "source_human_htn": provenance,
+                        "engine_revision": args.engine_revision,
+                        "model_sha256": model_sha256,
+                        "late_game_reasons": reasons,
+                        "max_q_gap": args.max_q_gap,
+                        **ranking,
+                    },
+                )
+            except RetiredPracticePositionError:
+                summary["retired"] += 1
+                continue
+            summary["saved" if created else "duplicate"] += 1
+    return summary
+
+
+def _capture_parser():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("saves", nargs="*", type=Path)
     parser.add_argument(
-        "--evaluation-record", type=Path, action="append", help="Trusted local evaluation archive"
+        "--trusted-human-htn",
+        action="append",
+        type=Path,
+        help="Import a complete HTN you attest was played entirely by humans",
+    )
+    parser.add_argument("--missions", type=Path, help="Confirmed mission ID mapping for imports")
+    parser.add_argument(
+        "--evaluation-record",
+        type=Path,
+        action="append",
+        help="Trusted local evaluation archive",
     )
     parser.add_argument(
-        "--after-interactions", type=int, help="Replay N interactions; capture before N+1"
+        "--after-interactions",
+        type=int,
+        help="Replay N interactions; capture before N+1",
     )
     parser.add_argument(
-        "--expected-archive-sha256", help="Optional archive hash printed by --list-close-steps"
+        "--expected-archive-sha256",
+        help="Optional archive hash printed by --list-close-steps",
     )
     listing = parser.add_mutually_exclusive_group()
     listing.add_argument("--list-late-steps", action="store_true")
@@ -728,7 +1021,8 @@ def main(argv=None):
     parser.add_argument("--max-archives", type=int, default=10)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
-        "--match-capture", help="Count matching copies against one trusted state folder in --output"
+        "--match-capture",
+        help="Count matching copies against one trusted state folder in --output",
     )
     parser.add_argument("--trusted-mature-model", type=Path)
     parser.add_argument("--engine-revision", help="Exact checked-out Git commit SHA")
@@ -756,7 +1050,81 @@ def main(argv=None):
         type=int,
         help="Max new review captures per exact source archive in this invocation",
     )
+    return parser
+
+
+def _load_mature_model(path):
+    from ai.ai_model import HansaNN
+
+    with path.open("rb") as source:
+        model_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+        source.seek(0)
+        model = HansaNN()
+        model.load_model(source)
+        model.eval()
+    return model, model_sha256
+
+
+def main(argv=None):
+    parser = _capture_parser()
     args = parser.parse_args(argv)
+    if args.trusted_human_htn:
+        if (
+            args.saves
+            or args.evaluation_record
+            or args.output
+            or args.match_capture
+            or args.after_interactions is not None
+            or args.expected_archive_sha256 is not None
+            or args.trusted_non_eval_practice
+            or args.practice_stage
+            or args.show_capture
+            or args.retire_practice
+            or args.list_late_steps
+            or args.list_close_steps
+            or args.save_close_steps
+            or args.prefer_closest
+            or args.max_new_per_archive is not None
+        ):
+            parser.error("Human HTN import is a separate capture source")
+        if not 1 <= len(args.trusted_human_htn) <= args.max_archives:
+            parser.error("Choose a bounded number of imported human games")
+        if args.max_inputs < 1 or args.max_states < 1:
+            parser.error("input and save caps must be positive")
+        if min(args.score_gap, args.city_gap, args.markers_remaining) < 0:
+            parser.error("late-game gap limits must be nonnegative")
+        if args.trusted_mature_model is None or args.max_q_gap is None:
+            parser.error("Human captures require --trusted-mature-model and --max-q-gap")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.engine_revision or ""):
+            parser.error("Human captures require --engine-revision with a full Git commit SHA")
+        if not math.isfinite(args.max_q_gap) or args.max_q_gap < 0:
+            parser.error("--max-q-gap must be finite and nonnegative")
+        if args.min_best_q is not None and not math.isfinite(args.min_best_q):
+            parser.error("--min-best-q must be finite")
+        try:
+            positions, report = human_import_positions(args)
+            model, model_sha256 = _load_mature_model(args.trusted_mature_model)
+            print(
+                json.dumps(
+                    save_human_close_calls(args, positions, model, model_sha256, report),
+                    sort_keys=True,
+                )
+            )
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            EOFError,
+            pickle.UnpicklingError,
+        ) as error:
+            parser.exit(1, f"Human capture stopped: {error}\n")
+        return 0
+    if args.missions is not None:
+        parser.error("--missions requires --trusted-human-htn")
+    if not (
+        args.show_capture or args.retire_practice or args.list_late_steps or args.list_close_steps
+    ):
+        parser.error("New close-call captures require --trusted-human-htn")
     if args.max_new_per_archive is not None and (
         args.max_new_per_archive < 1 or not args.save_close_steps
     ):
@@ -903,19 +1271,12 @@ def main(argv=None):
         parser.error("--max-q-gap must be finite and nonnegative")
     if args.min_best_q is not None and not math.isfinite(args.min_best_q):
         parser.error("--min-best-q must be finite")
-    from ai.ai_model import HansaNN
-
     try:
         if args.trusted_non_eval_practice:
             inputs = [trusted_close_call_input(path) for path in args.saves[: args.max_inputs]]
             verify_practice_disjoint([game for game, _ in inputs], args.held_out_suite)
         # Keep the same file open for hashing and loading across path replacements.
-        with args.trusted_mature_model.open("rb") as source:
-            model_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
-            source.seek(0)
-            model = HansaNN()
-            model.load_model(source)
-            model.eval()
+        model, model_sha256 = _load_mature_model(args.trusted_mature_model)
         if args.trusted_non_eval_practice:
             print(json.dumps(capture_practice(args, inputs, model, model_sha256), sort_keys=True))
             return 0
@@ -934,7 +1295,13 @@ def main(argv=None):
             )
         collector = capture_evaluation_step if args.evaluation_record else run
         summary = collector(args, model, model_sha256)
-    except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        EOFError,
+        pickle.UnpicklingError,
+    ) as error:
         parser.exit(1, f"Capture stopped: {error}\n")
     print(json.dumps(summary, sort_keys=True))
     return int(summary["invalid"] > 0)
