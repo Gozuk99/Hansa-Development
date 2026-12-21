@@ -3206,7 +3206,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     0,
                 )
 
-    def _collect_scripted_reward_trace(self, game, script):
+    def _collect_scripted_reward_trace(self, game, script, *, completed=False, evaluation=True):
         trainer = SelfPlayTrainer(
             model=TinyDualHead(),
             config=TrainingConfig(max_actions=len(script), disable_move_action=False),
@@ -3229,14 +3229,97 @@ class SelfPlayTrainingTests(unittest.TestCase):
             mock.patch("training.self_play.record_shadow_policy_metrics"),
             mock.patch.object(trainer.optimizer, "step") as update,
         ):
-            result = trainer.collect_game(STATE, evaluation=True, capture_action_limit=True)
+            result = trainer.collect_game(STATE, evaluation=evaluation, capture_action_limit=True)
         update.assert_not_called()
         self.assertEqual(result.action_trace, script)
-        self.assertEqual(result.completion_reason, "action_limit")
-        self.assertFalse(result.completed)
-        self.assertEqual(result.terminal_rewards, (0.0,) * len(game.players))
+        self.assertEqual(result.completed, completed)
+        if not completed:
+            self.assertEqual(result.completion_reason, "action_limit")
+            self.assertEqual(result.terminal_rewards, (0.0,) * len(game.players))
         self.assertEqual(trainer.progress.training_updates, 0)
         return result
+
+    def _displacement_reward_game(self, *, last_action=False):
+        game = Game(1, 3, seed=124, interactive_errors=False)
+        player, defender, _other = game.players
+        if not last_action:
+            player.perform_upgrade("actions")
+        player.perform_upgrade("privilege")
+        player.start_turn()
+        for route_index, post_index, owner in (
+            (0, 0, player),
+            (0, 1, player),
+            (7, 0, defender),
+            (7, 1, defender),
+            (7, 2, defender),
+        ):
+            game.selected_map.routes[route_index].posts[post_index].claim(owner, "square")
+            owner.personal_supply_squares -= 1
+        office = game.selected_map.routes[2].cities[0].offices[0]
+        office.controller = player
+        office.owner_piece_shape = "square"
+        office.color = player.color
+        player.personal_supply_squares -= 1
+        player.score = 19
+        validate_game(game)
+        return game
+
+    def test_paid_displacement_breaks_immediate_move_claim_and_keeps_actor_identity(self):
+        game = self._displacement_reward_game()
+        # Pick up two pieces, fill Kampen–Osnabruck, displace the next player's
+        # Osnabruck–Bremen route, let that player place both pieces, then claim.
+        script = (0, 1, 7, 8, 20, 3, 4, 258)
+        replay = deepcopy(game)
+        for index in script:
+            self.assertTrue(replay.ai_action_mask()[index])
+            replay.apply_ai_action(index)
+            validate_game(replay)
+        self.assertTrue(replay.game_end)
+        self.assertEqual(replay.players[0].paid_actions_spent_this_turn, 3)
+        self.assertEqual(replay.players[1].paid_actions_spent_this_turn, 0)
+        for evaluation in (False, True):
+            with self.subTest(evaluation=evaluation):
+                result = self._collect_scripted_reward_trace(
+                    game, script, completed=True, evaluation=evaluation
+                )
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertEqual(result.spent_action_count, 3)
+                self.assertEqual(result.move_action_count, 1)
+                self.assertEqual(result.move_claim_conversions, 0)
+                self.assertFalse(
+                    any(item.receives_terminal_credit for item in result.decisions[:4])
+                )
+                self.assertEqual(
+                    [item.acting_player_index for item in result.decisions],
+                    [0, 0, 0, 0, 0, 1, 1, 0],
+                )
+                response = result.decisions[6]
+                self.assertEqual(response.immediate_reward, 0)
+                self.assertEqual(response.player_reward_deltas, (25.0, 0.0, 0.0))
+                self.assertEqual(response.reward_to_go, 0)
+                self.assertGreater(result.decisions[4].reward_to_go, 0)
+
+    def test_displacement_counts_only_after_final_response_even_on_turn_handoff(self):
+        game = self._displacement_reward_game(last_action=True)
+        script = (0, 1, 7, 8, 20, 3, 4)
+        replay = deepcopy(game)
+        for index in script:
+            replay.apply_ai_action(index)
+            validate_game(replay)
+        self.assertEqual(replay.current_player_index, 1)
+        self.assertEqual(replay.players[0].paid_actions_spent_this_turn, 2)
+        self.assertEqual(replay.players[1].paid_actions_spent_this_turn, 0)
+        for length, expected in ((5, 1), (6, 1), (7, 2)):
+            with self.subTest(length=length):
+                result = self._collect_scripted_reward_trace(game, script[:length])
+                self.assertEqual(result.spent_action_count, expected)
+                self.assertEqual(result.move_claim_conversions, 0)
+                self.assertFalse(
+                    any(item.receives_terminal_credit for item in result.decisions[:4])
+                )
+        unfinished = self._collect_scripted_reward_trace(game, script, evaluation=False)
+        self.assertEqual(unfinished.spent_action_count, 2)
+        self.assertFalse(unfinished.decisions)
 
     def test_real_keys_claims_are_useful_even_without_projected_points(self):
         game = create_headless_game(3, 3, seed=124)
@@ -3334,6 +3417,165 @@ class SelfPlayTrainingTests(unittest.TestCase):
             update_move_claim_combo((4,), action=action, turn_phase=phase, action_was_spent=True),
             (frozenset(), 0.0),
         )
+
+    def test_move_claim_bonus_requires_useful_outcome_without_removing_terminal_credit(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        contexts = post_contexts_by_slot(game)
+        for slot in (0, 3):
+            contexts[slot][2].claim(player, "square")
+            player.general_stock_squares -= 1
+        validate_game(game)
+        # The same Move fills Kampen–Osnabruck. The plain claim gains nothing;
+        # the office claim gains an office and three projected points.
+        for claim, useful, expected in ((258, False, -200), (301, True, 600)):
+            with self.subTest(claim=claim):
+                script = (0, 3, 7, 8, claim)
+                trial = deepcopy(game)
+                for index in script:
+                    self.assertTrue(trial.ai_action_mask()[index])
+                    trial.apply_ai_action(index)
+                    validate_game(trial)
+                self.assertEqual(trial.projected_scores(), (3 if useful else 0, 0, 0))
+                trajectory = self._collect_scripted_reward_trace(game, script)
+                self.assertEqual(trajectory.spent_action_count, 2)
+                self.assertEqual(trajectory.move_action_count, 1)
+                self.assertEqual(trajectory.decisions[3].immediate_reward, 60)
+                self.assertEqual(trajectory.decisions[4].immediate_reward, expected)
+                self.assertEqual(trajectory.move_claim_conversions, int(useful))
+                self.assertEqual(trajectory.move_claim_reward_awarded, int(useful))
+                self.assertEqual(
+                    [item.receives_terminal_credit for item in trajectory.decisions[:4]],
+                    [True] * 4,
+                )
+                self.assertTrue(trajectory.decisions[4].receives_terminal_credit)
+
+    def test_move_block_reward_requires_a_new_block_still_present_at_completion(self):
+        # Kampen–Osnabruck's post 7 is owned by the next player. Post 8 can
+        # be newly blocked, restored to an already-blocked state, or freed again.
+        cases = (
+            ((0, 3), (0, 3, 8, 4), 25, True),
+            ((8, 0), (8, 0, 8, 3), 0, True),
+            ((0, 3, 9), (0, 3, 8, 8, 4, 5), 10, False),
+        )
+        for own_posts, script, expected, blocked in cases:
+            with self.subTest(script=script):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                if len(script) == 6:
+                    player.perform_upgrade("Book")
+                contexts = post_contexts_by_slot(game)
+                for slot in own_posts:
+                    contexts[slot][2].claim(player, "square")
+                    player.general_stock_squares -= 1
+                next_player = game.players[1]
+                contexts[7][2].claim(next_player, "square")
+                next_player.general_stock_squares -= 1
+                validate_game(game)
+                trial = deepcopy(game)
+                acting_player = trial.current_player
+                for index in script:
+                    self.assertTrue(trial.ai_action_mask()[index])
+                    trial.apply_ai_action(index)
+                    validate_game(trial)
+                self.assertEqual(post_contexts_by_slot(trial)[8][2].owner is acting_player, blocked)
+                self.assertEqual(acting_player.paid_actions_spent_this_turn, 1)
+                trajectory = self._collect_scripted_reward_trace(game, script)
+                self.assertEqual(trajectory.move_action_count, 1)
+                self.assertEqual(trajectory.decisions[-1].immediate_reward, expected)
+
+    def test_move_focus_counts_distinct_destinations_still_occupied_at_completion(self):
+        cases = (
+            # The same post 7 is placed twice, but only one piece remains there.
+            (1, (0, 3, 12), (0, 3, 7, 7, 7, 9), 0),
+            # Different posts 7 and 8 are placed, but post 7 is picked up again.
+            (2, (0, 3, 12, 20), (0, 3, 12, 7, 8, 7, 9, 15), 0),
+            # Two distinct pieces remain on an unfinished route: real focus.
+            (0, (0, 7), (0, 7, 3, 4), 10),
+        )
+        for book_upgrades, own_posts, script, expected in cases:
+            with self.subTest(script=script):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                for _ in range(book_upgrades):
+                    player.perform_upgrade("Book")
+                contexts = post_contexts_by_slot(game)
+                for slot in own_posts:
+                    contexts[slot][2].claim(player, "square")
+                    player.general_stock_squares -= 1
+                validate_game(game)
+                trial = deepcopy(game)
+                for index in script:
+                    self.assertTrue(trial.ai_action_mask()[index])
+                    trial.apply_ai_action(index)
+                    validate_game(trial)
+                self.assertEqual(trial.players[0].paid_actions_spent_this_turn, 1)
+                trajectory = self._collect_scripted_reward_trace(game, script)
+                self.assertEqual(trajectory.move_action_count, 1)
+                self.assertEqual(trajectory.decisions[-1].immediate_reward, expected)
+
+    def test_terminal_move_credit_requires_a_destination_retained_on_the_claimed_route(self):
+        for own_posts, circle_start, first_move, second_move, earlier_contributed in (
+            # First Move temporarily visits slot 7, then removes it. The second
+            # Move comes from unrelated original posts and completes the route.
+            ((0, 1, 9, 10), False, (0, 1, 7, 7, 3, 4), (9, 10, 7, 8), False),
+            # First Move leaves slot 7 in place; the second adds slot 8.
+            ((0, 1, 9, 10), False, (0, 1, 7, 3), (9, 10, 8, 4), True),
+            # Restoring a preowned post unchanged is not a new contribution.
+            ((0, 7, 9, 10), False, (7, 0, 7, 3), (9, 10, 8, 4), False),
+            # A retained shape change is real even when ownership stays the same.
+            ((0, 7, 9, 10), True, (MAX_POSTS, 7, MAX_POSTS + 7, 3), (9, 10, 8, 4), True),
+        ):
+            with self.subTest(first_move=first_move):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                player.perform_upgrade("Book")
+                player.perform_upgrade("Actions")
+                player.start_turn()
+                contexts = post_contexts_by_slot(game)
+                for slot in own_posts:
+                    if circle_start and slot == 0:
+                        contexts[slot][2].claim(player, "circle")
+                        player.personal_supply_circles -= 1
+                    else:
+                        contexts[slot][2].claim(player, "square")
+                        player.general_stock_squares -= 1
+                office = game.selected_map.routes[2].cities[0].offices[0]
+                office.controller = player
+                office.owner_piece_shape = "square"
+                office.color = player.color
+                player.personal_supply_squares -= 1
+                player.score = 19
+                validate_game(game)
+                script = first_move + second_move + (258,)
+                replay = deepcopy(game)
+                for index in script:
+                    self.assertTrue(replay.ai_action_mask()[index])
+                    replay.apply_ai_action(index)
+                    validate_game(replay)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.end_the_game(), [replay.players[0]])
+                self.assertEqual(replay.players[0].paid_actions_spent_this_turn, 3)
+
+                result = self._collect_scripted_reward_trace(game, script, completed=True)
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertEqual(result.spent_action_count, 3)
+                self.assertEqual(result.move_action_count, 2)
+                self.assertEqual(result.move_claim_conversions, 1)
+                self.assertEqual(
+                    [item.receives_terminal_credit for item in result.decisions[: len(first_move)]],
+                    [earlier_contributed] * len(first_move),
+                )
+                self.assertTrue(
+                    all(
+                        item.receives_terminal_credit
+                        for item in result.decisions[len(first_move) :]
+                    )
+                )
 
     def test_actions_upgrade_counts_as_paid_move_claim_even_when_remaining_is_unchanged(self):
         game = create_headless_game(1, 3, seed=124)
