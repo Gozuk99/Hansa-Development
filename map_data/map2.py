@@ -1,5 +1,5 @@
 # map2.py
-from map_data.constants import BLACKISH_BROWN, CIRCLE_RADIUS, DARK_GREEN, DARK_RED, SPACING
+from map_data.constants import BLACKISH_BROWN, DARK_GREEN, DARK_RED
 from map_data.map_attributes import City, Map, Office, Route, Upgrade
 
 
@@ -279,31 +279,7 @@ class Map2(Map):
             )
         )
 
-        # Upgrade - Coellen which has SpecialPrestigePoints
-        circle_size = CIRCLE_RADIUS * 2
-
-        # Calculate the total width of the SpecialPrestigePoints box
-        x_specialprestigepoints_box_size = (
-            circle_size * 4 + SPACING * 4
-        )  # Using SPACING*3 because there's no spacing after the last circle
-
-        # Determine the starting x-position for the rectangle, ensuring it's centered
-        x_start_pos = (Konigsberg.x_pos + (Konigsberg.width / 2)) - (
-            x_specialprestigepoints_box_size / 2
-        )
-
-        # Determine the starting y-position for the rectangle so it touches Coellen
-        y_start_pos = Konigsberg.y_pos - circle_size - (SPACING * 2)
-
-        # Use the calculated positions for the Upgrade
-        self.specialprestigepoints = Upgrade(
-            "Konigsberg",
-            "SpecialPrestigePoints",
-            x_start_pos,
-            y_start_pos,
-            width=x_specialprestigepoints_box_size,
-            height=circle_size + SPACING * 2,
-        )
+        self.specialprestigepoints = self._create_special_prestige_upgrade(Konigsberg)
 
         # Routes
         self.routes.append(Route([Lubeck, Mismar], 3))
