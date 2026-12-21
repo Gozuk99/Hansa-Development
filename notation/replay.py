@@ -453,7 +453,7 @@ class _Translator:
         else:
             raise HTNError("Unsupported action")
 
-    def run(self, turns, after_item):
+    def run(self, turns, after_item, before_item=None):
         game = self.game
         for offset, (expected, turn) in enumerate(enumerate(turns, game.turn_number)):
             # HTN ends a turn implicitly. Only a *following* header can prove
@@ -491,6 +491,8 @@ class _Translator:
                 ].text.startswith("B ")
                 try:
                     _require(game.turn_number == turn.number, "Turn already ended")
+                    if before_item is not None:
+                        before_item(game, item)
                     self.item(item.text, next_is_bonus=next_is_bonus)
                     # HTN has no separate End Turn token. A following numbered
                     # header, not EOF, proves the player finished optional choices.
@@ -532,6 +534,7 @@ def replay(
     through_turn=None,
     missions=None,
     after_item=None,
+    before_item=None,
     on_post_entry=None,
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
@@ -544,6 +547,8 @@ def replay(
     if record.profile is not None:
         if on_post_entry is not None:
             raise HTNError("Post-entry observation is unavailable for experimental profiles")
+        if before_item is not None:
+            raise HTNError("Pre-item observation is unavailable for experimental profiles")
         from notation.promo import replay_promo
 
         return replay_promo(record, through_turn=through_turn, after_item=after_item)
@@ -555,4 +560,4 @@ def replay(
         on_post_entry=on_post_entry,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
-    ).run(record.turns[:through_turn], after_item)
+    ).run(record.turns[:through_turn], after_item, before_item)
