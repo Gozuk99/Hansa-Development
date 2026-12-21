@@ -216,6 +216,92 @@ class NearTermWinTests(unittest.TestCase):
         self.assertEqual(game.end_the_game(), [actor])
         validate_loaded_game(game)
 
+    def test_opt_in_upgrade_distractor_preserves_the_two_action_win(self):
+        cases = (
+            (1, 3, 8, EndingCondition.NEAR_COMPLETED_CITIES, 10, 3),
+            (2, 3, 0, EndingCondition.NEAR_BONUS_MARKERS, 18, 2),
+            (3, 5, 960_035_116, EndingCondition.NEAR_SCORE, 13, 2),
+        )
+
+        def ability_levels(player):
+            return (
+                player.keys_index,
+                player.actions_index,
+                player.book,
+                player.bank,
+                player.privilege,
+            )
+
+        for map_num, players, seed, ending, target, seat in cases:
+            with self.subTest(map_num=map_num, ending=ending):
+                witness = generate_near_term_win(
+                    seed,
+                    map_num=map_num,
+                    player_count=players,
+                    ending_condition=ending,
+                    max_attempts=1,
+                    include_upgrade_distractor=True,
+                )
+                game = witness.game
+                self.assertTrue(validate_loaded_game(game))
+                self.assertEqual(witness.target_route_slot, target)
+                self.assertEqual(game.current_player.order, seat)
+                scores = game.projected_scores()
+                self.assertLessEqual(max(scores) - min(scores), 3)
+                legal = game.get_legal_actions()
+                self.assertTrue(any(isinstance(action, IncomeInteraction) for action in legal))
+
+                alternatives = []
+                for action in legal:
+                    if (
+                        not isinstance(action, RouteInteraction)
+                        or action.route_slot == target
+                        or action.interaction_slot < 3
+                    ):
+                        continue
+                    trial = deepcopy(game)
+                    player = trial.current_player
+                    player.messages_enabled = False
+                    before = ability_levels(player)
+                    paid = player.paid_actions_spent_this_turn
+                    trial.apply_structured_action(action)
+                    if (
+                        ability_levels(player) != before
+                        and player.paid_actions_spent_this_turn - paid == 1
+                        and trial.current_player is player
+                        and trial.turn_phase is TurnPhase.ACTIONS
+                        and not trial.game_end
+                        and not trial.game_end_pending_immediate_resolution
+                    ):
+                        self.assertTrue(validate_loaded_game(trial))
+                        alternatives.append(action)
+                self.assertTrue(alternatives)
+
+                replay = deepcopy(game)
+                actor = replay.current_player
+                actor.messages_enabled = False
+                paid = actor.paid_actions_spent_this_turn
+                for index in witness.action_indices:
+                    self.assertIs(replay.current_player, actor)
+                    action = DEFAULT_ACTION_CODEC.decode(index)
+                    self.assertIn(action, replay.get_legal_actions())
+                    replay.apply_structured_action(action)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.end_the_game(), [actor])
+                self.assertEqual(actor.paid_actions_spent_this_turn - paid, 2)
+                self.assertEqual(
+                    any(player.score >= 20 for player in replay.players),
+                    ending is EndingCondition.NEAR_SCORE,
+                )
+                self.assertEqual(
+                    replay.bonus_pool_exhausted_during_claim,
+                    ending is EndingCondition.NEAR_BONUS_MARKERS,
+                )
+                self.assertEqual(
+                    replay.current_full_cities_count >= replay.selected_map.max_full_cities,
+                    ending is EndingCondition.NEAR_COMPLETED_CITIES,
+                )
+
     def test_shared_witness_has_an_independent_game_and_rng(self):
         options = dict(ending_condition=EndingCondition.NEAR_BONUS_MARKERS, max_attempts=1)
         witness = shared_near_term_win(10, **options)
