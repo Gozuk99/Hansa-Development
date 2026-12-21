@@ -126,9 +126,7 @@ class NearTermPracticeCLITests(unittest.TestCase):
                     guard.assert_not_called()
                 else:
                     guard.assert_called_once()
-                    self.assertEqual(
-                        [game.seed for game in guard.call_args.args[0]], [100, 101]
-                    )
+                    self.assertEqual([game.seed for game in guard.call_args.args[0]], [100, 101])
                     self.assertEqual(guard.call_args.args[1], [Path("private-suite")])
 
     def test_incompatible_cli_flags_fail_before_generation(self):
