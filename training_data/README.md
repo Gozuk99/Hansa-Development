@@ -124,7 +124,7 @@ practice run does not prove the model learned where to place the piece.
 Measure improvement on separate, unseen boards.
 
 For separate two-action endgame examples with a competing upgrade choice, see
-[near-term win practice generation](../docs/NEAR_TERM_WIN.md#save-verified-endgame-examples-for-later-review)
+[near-term win practice generation](../docs/TRAINING_EXPERIMENTS.md#save-verified-endgame-examples-for-later-review)
 for the separate command and its training-readiness limitations.
 
 ### Read a saved close-call report
