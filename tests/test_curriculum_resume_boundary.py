@@ -8,9 +8,16 @@ from unittest import mock
 
 import torch
 
+from ai.observation_schema import (
+    LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
+    LEGACY_OBSERVATION_SIZE_V5,
+    OBSERVATION_SIZE,
+    observation_schema_metadata,
+)
 from tests import test_curriculum_training as fixtures
 from training.balanced_curriculum import BalancedCurriculumRunner
 from training.curriculum import _pointless_move_attribution_lines, verify_completed_backup
+from training.self_play import _file_sha256
 
 
 class CurriculumResumeBoundaryTests(unittest.TestCase):
@@ -315,6 +322,75 @@ class CurriculumResumeBoundaryTests(unittest.TestCase):
                 ValueError, "results CSV do not match.*Verified recovery pair: .*batch_0001"
             ):
                 self.runner(root, trainer)
+
+    def test_completed_backup_checks_playable_weights_even_if_file_hashes_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory), fixtures.FakeTrainer())
+            runner.run()
+            backup = runner.backup_directory / "batch_0001"
+            metadata = verify_completed_backup(backup)
+            model_path = backup / "hansa_nn_model.pth"
+            model = torch.load(model_path, weights_only=True)
+            original_weights = model["state_dict"]
+            for weights in ({"test_weight": torch.tensor([9.0])}, {}, None):
+                with self.subTest(weights=weights):
+                    model["state_dict"] = weights
+                    torch.save(model, model_path)
+                    metadata["model_sha256"] = _file_sha256(model_path)
+                    (backup / "metadata.json").write_text(json.dumps(metadata))
+                    with self.assertRaisesRegex(ValueError, "playable model weights"):
+                        verify_completed_backup(backup)
+            model["state_dict"] = original_weights
+            torch.save(model, model_path)
+            metadata["model_sha256"] = _file_sha256(model_path)
+            (backup / "metadata.json").write_text(json.dumps(metadata))
+            verify_completed_backup(backup)
+
+    def test_completed_backup_accepts_only_exact_zero_expansion_of_legacy_playable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory), fixtures.FakeTrainer())
+            runner.run()
+            backup = runner.backup_directory / "batch_0001"
+            metadata = verify_completed_backup(backup)
+            checkpoint_path = backup / "training_checkpoint.pth"
+            model_path = backup / "hansa_nn_model.pth"
+            checkpoint = torch.load(checkpoint_path, weights_only=True)
+            model = torch.load(model_path, weights_only=True)
+            old = torch.arange(LEGACY_OBSERVATION_SIZE_V5, dtype=torch.float32).reshape(1, -1)
+            expanded = torch.zeros((1, OBSERVATION_SIZE))
+            expanded[:, :LEGACY_OBSERVATION_SIZE_V5] = old
+            checkpoint["state_dict"] = {
+                "layer1.weight": expanded,
+                "test_weight": torch.tensor([1.0]),
+            }
+            checkpoint.update(observation_schema_metadata())
+            model["state_dict"] = {"layer1.weight": old, "test_weight": torch.tensor([1.0])}
+            model.update(
+                observation_schema_version=5,
+                observation_size=LEGACY_OBSERVATION_SIZE_V5,
+                observation_schema_fingerprint=LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
+            )
+            torch.save(model, model_path)
+            metadata["model_sha256"] = _file_sha256(model_path)
+
+            def save_checkpoint():
+                torch.save(checkpoint, checkpoint_path)
+                metadata["training_checkpoint_sha256"] = _file_sha256(checkpoint_path)
+                (backup / "metadata.json").write_text(json.dumps(metadata))
+
+            save_checkpoint()
+            verify_completed_backup(backup)
+            for position in (0, LEGACY_OBSERVATION_SIZE_V5):
+                with self.subTest(position=position):
+                    expanded[0, position] += 1
+                    save_checkpoint()
+                    with self.assertRaisesRegex(ValueError, "playable model weights"):
+                        verify_completed_backup(backup)
+                    expanded[0, position] -= 1
+            checkpoint["state_dict"]["test_weight"][0] = 2
+            save_checkpoint()
+            with self.assertRaisesRegex(ValueError, "playable model weights"):
+                verify_completed_backup(backup)
 
     def test_timeout_is_not_double_counted_for_promotion(self):
         class OneTimeoutTrainer(fixtures.FakeTrainer):

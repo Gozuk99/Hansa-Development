@@ -9,9 +9,14 @@ from game.game_config import GameConfiguration, human_players
 from game.game_runner import legal_action_indices
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
+from game.turn_state import TurnPhase
 from map_data.constants import DARK_GREEN
 from tools.check_move_claim_pairs import _regional_discovery, _verify_pair
-from tools.generate_move_claim_early import generate_regional_case, regional_transitions
+from tools.generate_move_claim_early import (
+    board_fingerprint,
+    generate_regional_case,
+    regional_transitions,
+)
 from training.balanced_state_generator import (
     BalancedGenerationRequest,
     EndingCondition,
@@ -48,6 +53,114 @@ class FocusedStart:
     proof: tuple[int, ...]
     alternatives: tuple[int, ...]
     alternate_proof: tuple[int, ...] = ()
+
+
+def focused_position_key(game):
+    """Identify a generated decision state, not its setup seed or RNG stream."""
+    board = game.selected_map
+
+    def seat(player):
+        return None if player is None else player.order
+
+    def piece_states(route_snapshot):
+        return tuple(
+            tuple((seat(owner), shape) for owner, shape in route) for route in route_snapshot
+        )
+
+    def marker_type(marker):
+        return None if marker is None else marker.type
+
+    # Focused starts are normal action decisions or loaded ordinary Moves.
+    # Their paid budgets and pre-pickup layouts affect both legality and credit.
+    if game.turn_phase not in (TurnPhase.ACTIONS, TurnPhase.MOVE_PIECES):
+        raise StateGenerationError("Unsupported focused decision phase")
+    return (
+        board_fingerprint(game),
+        game.current_player_index,
+        game.active_player,
+        game.turn_phase.value,
+        game.turn_number,
+        game.round_number,
+        tuple(
+            (
+                tuple(
+                    (
+                        seat(office.controller),
+                        office.owner_piece_shape,
+                        office.shape,
+                        office.printed_privilege,
+                        office.awards_points,
+                        office.place_adjacent_office,
+                    )
+                    for office in city.offices
+                ),
+                tuple(seat(owner) for owner in city.tributed_players),
+            )
+            for city in board.cities
+        ),
+        tuple(
+            (
+                marker_type(route.bonus_marker),
+                marker_type(route.permanent_bonus_marker),
+                tuple(seat(owner) for owner in route.tribute_owners),
+                tuple(seat(owner) for owner in route.block_marker_owners),
+                tuple(post.blocked_bm for post in route.posts),
+            )
+            for route in board.routes
+        ),
+        tuple(
+            (
+                player.score,
+                player.keys_index,
+                player.actions_index,
+                player.privilege,
+                player.book,
+                player.bank,
+                player.general_stock_squares,
+                player.general_stock_circles,
+                player.personal_supply_squares,
+                player.personal_supply_circles,
+                player.actions_remaining,
+                player.actions_at_turn_start,
+                player.actions_granted_this_turn,
+                player.paid_actions_spent_this_turn,
+                player.paid_move_actions_spent_this_turn,
+                player.consecutive_paid_move_actions,
+                player.ending_turn,
+                player.pieces_to_pickup,
+                player.pieces_to_place,
+                tuple(
+                    (shape, seat(owner), region) for shape, owner, region in player.holding_pieces
+                ),
+                player.brown_priv_count,
+                player.blue_priv_count,
+                player.london_priv_count,
+                tuple(marker.type for marker in player.bonus_markers),
+                tuple(marker.type for marker in player.used_bonus_markers),
+                tuple(player.mission_card or ()),
+                tuple(player.tiles),
+            )
+            for player in game.players
+        ),
+        (
+            None
+            if game.normal_move_pre_board_snapshot is None
+            else piece_states(game.normal_move_pre_board_snapshot)
+        ),
+        tuple(board.bonus_marker_pool),
+        tuple(game.pending_bonus_markers),
+        game.replace_bonus_marker,
+        game.use_mission_cards,
+        game.use_emperors_favour,
+        tuple(game.tile_pool),
+        tuple(sorted(seat(owner) for owner in game.players_who_completed_east_west)),
+        tuple(
+            seat(space["owner"])
+            for space in (
+                board.specialprestigepoints.circle_data if board.specialprestigepoints else ()
+            )
+        ),
+    )
 
 
 def _move_claim_start(slot, seed, profile):

@@ -11,7 +11,6 @@ from game.action_groups import move_workflow_exploration_categories
 from game.persistence import save_game
 from game.structured_actions import PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
-from tools.generate_move_claim_early import board_fingerprint
 from training.balanced_curriculum import (
     BalancedCurriculumRunner,
     _PROFILE_BY_NAME,
@@ -26,7 +25,7 @@ from training.focused_plan import (
     focused_seed,
     focused_slot,
 )
-from training.focused_states import generate_focused_start
+from training.focused_states import focused_position_key, generate_focused_start
 from training.practice_overlap import verified_holdout
 from training.self_play import (
     _office_count,
@@ -286,7 +285,7 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
         game = start.game
         self._verify_seed_window(setup_seed, game.seed)
         self._verify_origin(game.map_num, len(game.players), game.seed)
-        key = board_fingerprint(game)
+        key = focused_position_key(game)
         if key in self._focused_board_keys:
             raise StateGenerationError("Focused board repeats a completed position in this batch")
         self._pending_focused_key = key

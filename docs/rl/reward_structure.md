@@ -2,7 +2,7 @@
 
 ## Decision
 
-Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions. The default sampled-decision cap is 1,024 for mid/late/end games and 4,096 for fresh or generated early games. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
+Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training normally uses effective batches of up to 256 sampled decisions; fresh trajectories instead use up to four effective batches, and generated early trajectories sample across eight chronological sections. The default sampled-decision cap is 1,024 for mid/late/end games and 4,096 for fresh or generated early games. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
 
 Representative sampling keeps every pickup and placement from a selected normal
 Move or permanent Move Any 2 workflow together. Grouping keeps every interaction
