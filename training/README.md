@@ -325,6 +325,43 @@ runs, fixed evaluation, and other bonus markers keep their original rules.
 
 For the opt-in lesson, see [Optional learning from avoidable Move undos](../docs/TRAINING_EXPERIMENTS.md#optional-learning-from-avoidable-move-undos).
 
+## Focused training: 250 regular + 250 focused games
+
+The optional focused curriculum generates 250 ordinary games and 250 targeted
+positions per batch, with the same shared model and fixed evaluation after each
+batch. Targeted positions cover early upgrades, useful Move→Claim decisions,
+network/Keys decisions at varied network sizes and Britannia regional moves.
+All nine map/player combinations are represented. Positions are generated on
+demand and checked for an available useful choice under the actual training
+mask. The witness is not a forced model move. Only completed games train; this
+does not automatically select manually saved or close-call practice positions.
+
+Begin from a verified **completed ordinary** training backup, not a fresh
+model. Pick the newest `batch_NNNN` folder inside your ordinary run's
+`training_checkpoint.pth.run/backups/` (or `training_output/backups/` for
+the default run). Substitute its actual path below. Do not use a rolling
+`game_NNNN` or legacy backup.
+
+```powershell
+$source = "training_output/model-v6-YOUR-RUN/training_checkpoint.pth.run/backups/batch_NNNN"
+python -c "from training.curriculum import verify_completed_backup; import sys; print(verify_completed_backup(sys.argv[1])['batch_number'])" "$source"
+if ($LASTEXITCODE -ne 0) { throw "Backup verification failed" }
+$run = "training_output/focused-v2-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+Copy-Item "$source/training_checkpoint.pth","$source/results.csv","$source/hansa_nn_model.pth" -Destination $run -ErrorAction Stop
+python tools/run_curriculum_training.py --checkpoint "$run/training_checkpoint.pth" --csv "$run/results.csv" --playable-model "$run/hansa_nn_model.pth" --focused-curriculum --focused-backup "$source" --iterations 500 --batch 100 --full-income-square-green-city --disable-evaluation-sleep
+```
+
+This preserves your original model and history. Keep the copied run's model
+policy: omit `--full-income-square-green-city` if your original ordinary
+run did not use that opt-in policy. For a resumed v2 run, use its exact same
+paths and settings, and omit `--focused-backup` after the first completed
+batch. Resume only completed batches. Focused v1 checkpoints cannot resume
+under v2; preserve them and start a separate v2 copy from a verified ordinary
+backup instead. Do not combine this profile with the mixed, opening-preference,
+opening-upgrade or avoidable-Move-undo experiments. Change `--batch` to adjust
+the number of 500-game learning and evaluation cycles.
+
 ## Practice from saved positions
 
 See [Save Game and Load Saved Game](../README.md#run-the-interactive-game)
@@ -573,6 +610,9 @@ are saved in the checkpoint.
 ## Current learning signal
 
 Each interaction records `100 ×` the acting player's change in authoritative projected final prestige. After the game, winners receive another `100 ×` their final score, and a player who both triggers game end and wins receives `+150`.
+
+Each actual Keys track advance earns `+25`, independently of the existing
+projected network scoring. See [reward details and examples](../docs/rl/reward_structure.md#worked-route-example).
 
 A normal Income action also receives a proportional negative reward when the
 player lacks enough pieces in General Stock to use their full finite Bank
