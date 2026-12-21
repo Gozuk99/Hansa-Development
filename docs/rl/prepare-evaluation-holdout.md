@@ -124,7 +124,7 @@ where this Britannia witness was verified:
 {
   "engine_revision": "REPLACE_WITH_FULL_ENGINE_COMMIT",
   "fixtures": [
-    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5}
+    {"name": "britannia-5p", "seed": 960072672, "map_num": 3, "player_count": 5}
   ]
 }
 ```
@@ -140,8 +140,8 @@ seeds 10 and 8 respectively are known bonus-marker and full-city witnesses.
 Both the manifest and metadata record the intended condition.
 
 The command tries each seed once and stops rather than silently replacing a
-missing witness. In the example, the scheduled seed is 960035116 and the
-actual setup seed is 961035119. The manifest records both, plus the starting
+missing witness. In the example, the scheduled seed is 960072672 and the
+actual setup seed is 961072675. The manifest records both, plus the starting
 seat. The command checks every requested start and its actual setup\nbefore creating the folder. If writing later fails and there is no\nmanifest, the folder isn’t ready. The paired holdout report rejects\nthese synthetic endgame positions.
 
 Record the printed `Suite SHA-256` before running or collecting replays.
