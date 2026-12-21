@@ -23,8 +23,15 @@ builds and validates one immutable configuration before any `Game` is created.
    Right-clicking a controlled route's city scores the route, left-clicking
    claims an office, and left-clicking a drawn upgrade box selects that upgrade.
    The Malmö–Visby green-office skip is a separate recorded control.
+   After all paid actions, usable free bonus markers remain available.
+   Click **End Turn** to begin any owed replacements; the last replacement
+   ends the turn. With no marker decision or replacements, the turn advances
+   automatically.
 8. **Load Saved Game** restores an exact validated `.hansa` game, including
-   in-progress workflows and controller configuration.
+   in-progress workflows and controller configuration. Older saved games
+   retain their original turn and regional rules. Older finished Britannia
+   games open as clearly labeled, read-only historical results rather than
+   being silently rewritten to current scores.
 
 Invalid configurations raise `ValueError` before game construction. This keeps
 validation testable without opening a Pygame window and gives future maps or
