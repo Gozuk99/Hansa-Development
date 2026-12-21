@@ -133,6 +133,7 @@ from game.structured_actions import (
     RouteInteraction,
 )
 from tests.action_helpers import self_play_test_state
+from tests.test_britannia_place_two import _occupy
 
 
 STATE = self_play_test_state()
@@ -3452,6 +3453,90 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         )
                         self.assertEqual(result.decisions[-1].player_reward_deltas[1], 100)
 
+    def test_britannia_place_two_claim_combo_requires_feasible_destinations(self):
+        for player_count in (3, 4, 5):
+            for useful in (False, True):
+                with self.subTest(player_count=player_count, useful=useful):
+                    game = create_headless_game(3, player_count, seed=124)
+                    player, opponent = game.players[:2]
+                    player.perform_upgrade("Book")
+                    routes = game.selected_map.routes
+                    route = next(
+                        item
+                        for item in routes
+                        if item.has_permanent_bm_type == "Place2ScotlandOrWales"
+                    )
+                    posts = list(enumerate((item, post) for item in routes for post in item.posts))
+                    sources = [
+                        (slot, post)
+                        for slot, (item, post) in posts
+                        if item is not route and post.region is None and post.required_shape is None
+                    ][:3]
+                    targets = [(slot, post) for slot, (item, post) in posts if item is route]
+                    shapes = ("circle", "circle", "square")
+                    for (_, post), shape in zip(sources, shapes, strict=True):
+                        _occupy(post, shape, (player,))
+                    office = route.cities[0].offices[0]
+                    suffix = "circles" if office.shape == "circle" else "squares"
+                    supply = f"personal_supply_{suffix}"
+                    setattr(opponent, supply, getattr(opponent, supply) - 1)
+                    office.controller = opponent
+                    office.owner_piece_shape = office.shape
+                    office.color = opponent.color
+                    regional_circle_slots = [
+                        slot
+                        for slot, (_, post) in posts
+                        if post.region in ("Scotland", "Wales") and post.required_shape == "circle"
+                    ]
+                    # Four-player Britannia cannot fill every mandatory circle post
+                    # with this fixture; one vacancy still cannot accept a pair.
+                    vacancies = set(
+                        regional_circle_slots[: 2 if useful else int(player_count == 4)]
+                    )
+                    for slot, (_, post) in sorted(
+                        posts, key=lambda item: item[1][1].required_shape is None
+                    ):
+                        if post.region in ("Scotland", "Wales") and slot not in vacancies:
+                            _occupy(
+                                post, post.required_shape or "square", (*game.players[1:], player)
+                            )
+                    validate_loaded_game(game)
+                    actions = [
+                        PostInteraction(
+                            slot, PieceShape.MERCHANT if shape == "circle" else PieceShape.TRADER
+                        )
+                        for spots in (sources, targets)
+                        for (slot, _), shape in zip(spots, shapes, strict=True)
+                    ]
+                    actions.append(RouteInteraction(routes.index(route), 0))
+                    script = tuple(DEFAULT_ACTION_CODEC.encode(action) for action in actions)
+                    replay = deepcopy(game)
+                    before = replay.projected_scores()
+                    for index in script:
+                        self.assertTrue(replay.ai_action_mask()[index])
+                        self.assertTrue(
+                            training_action_mask(replay, disable_move_action=False)[index]
+                        )
+                        replay.apply_ai_action(index)
+                        validate_loaded_game(replay)
+                    after = replay.projected_scores()
+                    self.assertEqual(after[0], before[0])
+                    self.assertEqual(after[1], before[1] + 1)
+                    self.assertTrue(replay.pending_britannia_place2)
+                    self.assertEqual(
+                        any(
+                            isinstance(action, IncomeInteraction)
+                            for action in replay.get_legal_actions()
+                        ),
+                        useful,
+                    )
+                    result = self._collect_scripted_reward_trace(game, script)
+                    self.assertEqual(result.spent_action_count, 2)
+                    self.assertEqual(result.move_action_count, 1)
+                    self.assertEqual(result.move_claim_conversions, int(useful))
+                    self.assertEqual(result.decisions[-1].immediate_reward, 200 if useful else -50)
+                    self.assertEqual(result.decisions[-1].player_reward_deltas[1], 100)
+
     def test_inert_permanent_claim_can_end_the_game_in_a_win(self):
         for player_count in (3, 4, 5):
             for marker_type, script in (("+1Priv", (258,)), ("MoveAny2", (257, 736))):
@@ -3921,6 +4006,59 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(trajectory.move_action_count, 1)
                 self.assertEqual(trajectory.decisions[-1].immediate_reward, expected)
 
+    def test_duplicate_interleaved_pickup_restoration_cannot_earn_move_focus(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        player.perform_upgrade("Book")
+        game.round_number = 2
+        game.turn_number = 4
+        player.score = 19
+        office = game.selected_map.routes[2].cities[0].offices[0]
+        office.controller = player
+        office.owner_piece_shape = office.shape
+        office.color = player.color
+        if office.shape == "square":
+            player.general_stock_squares -= 1
+        else:
+            player.general_stock_circles -= 1
+        contexts = post_contexts_by_slot(game)
+        for slot in (7, 8):
+            contexts[slot][2].claim(player, "square")
+            player.general_stock_squares -= 1
+        validate_game(game)
+
+        # Two initial legal pickups exhaust effective capacity, even though
+        # Book3 allows another pickup after the first placement.
+        script = (7, 8, 7, 7, 7, 8, 258)
+        trial = deepcopy(game)
+        trial_contexts = post_contexts_by_slot(trial)
+        before = tuple((post.owner, post.owner_piece_shape) for _, _, post in trial_contexts)
+        for index in script[:-1]:
+            self.assertTrue(trial.ai_action_mask()[index])
+            trial.apply_ai_action(index)
+            validate_game(trial)
+        self.assertEqual(
+            tuple((post.owner, post.owner_piece_shape) for _, _, post in trial_contexts),
+            before,
+        )
+        self.assertEqual(trial.current_player.paid_actions_spent_this_turn, 1)
+        trial.apply_ai_action(script[-1])
+        self.assertTrue(trial.game_end)
+
+        trajectory = self._collect_scripted_reward_trace(
+            game, script, completed=True, evaluation=False
+        )
+        self.assertEqual(trajectory.spent_action_count, 2)
+        self.assertEqual(trajectory.move_action_count, 1)
+        self.assertEqual(trajectory.pointless_normal_move_workflows, 1)
+        self.assertEqual(trajectory.decisions[5].immediate_reward, 0)
+        self.assertEqual(
+            trajectory.decisions[5].pointless_final_placement_type, "exact_restoration"
+        )
+        self.assertTrue(trajectory.decisions[5].pointless_final_nonpointless_action_groups)
+        self.assertEqual(trajectory.move_claim_reward_awarded, 0)
+
     def test_move_focus_counts_distinct_destinations_still_occupied_at_completion(self):
         cases = (
             # The same post 7 is placed twice, but only one piece remains there.
@@ -4010,6 +4148,65 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         item.receives_terminal_credit
                         for item in result.decisions[len(first_move) :]
                     )
+                )
+
+    def test_terminal_credit_excludes_an_earlier_shape_removed_before_claim(self):
+        first = (MAX_POSTS, 1, 2, MAX_POSTS + 7, 3, 5)
+        for retained, second in (
+            (False, (MAX_POSTS + 7, 9, 10, MAX_POSTS + 4, 7, 8)),
+            (True, (MAX_POSTS + 7, 9, 10, MAX_POSTS + 8, 7, 4)),
+        ):
+            with self.subTest(retained=retained):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                player.perform_upgrade("Book")
+                player.perform_upgrade("Actions")
+                player.start_turn()
+                contexts = post_contexts_by_slot(game)
+                contexts[0][2].claim(player, "circle")
+                player.personal_supply_circles -= 1
+                for slot in (1, 2, 9, 10):
+                    contexts[slot][2].claim(player, "square")
+                    player.general_stock_squares -= 1
+                office = game.selected_map.routes[2].cities[0].offices[0]
+                office.controller = player
+                office.owner_piece_shape = "square"
+                office.color = player.color
+                player.personal_supply_squares -= 1
+                player.score = 19
+                validate_game(game)
+
+                replay = deepcopy(game)
+                for index in first + second:
+                    self.assertTrue(replay.ai_action_mask()[index])
+                    replay.apply_ai_action(index)
+                    validate_game(replay)
+                route = replay.selected_map.routes[2]
+                self.assertTrue(route.is_controlled_by(replay.players[0]))
+                self.assertEqual(
+                    {post.owner_piece_shape for post in route.posts},
+                    {"square", "circle"} if retained else {"square"},
+                )
+                replay.apply_ai_action(258)
+                validate_game(replay)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.end_the_game(), [replay.players[0]])
+                self.assertEqual(replay.players[0].paid_actions_spent_this_turn, 3)
+
+                script = first + second + (258,)
+                result = self._collect_scripted_reward_trace(game, script, completed=True)
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertEqual(result.terminal_rewards, (2450.0, 0.0, 0.0))
+                self.assertEqual(result.spent_action_count, 3)
+                self.assertEqual(result.move_action_count, 2)
+                self.assertEqual(result.move_claim_conversions, 1)
+                self.assertEqual(
+                    [item.receives_terminal_credit for item in result.decisions[: len(first)]],
+                    [retained] * len(first),
+                )
+                self.assertTrue(
+                    all(item.receives_terminal_credit for item in result.decisions[len(first) :])
                 )
 
     def test_actions_upgrade_counts_as_paid_move_claim_even_when_remaining_is_unchanged(self):
@@ -6317,9 +6514,10 @@ class SelfPlayTrainingTests(unittest.TestCase):
             ),
         ]
         workflow_ids = credited_movement_workflows(
-            ((7, frozenset({4})), (8, frozenset({4, 6}))),
+            ((7, frozenset({(4, "square")})), (8, frozenset({(4, "square"), (6, "circle")}))),
             {4},
             4,
+            {"square"},
         )
         for workflow_id in workflow_ids:
             grant_movement_workflow_terminal_credit(decisions, workflow_id)
@@ -6331,14 +6529,15 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
     def test_claim_credits_only_moves_that_contributed_to_that_completed_route(self):
         workflow_ids = credited_movement_workflows(
-            ((7, frozenset({4})), (8, frozenset({6}))),
+            ((7, frozenset({(4, "circle")})), (8, frozenset({(6, "square")}))),
             {4, 6},
             4,
+            {"circle"},
         )
 
         self.assertEqual(workflow_ids, (7,))
         self.assertEqual(
-            credited_movement_workflows(((7, frozenset({4})),), set(), 4),
+            credited_movement_workflows(((7, frozenset({(4, "square")})),), set(), 4, {"square"}),
             (),
         )
 
