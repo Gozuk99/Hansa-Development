@@ -27,7 +27,7 @@ from training.curriculum import (  # noqa: E402
 )
 from training.focused_curriculum import FocusedCurriculumRunner  # noqa: E402
 from training.focused_plan import FOCUSED_BATCH_SIZE  # noqa: E402
-from training.isolated_outputs import require_isolated_outputs  # noqa: E402
+from training.isolated_outputs import is_linked, require_isolated_outputs  # noqa: E402
 from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.practice_positions import PRACTICE_ROOT  # noqa: E402
@@ -126,7 +126,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--focused-backup",
         type=Path,
-        help="Original verified completed backup for a new focused curriculum copy",
+        help="Verified completed backup matching the current files for first focused use",
     )
     parser.add_argument(
         "--mixed-positions",
@@ -213,10 +213,13 @@ def _same_output(left, right):
         return False
 
 
-def _require_opening_output_copies(paths, *, read_only_roots=()):
+def _require_opening_output_copies(paths, *, read_only_roots=(), allow_backup_root=False):
     try:
         require_isolated_outputs(
-            paths, backup_root=DEFAULT_DIRECTORY.parent / "backups", read_only_roots=read_only_roots
+            paths,
+            backup_root=DEFAULT_DIRECTORY.parent / "backups",
+            read_only_roots=read_only_roots,
+            allow_backup_root=allow_backup_root,
         )
     except ValueError as error:
         raise SystemExit(str(error)) from error
@@ -246,6 +249,71 @@ def _verify_opening_backup_copy(backup, files, *, experiment="opening"):
                     raise ValueError(f"{name} does not match the completed backup; copy it again")
     except (OSError, RuntimeError, ValueError) as error:
         raise SystemExit(f"Cannot start {experiment} experiment: {error}") from error
+
+
+def _matching_default_focused_backup(files):
+    """Find an exact completed receipt in known, unlinked repository run folders."""
+    root = DEFAULT_DIRECTORY.parent
+
+    remaining = 1000
+
+    def directories(path):
+        nonlocal remaining
+        if not path.is_dir() or not all(not is_linked(part) for part in (path, *path.parents)):
+            return []
+        entries = []
+        for item in path.iterdir():
+            remaining -= 1
+            if remaining < 0:
+                raise SystemExit("Too many backup entries; pass --focused-backup explicitly.")
+            if item.is_dir() and not is_linked(item):
+                entries.append(item)
+        return entries
+
+    def digest(path):
+        with path.open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest()
+
+    labels = ("training_checkpoint_sha256", "model_sha256", "results_sha256")
+    hashes = dict(zip(labels, (digest(path) for path in files)))
+    backup_roots = [root / "backups"]
+    backup_roots.extend(
+        run / "training_checkpoint.pth.run" / "backups" for run in directories(root)
+    )
+    matches = []
+    for backup_root in backup_roots:
+        for folder in directories(backup_root):
+            if not folder.name.startswith("batch_") or not folder.name[6:].isdigit():
+                continue
+            metadata_path = folder / "metadata.json"
+            artifacts = (
+                metadata_path,
+                folder / "training_checkpoint.pth",
+                folder / "hansa_nn_model.pth",
+                folder / "results.csv",
+            )
+            if not all(path.is_file() and not is_linked(path) for path in artifacts):
+                continue
+            try:
+                with metadata_path.open("rb") as source:
+                    payload = source.read(64 * 1024 + 1)
+                if len(payload) > 64 * 1024:
+                    continue
+                metadata = json.loads(payload)
+            except (OSError, ValueError):
+                continue
+            if (
+                isinstance(metadata, dict)
+                and metadata.get("backup_kind") == "completed_batch"
+                and all(metadata.get(key) == value for key, value in hashes.items())
+            ):
+                matches.append(folder)
+    if len(matches) != 1:
+        raise SystemExit(
+            "No unique completed backup matches the current model, checkpoint and results. "
+            "Pass --focused-backup explicitly."
+        )
+    return matches[0]
 
 
 def _curriculum_config(args):
@@ -353,7 +421,9 @@ def main(argv=None):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
-    if args.full_income_square_green_city and (default_run or args.learn_opening_placement):
+    if args.full_income_square_green_city and (
+        (default_run and not args.focused_curriculum) or args.learn_opening_placement
+    ):
         raise SystemExit(
             "--full-income-square-green-city requires a separate run without opening-placement learning."
         )
@@ -372,8 +442,8 @@ def main(argv=None):
     if args.focused_backup is not None and not args.focused_curriculum:
         raise SystemExit("--focused-backup requires --focused-curriculum.")
     if args.focused_curriculum:
-        if default_run or not checkpoint.is_file():
-            raise SystemExit("Focused curriculum requires a separate existing checkpoint copy.")
+        if not checkpoint.is_file():
+            raise SystemExit("Focused curriculum requires an existing completed checkpoint.")
         if args.iterations != FOCUSED_BATCH_SIZE:
             raise SystemExit("Focused curriculum requires exactly 500 training games per batch.")
         if any(
@@ -437,10 +507,19 @@ def main(argv=None):
         protected = (DEFAULT_EVALUATION_SUITE, args.evaluation_suite, PRACTICE_ROOT)
         if args.focused_backup is not None:
             protected += (args.focused_backup,)
-        _require_opening_output_copies(opening_outputs, read_only_roots=protected)
+        if default_run and (
+            args.playable_model.resolve() != DEFAULT_PLAYABLE_MODEL.resolve()
+            or args.csv.resolve() != DEFAULT_CSV.resolve()
+        ):
+            raise SystemExit(
+                "Default focused training requires the default model and results paths."
+            )
+        _require_opening_output_copies(
+            opening_outputs, read_only_roots=protected, allow_backup_root=default_run
+        )
         if not args.playable_model.is_file() or not args.csv.is_file():
             raise SystemExit(
-                "Focused curriculum requires the experiment's playable model and results."
+                "Focused curriculum requires the completed playable model and results."
             )
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
@@ -477,9 +556,18 @@ def main(argv=None):
                     "Keep focused curriculum separate from undo and opening experiments."
                 )
             if "focused_profile" not in focused_state and args.focused_backup is None:
-                raise SystemExit(
-                    "Pass --focused-backup pointing to the original completed backup folder."
+                if not default_run:
+                    raise SystemExit(
+                        "Pass --focused-backup pointing to the original completed backup folder."
+                    )
+                files = (args.checkpoint, args.playable_model, args.csv)
+                backup = _matching_default_focused_backup(files)
+                _require_opening_output_copies(
+                    opening_outputs,
+                    read_only_roots=(*protected, backup),
+                    allow_backup_root=True,
                 )
+                _verify_opening_backup_copy(backup, files, experiment="focused")
         learn_undo = args.learn_avoidable_move_undos or trainer.config.learn_avoidable_move_undos
         if learn_undo:
             if default_run:
@@ -512,7 +600,7 @@ def main(argv=None):
         income_green_policy = (
             args.full_income_square_green_city or trainer.config.full_income_square_green_city
         )
-        if income_green_policy and (default_run or learn_opening):
+        if income_green_policy and ((default_run and not args.focused_curriculum) or learn_opening):
             raise SystemExit("The Income and green-office policy requires its own separate run.")
         trainer.config = replace(
             trainer.config,
