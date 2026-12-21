@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from game.game_runner import create_headless_game
 from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game
@@ -36,6 +37,7 @@ from training.balanced_state_generator import (
     generate_balanced_state,
     player_has_starting_score_source,
     save_balanced_state,
+    starting_bonus_marker_routes,
     starting_scores_have_valid_sources,
 )
 from map_data.map_attributes import Map, Post
@@ -592,6 +594,7 @@ class BalancedCurriculumTests(unittest.TestCase):
         maturity = runner._maturity_for_game(generation_number)
         expected = runner._move_continuation_spec(maturity, generation_number)
         generated = SimpleNamespace(
+            game=create_headless_game(1, 3, seed=124),
             starting_scores_by_seat=(),
             starting_development_by_seat=(),
         )
@@ -1016,7 +1019,7 @@ class BalancedCurriculumTests(unittest.TestCase):
         runner = self._runner()
         early = next(profile for profile in MATURITY_PROFILES if profile.name == "early")
         runner._latest_descriptor = None
-        generated = SimpleNamespace()
+        generated = SimpleNamespace(game=create_headless_game(1, 3, seed=124))
 
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "state.hansa"
@@ -1061,7 +1064,7 @@ class BalancedCurriculumTests(unittest.TestCase):
                 tempfile.TemporaryDirectory() as directory,
                 mock.patch(
                     "training.balanced_curriculum.generate_balanced_state",
-                    return_value=SimpleNamespace(),
+                    return_value=SimpleNamespace(game=create_headless_game(1, 3, seed=124)),
                 ) as generate,
                 mock.patch(
                     "training.balanced_curriculum.save_balanced_state",
@@ -1239,6 +1242,50 @@ class BalancedCurriculumTests(unittest.TestCase):
         random.Random(124).shuffle(expected)
         runner = self._runner()
         self.assertEqual(runner._configuration_for_game(), expected[0])
+
+    def test_developed_training_and_generated_evaluation_report_actual_optional_start(self):
+        mid = next(profile for profile in MATURITY_PROFILES if profile.name == "mid")
+        for evaluation, map_num, use_missions, use_favour, marker_setup in (
+            (False, 1, True, True, BonusMarkerSetup.MIXED),
+            (True, 2, False, False, BonusMarkerSetup.DEFAULT),
+        ):
+            with self.subTest(evaluation=evaluation):
+                runner = self._runner()
+                with (
+                    tempfile.TemporaryDirectory() as directory,
+                    mock.patch.object(runner, "_configuration_for_game", return_value=(map_num, 3)),
+                    mock.patch.object(runner, "_maturity_for_game", return_value=mid),
+                    mock.patch.object(runner, "_evaluation_maturity_for_seed", return_value=mid),
+                    mock.patch.object(runner, "_move_continuation_spec", return_value=None),
+                    mock.patch(
+                        "training.balanced_curriculum._select_optional_modules",
+                        return_value=(use_missions, use_favour, marker_setup),
+                    ),
+                ):
+                    descriptor = runner._generate_state(
+                        SimpleNamespace(full_game=False),
+                        124,
+                        Path(directory),
+                        **({"map_num": map_num, "player_count": 3} if evaluation else {}),
+                    )
+                    game = load_game(descriptor.path, restore_ai_model=False)
+                self.assertTrue(validate_loaded_game(game))
+                self.assertEqual(descriptor.mission_cards_enabled, game.use_mission_cards)
+                self.assertEqual(descriptor.mission_cards_enabled, use_missions)
+                self.assertEqual(descriptor.emperors_favour_enabled, game.use_emperors_favour)
+                self.assertEqual(descriptor.emperors_favour_enabled, use_favour)
+                self.assertEqual(descriptor.emperors_favour_tiles, tuple(game.tile_pool))
+                self.assertEqual(
+                    descriptor.bonus_marker_supply_mode,
+                    "random_mix" if use_missions else "standard",
+                )
+                self.assertEqual(
+                    descriptor.bonus_marker_draw_supply, tuple(game.selected_map.bonus_marker_pool)
+                )
+                self.assertEqual(
+                    descriptor.starting_bonus_marker_routes, starting_bonus_marker_routes(game)
+                )
+                self.assertEqual(runner.training_generation_number, 0)
 
     def test_evaluation_generation_does_not_advance_training_sequence(self):
         runner = self._runner(7)
