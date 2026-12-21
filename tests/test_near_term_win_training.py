@@ -8,6 +8,7 @@ import torch
 from ai.ai_model import HansaNNOutput
 from game.action_codec import ACTION_SPACE_SIZE
 from game.persistence import save_game
+from game.loaded_state_validation import validate_loaded_game
 from training.near_term_win import generate_near_term_win
 from training.self_play import ActionSelection, SelfPlayTrainer, TrainingConfig, TrainingRunError
 
@@ -17,7 +18,7 @@ class NearTermWinTrainingTests(unittest.TestCase):
         cases = (
             (1, 11, 3, 3, (30, 29, 26)),
             (2, 8_000_098, 4, 4, (27, 26, 26, 26)),
-            (3, 9_000_106, 3, 4, (33, 30, 29)),
+            (3, 14_884_596, 3, 4, (29, 26, 26)),
         )
         scores = torch.zeros((1, ACTION_SPACE_SIZE))
         with TemporaryDirectory() as directory:
@@ -30,6 +31,17 @@ class NearTermWinTrainingTests(unittest.TestCase):
                         capacity=capacity,
                         max_attempts=1,
                     )
+                    if map_num == 3:
+                        # The current-rule generator proves the win, while this test also
+                        # exercises default collector policy below its stock threshold.
+                        # Choose a legal initial stock allocation without changing the board.
+                        actor = witness.game.current_player
+                        self.assertEqual(
+                            (actor.general_stock_squares, actor.general_stock_circles), (8, 2)
+                        )
+                        actor.personal_supply_squares += actor.general_stock_squares
+                        actor.general_stock_squares = 0
+                        self.assertTrue(validate_loaded_game(witness.game))
                     start = save_game(witness.game, Path(directory) / f"map-{map_num}.hansa")
                     self.assertEqual(witness.game.current_player.order, 1)
                     trace = witness.action_indices

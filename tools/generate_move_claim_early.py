@@ -7,6 +7,7 @@ from random import Random
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import unmasked_action_groups
+from game.game_runner import configure_simulation_rules  # noqa: E402
 from game.game_config import GameConfiguration, human_players
 from game.structured_actions import (
     ControlInteraction,
@@ -79,11 +80,16 @@ def _moves(game, route_slot, origin, destination, rng):
     return None
 
 
-def start_board(board, seats, seed):
+def start_board(board, seats, seed, *, explicit_bonus_end_turn=True, britannia_rules_version=1):
     """Use one identical standard setup for generation and verification."""
     game = GameConfiguration(
         map_num=board, player_count=seats, player_controls=human_players(seats), seed=seed
     ).create_game()
+    configure_simulation_rules(
+        game,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
+    )
     game.set_interactive_errors(False)
     for player in game.players:
         player.messages_enabled = False

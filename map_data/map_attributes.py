@@ -170,9 +170,8 @@ class City:
                     player.score += office.awards_points
                 break
 
-        # Britannia permissions are recalculated from current city control at
-        # the beginning of every turn; claiming an office does not grant an
-        # immediate extra permission during the current turn.
+        if game.map_num == 3 and getattr(game, "britannia_rules_version", 0) == 1:
+            player.sync_map3_priv_actions(game)
 
     def update_city_size_based_on_offices(self):
         num_offices = len(self.offices)
@@ -288,6 +287,8 @@ class City:
             right.owner_piece_shape,
             left.owner_piece_shape,
         )
+        if game is not None and game.map_num == 3 and getattr(game, "britannia_rules_version", 0) == 1:
+            current_player.sync_map3_priv_actions(game)
         return True
 
     def swap_offices(self, current_player, game=None):

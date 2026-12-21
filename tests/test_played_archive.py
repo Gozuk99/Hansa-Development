@@ -16,6 +16,7 @@ from game.persistence import load_game
 from notation.htn import parse
 from notation.played_archive import save_played_game, write_htn
 from notation.replay import replay
+from tests.htn_fixtures import rules_of, set_fixture_rules
 from tests.test_htn_export_base import play_supported_match
 from tests.test_htn_favour_export import play_ef_fixture
 
@@ -27,6 +28,7 @@ class PlayedArchiveTests(unittest.TestCase):
         self.addCleanup(pygame.display.quit)
         trace, expected = play_supported_match(2)
         game = GameConfiguration(map_num=2, seed=124).create_game()
+        set_fixture_rules(game, rules_of(trace))
         game.players[0].control = PlayerControl.HARD
         game.players[2].control = PlayerControl.HARD
         window = GameWindow(game, record_htn=True)
@@ -89,6 +91,7 @@ class PlayedArchiveTests(unittest.TestCase):
         self.addCleanup(pygame.display.quit)
         trace, _ = play_ef_fixture(185, purchase=True)
         game = GameConfiguration(seed=185, use_emperors_favour=True).create_game()
+        set_fixture_rules(game, rules_of(trace))
         start = tuple(game.tile_pool)
         window = GameWindow(game, record_htn=True)
         self.addCleanup(window.live_rollouts.close)

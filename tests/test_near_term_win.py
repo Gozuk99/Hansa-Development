@@ -71,8 +71,8 @@ class NearTermWinTests(unittest.TestCase):
             (2, 4, 960_024_000, 962_024_006, 4, 20, 3, 2),
             (2, 5, 960_025_011, 962_025_017, 4, 20, 3, 2),
             (3, 3, 960_033_010, 960_033_010, 4, 34, 3, 2),
-            (3, 4, 960_034_025, 961_034_028, 4, 10, 3, 3),
-            (3, 5, 960_035_116, 961_035_119, 4, 13, 3, 2),
+            (3, 4, 960_093_511, 962_093_517, 4, 20, 2, 3),
+            (3, 5, 960_072_672, 961_072_675, 4, 19, 4, 5),
         )
         for map_num, players, seed, setup_seed, capacity, route_slot, pieces, seat in cases:
             with self.subTest(map_num=map_num, players=players, requested_seed=seed):
@@ -103,9 +103,9 @@ class NearTermWinTests(unittest.TestCase):
                 self.assertTrue(replay.game_end)
                 self.assertEqual(actor.paid_actions_spent_this_turn, 2)
                 if (map_num, players) == (3, 5):
-                    # Seats 1 and 2 share the highest score, but only seat 2 wins.
+                    # Seats 3 and 5 share the highest score, but only seat 5 wins.
                     self.assertEqual(
-                        [player.final_score for player in replay.players], [31, 31, 28, 28, 30]
+                        [player.final_score for player in replay.players], [29, 28, 31, 28, 31]
                     )
                 self.assertEqual([winner.order for winner in replay.end_the_game()], [seat])
 
@@ -220,7 +220,7 @@ class NearTermWinTests(unittest.TestCase):
         cases = (
             (1, 3, 8, EndingCondition.NEAR_COMPLETED_CITIES, 10, 3),
             (2, 3, 0, EndingCondition.NEAR_BONUS_MARKERS, 18, 2),
-            (3, 5, 960_035_116, EndingCondition.NEAR_SCORE, 13, 2),
+            (3, 5, 960_072_672, EndingCondition.NEAR_SCORE, 19, 5),
         )
 
         def ability_levels(player):

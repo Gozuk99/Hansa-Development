@@ -19,6 +19,8 @@ from notation.replay import replay
 from notation.setup import board_addresses
 from tests.test_htn_export_base import board_ownership
 
+from tests.htn_fixtures import LEGACY_RULES, rules_of
+
 
 def completed_rotation_game():
     record, finished = _completed_rotation_game()
@@ -28,7 +30,7 @@ def completed_rotation_game():
 
 @cache
 def _completed_rotation_game():
-    game = create_headless_game(2, 3, 125)
+    game = create_headless_game(2, 3, 125, **LEGACY_RULES)
     # Reach turn 10 through ordinary legal actions. Seat 1 has upgraded Book
     # and filled Malmö–Visby with a merchant, trader, and merchant.
     trace = [
@@ -79,7 +81,7 @@ def _completed_rotation_game():
     rng = random.Random(125)
     for _ in range(500):
         if game.game_end:
-            return ReplayRecord(2, 3, 125, tuple(trace)), game
+            return ReplayRecord(2, 3, 125, tuple(trace), **rules_of(game)), game
         standard = [
             action
             for action in game.get_legal_actions()

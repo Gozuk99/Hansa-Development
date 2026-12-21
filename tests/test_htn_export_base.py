@@ -6,7 +6,7 @@ import unittest
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,7 +35,12 @@ from notation.game_archive import _completed_facts, _observe_upgrade_steps
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from run_headless_game import main
-from tests.htn_fixtures import base_seed_124_record, base_seed_129_develop_record
+from tests.htn_fixtures import (
+    LEGACY_RULES,
+    base_seed_124_record,
+    base_seed_129_develop_record,
+    rules_of,
+)
 
 
 def play_supported_match(map_num=1, players=3, seed=124):
@@ -46,12 +51,12 @@ def play_supported_match(map_num=1, players=3, seed=124):
 
 @cache
 def _play_supported_match(map_num, players, seed):
-    game = create_headless_game(map_num, players, seed)
+    game = create_headless_game(map_num, players, seed, **LEGACY_RULES)
     rng = random.Random(seed)
     trace = []
     for _ in range(500):
         if game.game_end:
-            return ReplayRecord(map_num, players, seed, tuple(trace)), game
+            return ReplayRecord(map_num, players, seed, tuple(trace), **rules_of(game)), game
         supported = []
         for index in legal_action_indices(game):
             action = DEFAULT_ACTION_CODEC.decode(index)
@@ -171,12 +176,12 @@ class BaseHTNExportTests(unittest.TestCase):
 
         for name, diverge in (("posts", moved_piece), ("stocks", changed_stock)):
 
-            def replay_with_divergence(record, *, after_item):
+            def replay_with_divergence(record, *, after_item, **rules):
                 def inject(game, item):
                     diverge(game)
                     after_item(game, item)
 
-                return replay(record, after_item=inject)
+                return replay(record, after_item=inject, **rules)
 
             with (
                 self.subTest(name=name),
@@ -186,7 +191,7 @@ class BaseHTNExportTests(unittest.TestCase):
                 export_base_game(trace)
 
     def test_completed_htn_preserves_optional_and_board_source_displacement(self):
-        game = create_headless_game(1, 3, 126)
+        game = create_headless_game(1, 3, 126, **LEGACY_RULES)
         rng = random.Random(126)
         trace = []
         used_board_source = False
@@ -236,7 +241,7 @@ class BaseHTNExportTests(unittest.TestCase):
             trace.append(DEFAULT_ACTION_CODEC.encode(choice))
 
         self.assertTrue(game.game_end)
-        record = ReplayRecord(1, 3, 126, tuple(trace))
+        record = ReplayRecord(1, 3, 126, tuple(trace), **rules_of(game))
         text = export_base_game(record)
         self.assertIn("(2: At HIL-PAD.3 Rt HIL-PAD.2)", text)
         self.assertIn("(3: Rt GOS-MAG.1 At GOS-MAG.2<BRE-MIN.2)", text)
@@ -254,7 +259,7 @@ class BaseHTNExportTests(unittest.TestCase):
 
     def test_east_rejects_an_unsupported_permanent_marker_instead_of_guessing(self):
         trace, _ = play_supported_match(2)
-        game = create_headless_game(2, 3, trace.seed)
+        game = create_headless_game(2, 3, trace.seed, **rules_of(trace))
         marker = next(
             route.permanent_bonus_marker
             for route in game.selected_map.routes
@@ -270,12 +275,12 @@ class BaseHTNExportTests(unittest.TestCase):
     def test_britannia_refuses_non_equivalent_region_permissions(self):
         trace, _ = play_supported_match(3, 5, 138)
 
-        def diverging_replay(record, *, after_item):
+        def diverging_replay(record, *, after_item, **rules):
             def change_permission(game, item):
                 game.current_player.brown_priv_count += 1
                 after_item(game, item)
 
-            return replay(record, after_item=change_permission)
+            return replay(record, after_item=change_permission, **rules)
 
         with (
             patch("notation.export_base.replay", side_effect=diverging_replay),
@@ -361,6 +366,7 @@ class BaseHTNExportTests(unittest.TestCase):
             terminal_reason="game_end",
             final_scores=scores,
             action_trace=record.action_trace,
+            **rules_of(record),
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "east.htn"
@@ -425,7 +431,7 @@ class BaseHTNExportTests(unittest.TestCase):
             return select_progress_action(game, legal, rng)
 
         def play(**kwargs):
-            result = run_game(**kwargs)
+            result = run_game(**kwargs, **LEGACY_RULES)
             actual.append(result.replay_record().replay())
             return result
 
@@ -497,6 +503,7 @@ class BaseHTNExportTests(unittest.TestCase):
             with (
                 patch.object(sys, "argv", argv),
                 patch("game.game_runner.select_progress_action", side_effect=choose),
+                patch("run_headless_game.run_game", side_effect=partial(run_game, **LEGACY_RULES)),
             ):
                 main()
             text = path.read_text(encoding="utf-8")
@@ -511,6 +518,44 @@ class BaseHTNExportTests(unittest.TestCase):
             )
             self.assertIn("Game over. Scores: seat 1: 9, seat 2: 20, seat 3: 3", review.stdout)
 
+    def test_modern_base_cli_exports_a_verified_complete_game(self):
+        result = run_game(1, 3, 124)
+        record = result.replay_record()
+        self.assertTrue(record.explicit_bonus_end_turn)
+        self.assertEqual(rules_of(record), rules_of(result))
+        self.assertIn(DEFAULT_ACTION_CODEC.encode(ControlInteraction(1)), record.action_trace)
+        expected = record.replay()
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "modern.htn"
+            command = [
+                sys.executable,
+                "-B",
+                "run_headless_game.py",
+                "--map",
+                "1",
+                "--seed",
+                "124",
+                "--export-htn",
+                str(output),
+            ]
+            exported = subprocess.run(
+                command,
+                cwd=Path(__file__).resolve().parents[1],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            self.assertIn("Terminal reason: game_end", exported.stdout)
+            actual = replay(parse(output.read_text(encoding="utf-8"))).game
+            self.assertTrue(actual.game_end)
+            self.assertEqual(board_ownership(actual), board_ownership(expected))
+            self.assertEqual(tuple(p.final_score for p in actual.players), result.final_scores)
+            self.assertEqual(
+                tuple(p.order for p in actual.end_the_game()),
+                tuple(p.order for p in expected.end_the_game()),
+            )
+
     def test_completed_base_cli_exports_displacement_and_protects_mission_privacy(self):
         root = Path(__file__).resolve().parents[1]
         trace = base_seed_124_record()
@@ -520,7 +565,10 @@ class BaseHTNExportTests(unittest.TestCase):
             command = [
                 sys.executable,
                 "-B",
-                "run_headless_game.py",
+                "-c",
+                "from functools import partial; import run_headless_game as cli; "
+                "cli.run_game = partial(cli.run_game, explicit_bonus_end_turn=False, "
+                "britannia_rules_version=0); cli.main()",
                 "--map",
                 "1",
                 "--export-htn",

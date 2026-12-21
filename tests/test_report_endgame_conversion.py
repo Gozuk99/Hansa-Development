@@ -21,6 +21,8 @@ from training.balanced_state_generator import EndingCondition
 from training.evaluation_records import save_evaluation_record
 from training.near_term_win import generate_near_term_win
 
+from tests.htn_fixtures import rules_of
+
 
 def record_from_actions(start, actions):
     game = deepcopy(start)
@@ -30,6 +32,7 @@ def record_from_actions(start, actions):
         game.apply_ai_action(action)
     return {
         "action_trace": actions,
+        **rules_of(start),
         "completion_reason": "normal" if game.game_end else "action_limit",
         "scores": (
             [player.final_score for player in game.players]
@@ -91,6 +94,7 @@ class ReportEndgameConversionTests(unittest.TestCase):
                         final_scores=record["scores"],
                         winner_indices=[seat - 1 for seat in record["winner_seats"]],
                         seat_tiers=[None] * len(start.players),
+                        **rules_of(start),
                     ),
                     {
                         "batch#": 1,
@@ -324,6 +328,7 @@ class ArchivedConversionTests(unittest.TestCase):
                     final_scores=record["scores"],
                     winner_indices=[seat - 1 for seat in winners],
                     seat_tiers=[None] * len(start.players),
+                    **rules_of(start),
                 )
                 start_file = save_game(start, root / f"start-{number}.hansa")
                 output = save_evaluation_record(

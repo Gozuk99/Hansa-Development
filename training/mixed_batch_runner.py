@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from game.action_groups import unmasked_action_groups
+from game.game_runner import configure_simulation_rules
 from training.balanced_curriculum import BalancedCurriculumRunner
 from training.curriculum import CurriculumRunError, StateDescriptor, verify_completed_backup
 from training.isolated_outputs import require_isolated_outputs
@@ -77,6 +78,9 @@ def _attest_experiment(root, backup):
 
 def collect_saved_pair(trainer, game, *, seed, retry_limit):
     """Return one fully finished pair from one attempt; never update the model."""
+    # The caller verified the original save identity before this in-memory
+    # conversion. Rank identities and both collected games must use one rule set.
+    configure_simulation_rules(game, explicit_bonus_end_turn=True, britannia_rules_version=1)
     legal = tuple(i for i, enabled in enumerate(game.ai_action_mask()) if enabled)
     identities = {
         choice: group for group in unmasked_action_groups(game, legal) for choice in group

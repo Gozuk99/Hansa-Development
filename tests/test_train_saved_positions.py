@@ -13,6 +13,7 @@ import torch
 
 from game.game_config import GameConfiguration
 from game.game_runner import create_headless_game
+from game.structured_actions import IncomeInteraction
 from tools import train_saved_positions as cli
 from training.practice_positions import save_practice_position
 from training.self_play import SelfPlayTrainer, TrainingConfig
@@ -107,6 +108,39 @@ class SavedPracticeTests(unittest.TestCase):
             self.assertIn("same saved position was selected twice", errors.getvalue())
             load.assert_not_called()
             self.assertFalse(candidate.exists())
+
+    def test_cli_rejects_legacy_britannia_midturn_before_loading_model(self):
+        game = create_headless_game(
+            3, 3, 101, explicit_bonus_end_turn=False, britannia_rules_version=0
+        )
+        income = next(a for a in game.get_legal_actions() if isinstance(a, IncomeInteraction))
+        game.apply_structured_action(income)
+        self.assertEqual(game.current_player.paid_actions_spent_this_turn, 1)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = save_practice_position(game, stage="early", root=root)
+            original = path.read_bytes()
+            candidate = root / "candidate.pth"
+            with (
+                patch("training.practice_positions.PRACTICE_ROOT", root),
+                patch.object(cli.SelfPlayTrainer, "from_checkpoint") as load,
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit),
+            ):
+                cli.main(
+                    [
+                        "--checkpoint",
+                        str(root / "never-opened.pth"),
+                        "--output",
+                        str(candidate),
+                        str(path),
+                    ]
+                )
+            self.assertIn(path.name, errors.getvalue())
+            self.assertIn("Cannot change Britannia rules midway through a turn", errors.getvalue())
+            load.assert_not_called()
+            self.assertFalse(candidate.exists())
+            self.assertEqual(path.read_bytes(), original)
 
     def test_unfiltered_pool_uses_selection_seed_but_explicit_filters_keep_order(self):
         with TemporaryDirectory() as directory:

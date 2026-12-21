@@ -18,6 +18,8 @@ from tests.test_htn_rotation_export import completed_rotation_game
 from tools.audit_played_archive import MAX_GAMES, MAX_INTERACTIONS, main, verified_archive_examples
 from tools.import_htn import main as import_htn
 
+from tests.htn_fixtures import rules_of
+
 
 class AuditPlayedArchiveTests(unittest.TestCase):
     @classmethod
@@ -32,6 +34,7 @@ class AuditPlayedArchiveTests(unittest.TestCase):
             "setup_seed": self.record.seed,
             "human_seats": (2,),
             "action_trace": self.record.action_trace,
+            **rules_of(self.record),
         }
         return save_played_game(self.text, root=root, **(options | changes))
 
@@ -124,6 +127,7 @@ class AuditPlayedArchiveTests(unittest.TestCase):
             setup_seed=185,
             human_seats=(3,),
             action_trace=record.action_trace,
+            **rules_of(record),
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)

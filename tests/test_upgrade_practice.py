@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_config import GameConfiguration, human_players
-from game.game_runner import legal_action_indices, select_progress_action
+from game.game_runner import create_headless_game, legal_action_indices, select_progress_action
 from game.structured_actions import RouteInteraction
 from tools.generate_training_states import main
 from training.practice_positions import practice_position_metadata
@@ -31,29 +31,39 @@ class UpgradePracticeTests(unittest.TestCase):
         self.assertEqual(list(available_upgrade_claims(game, legal_action_indices(game))), [])
 
     def test_keys_upgrade_can_advance_without_changing_multiplier(self):
-        game = GameConfiguration(
-            map_num=3, player_count=3, player_controls=human_players(3), seed=17
-        ).create_game()
-        game.set_interactive_errors(False)
-        rng = Random(17)
-        for _ in range(105):
-            self.assertFalse(game.game_end)
-            legal = legal_action_indices(game)
-            game.apply_ai_action(select_progress_action(game, legal, rng))
+        # The same seed reaches the second Keys step at different interaction
+        # numbers under the historical and corrected rules.
+        for modern, interactions in ((False, 105), (True, 114)):
+            with self.subTest(modern=modern):
+                game = create_headless_game(
+                    3,
+                    3,
+                    seed=17,
+                    explicit_bonus_end_turn=modern,
+                    britannia_rules_version=int(modern),
+                )
+                game.set_interactive_errors(False)
+                rng = Random(17)
+                for _ in range(interactions):
+                    self.assertFalse(game.game_end)
+                    legal = legal_action_indices(game)
+                    game.apply_ai_action(select_progress_action(game, legal, rng))
 
-        player = game.current_player
-        self.assertEqual((player.keys, player.keys_index), (2, 1))
-        legal = legal_action_indices(game)
-        self.assertIn(452, legal)
-        claims = {claim["action_index"]: claim for claim in available_upgrade_claims(game, legal)}
-        self.assertIn(452, claims)
-        claim = claims[452]
-        self.assertEqual(claim["upgrade"], "Keys")
-        self.assertEqual((claim["before"], claim["after"]), (2, 2))
-        self.assertEqual((claim["before_track_index"], claim["after_track_index"]), (1, 2))
-        self.assertEqual(player.keys_index, 1)
-        game.apply_ai_action(452)
-        self.assertEqual((player.keys, player.keys_index), (2, 2))
+                player = game.current_player
+                self.assertEqual((player.keys, player.keys_index), (2, 1))
+                legal = legal_action_indices(game)
+                self.assertIn(452, legal)
+                claims = {
+                    claim["action_index"]: claim for claim in available_upgrade_claims(game, legal)
+                }
+                self.assertIn(452, claims)
+                claim = claims[452]
+                self.assertEqual(claim["upgrade"], "Keys")
+                self.assertEqual((claim["before"], claim["after"]), (2, 2))
+                self.assertEqual((claim["before_track_index"], claim["after_track_index"]), (1, 2))
+                self.assertEqual(player.keys_index, 1)
+                game.apply_ai_action(452)
+                self.assertEqual((player.keys, player.keys_index), (2, 2))
 
     def test_default_seed_can_generate_five_distinct_claims_for_britannia_five_players(self):
         with redirect_stdout(io.StringIO()):

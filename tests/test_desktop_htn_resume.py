@@ -20,6 +20,8 @@ from notation.played_archive import save_played_game
 from tests.test_htn_export_base import play_supported_match
 from tests.test_htn_favour_export import play_ef_fixture
 
+from tests.htn_fixtures import rules_of, set_fixture_rules
+
 
 class DesktopHTNResumeTests(unittest.TestCase):
     def setUp(self):
@@ -42,7 +44,10 @@ class DesktopHTNResumeTests(unittest.TestCase):
     def test_repeated_save_resume_preserves_completed_htn_and_learning_archive(self):
         record, _ = play_supported_match(2)
         original = self.window(
-            GameConfiguration(map_num=2, seed=124).create_game(), record_htn=True
+            set_fixture_rules(
+                GameConfiguration(map_num=2, seed=124).create_game(), rules_of(record)
+            ),
+            record_htn=True,
         )
         resumed = original
         with TemporaryDirectory() as directory:
@@ -87,6 +92,7 @@ class DesktopHTNResumeTests(unittest.TestCase):
         game = GameConfiguration(
             seed=185, use_emperors_favour=True, emperor_tile_mode="manual", emperor_tiles=start
         ).create_game()
+        set_fixture_rules(game, rules_of(trace))
         window = self.window(game, record_htn=True)
         midpoint = None
         for index, action in enumerate(trace.action_trace, 1):
@@ -120,7 +126,10 @@ class DesktopHTNResumeTests(unittest.TestCase):
     def test_old_and_invalid_logs_do_not_prevent_playable_load(self):
         record, _ = play_supported_match(2)
         original = self.window(
-            GameConfiguration(map_num=2, seed=124).create_game(), record_htn=True
+            set_fixture_rules(
+                GameConfiguration(map_num=2, seed=124).create_game(), rules_of(record)
+            ),
+            record_htn=True,
         )
         trace = record.action_trace
         for index in trace[:40]:

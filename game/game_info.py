@@ -3,6 +3,7 @@ from collections import Counter
 
 from game.action_codec import DEFAULT_ACTION_CODEC, ActionCodecError
 from game.action_execution import execute_action
+from game.action_legality import has_usable_turn_end_marker
 from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
 from game.legal_actions import get_legal_actions
@@ -50,12 +51,20 @@ class Game:
         use_emperors_favour=False,
         bonus_marker_supply=None,
         randomize_starting_bonus_marker_locations=False,
+        explicit_bonus_end_turn=True,
+        britannia_rules_version=1,
     ):
+        if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
+            raise ValueError("Unsupported Britannia rules version")
+        if type(explicit_bonus_end_turn) is not bool:
+            raise ValueError("Explicit bonus end-turn policy must be boolean")
         validate_game_configuration(map_num, num_players)
         if use_mission_cards and map_num != 1:
             raise ValueError("Mission Cards can only be enabled on map 1")
 
         self.seed = seed
+        self.explicit_bonus_end_turn = explicit_bonus_end_turn
+        self.britannia_rules_version = britannia_rules_version if map_num == 3 else 0
         self.rng = random.Random(seed)
         self.ai_model = None
         self.interactive_errors = interactive_errors
@@ -129,6 +138,8 @@ class Game:
         self.cardiff_priv = None
         self.carlisle_priv = None
         self.london_priv = None
+        if map_num == 3 and britannia_rules_version == 1:
+            self.regional_permissions_spent = frozenset()
 
         self.DisplaceAnywhereOwner = None
         self.OneActionOwner = None
@@ -258,7 +269,11 @@ class Game:
     @property
     def may_advance_player(self):
         """Whether the active player's turn is complete and may advance."""
-        return self.turn_phase == TurnPhase.TURN_COMPLETE
+        return self.turn_phase == TurnPhase.TURN_COMPLETE and (
+            not getattr(self, "explicit_bonus_end_turn", False)
+            or self.current_player.ending_turn
+            or not has_usable_turn_end_marker(self)
+        )
 
     @property
     def may_finish_game(self):
@@ -460,15 +475,23 @@ class Game:
         if route.region == "Wales":
             if self.current_player.brown_priv_count > 0:
                 self.current_player.brown_priv_count -= 1
+                if getattr(self, "britannia_rules_version", 0) == 1:
+                    self.regional_permissions_spent |= {"Cardiff"}
             elif self.current_player.london_priv_count > 0:
                 self.current_player.london_priv_count -= 1
+                if getattr(self, "britannia_rules_version", 0) == 1:
+                    self.regional_permissions_spent |= {"London"}
             else:
                 raise TurnStateError("No Wales placement permission remains")
         elif route.region == "Scotland":
             if self.current_player.blue_priv_count > 0:
                 self.current_player.blue_priv_count -= 1
+                if getattr(self, "britannia_rules_version", 0) == 1:
+                    self.regional_permissions_spent |= {"Carlisle"}
             elif self.current_player.london_priv_count > 0:
                 self.current_player.london_priv_count -= 1
+                if getattr(self, "britannia_rules_version", 0) == 1:
+                    self.regional_permissions_spent |= {"London"}
             else:
                 raise TurnStateError("No Scotland placement permission remains")
 
@@ -799,28 +822,32 @@ class Game:
 
     def calculate_britannia_region_points(self):
         """Award the Britannia 7/4/2 ladders for Wales and, on 4–5p, Scotland."""
+        return self._britannia_region_points(
+            include_legacy_hereford=getattr(self, "britannia_rules_version", 0) == 0
+        )
+
+    @property
+    def legacy_britannia_result(self):
+        """An exact historical final result, not scoring under the corrected rules."""
+        return (
+            self.map_num == 3 and self.game_end and getattr(self, "britannia_rules_version", 0) == 0
+        )
+
+    def _britannia_region_points(self, *, include_legacy_hereford=False):
         totals = dict.fromkeys(self.players, 0)
         regions = ["Wales"]
         if self.num_players > 3:
             regions.append("Scotland")
 
-        city_names_by_region = {
-            region: {
-                city.name
-                for route in self.selected_map.routes
-                if route.region == region
-                for city in route.cities
-            }
-            | {"IsleOfMan"}
-            for region in regions
-        }
         awards = (7, 4, 2)
         for region in regions:
-            cities = [
-                city
-                for city in self.selected_map.cities
-                if city.name in city_names_by_region[region]
-            ]
+            cities = self.selected_map.regional_scoring_cities(region)
+            if include_legacy_hereford and region == "Wales":
+                cities.extend(
+                    city
+                    for city in self.selected_map.cities
+                    if city.name == "Hereford" and city not in cities
+                )
             controlled = Counter(city.determine_controller() for city in cities)
             offices = Counter(office.controller for city in cities for office in city.offices)
             standings = [

@@ -130,25 +130,58 @@ class Player:
         self.actions_granted_this_turn = 0
 
     def refresh_map3_priv_actions(self, game):
-        self.brown_priv_count = 0
-        self.blue_priv_count = 0
-        self.london_priv_count = 0
+        """Reset each city's permission at the start of a new turn."""
+        if getattr(game, "britannia_rules_version", 0) == 0:
+            # Historical recordings used majority city control and only
+            # refreshed regional grants at turn start.
+            controllers = {
+                city.name: city.get_controller()
+                for city in game.selected_map.cities
+                if city.name in {"Cardiff", "Carlisle", "London"}
+            }
+            game.cardiff_priv = controllers.get("Cardiff")
+            game.carlisle_priv = controllers.get("Carlisle")
+            game.london_priv = controllers.get("London")
+            self.brown_priv_count = int(game.cardiff_priv is self)
+            self.blue_priv_count = int(game.carlisle_priv is self)
+            self.london_priv_count = int(game.london_priv is self)
+            return
+        game.regional_permissions_spent = frozenset()
+        self.sync_map3_priv_actions(game)
 
-        controllers = {
-            city.name: city.get_controller()
+    def sync_map3_priv_actions(self, game):
+        """Update current ownership without restoring a used permission."""
+
+        # Regional permission belongs to the highest-valued occupied office,
+        # not necessarily the player who controls the city for scoring.
+        permission_cities = {"Cardiff", "London"}
+        if game.map_num == 3 and len(game.players) > 3:
+            permission_cities.add("Carlisle")
+        permission_owners = {
+            city.name: next(
+                (
+                    office.controller
+                    for office in reversed(city.offices)
+                    if office.controller is not None
+                ),
+                None,
+            )
             for city in game.selected_map.cities
-            if city.name in {"Cardiff", "Carlisle", "London"}
+            if city.name in permission_cities
         }
-        game.cardiff_priv = controllers.get("Cardiff")
-        game.carlisle_priv = controllers.get("Carlisle")
-        game.london_priv = controllers.get("London")
+        game.cardiff_priv = permission_owners.get("Cardiff")
+        game.carlisle_priv = permission_owners.get("Carlisle")
+        game.london_priv = permission_owners.get("London")
 
-        if controllers.get("Cardiff") == self:
-            self.brown_priv_count += 1
-        if controllers.get("Carlisle") == self:
-            self.blue_priv_count += 1
-        if controllers.get("London") == self:
-            self.london_priv_count = 1
+        self.brown_priv_count = int(
+            game.cardiff_priv is self and "Cardiff" not in game.regional_permissions_spent
+        )
+        self.blue_priv_count = int(
+            game.carlisle_priv is self and "Carlisle" not in game.regional_permissions_spent
+        )
+        self.london_priv_count = int(
+            game.london_priv is self and "London" not in game.regional_permissions_spent
+        )
 
     def start_move(self):
         # Start a new move by setting pieces to place equal to book value

@@ -3,11 +3,13 @@
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
 from game.action_schema import PRESTIGE_VALUES
 from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from notation.htn import HTNError, parse
+from notation.played_archive import read_played_archive
 from notation.replay import replay
 from notation.setup import TILES, city_code
 
@@ -15,6 +17,7 @@ MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
+MAX_PROVENANCE_BYTES = 4 * 1024 * 1024
 UPGRADE_ABILITIES = ("Actions", "Bank", "Book", "Keys", "Privilege")
 FIRST_UPGRADE_LABELS = (*UPGRADE_ABILITIES, "No upgrade", "Unknown")
 
@@ -636,8 +639,10 @@ def read_game_archive(
                 raise ValueError(f"Choose a smaller folder with at most {limit} HTN files.")
 
     games = []
-    unfinished = excluded = duplicates = 0
+    unfinished = []
+    excluded = duplicates = 0
     seen = set()
+    canonical_keys = set()
     for attempted, path in enumerate(sorted(files)):
         report(attempted)
         try:
@@ -648,12 +653,41 @@ def read_game_archive(
             if not readable:
                 excluded += 1
                 continue
+            # Canonical local archive filenames bind the exact trace and rules.
+            # Arbitrary imported HTN filenames remain portable records.
+            replay_rules = {}
+            archive_root = path.parent.parent.parent
+            canonical = (
+                archive_root.name == "played_games"
+                and path.parent.parent.name in {"map1", "map2", "map3"}
+                and path.parent.name in {"3p", "4p", "5p"}
+                and re.fullmatch(r"[0-9a-f]{64}", path.stem)
+            )
+            if canonical:
+                if (
+                    not _unlinked_path(path, S_ISREG)
+                    or not _unlinked_path(path.with_suffix(".json"), S_ISREG)
+                    or any(
+                        not _unlinked_path(directory, S_ISDIR)
+                        for directory in (path.parent, path.parent.parent, archive_root)
+                    )
+                ):
+                    raise HTNError("Played-game provenance is missing or linked")
             with path.open("rb") as source:
                 data = source.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
                 excluded += 1
                 continue
-            record = parse(data.decode("utf-8-sig"))
+            if canonical:
+                _, _, record, indexed, _, _ = read_played_archive(
+                    path, archive_root.parent, raw=data, max_sidecar_bytes=MAX_PROVENANCE_BYTES
+                )
+                replay_rules = {
+                    "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
+                    "britannia_rules_version": indexed.britannia_rules_version,
+                }
+            else:
+                record = parse(data.decode("utf-8-sig"))
             # A valid game and an unsupported lookalike are not interchangeable.
             if record.profile is not None:
                 raise HTNError("Experimental replay profiles are not yet supported in analysis")
@@ -685,17 +719,22 @@ def read_game_archive(
             def arrival(turn, actor, address, owner):
                 route_arrivals.append((turn, actor, address, owner))
 
-            result = replay(record, after_item=observe, on_post_entry=arrival)
-            key = _replay_key(record)
-        except (OSError, UnicodeError, HTNError):
+            result = replay(record, after_item=observe, on_post_entry=arrival, **replay_rules)
+            key = (
+                _replay_key(record),
+                tuple(sorted(replay_rules.items())),
+            )
+        except (OSError, UnicodeError, HTNError, KeyError, TypeError, ValueError):
             excluded += 1
             continue
         if key in seen:
             duplicates += 1
             continue
         seen.add(key)
+        if replay_rules:
+            canonical_keys.add(key[0])
         if not result.game.game_end:
-            unfinished += 1
+            unfinished.append(key)
             continue
         final_markers = {
             marker
@@ -703,18 +742,30 @@ def read_game_archive(
             for marker in (*player.bonus_markers, *player.used_bonus_markers)
         }
         games.append(
-            _completed_facts(
-                record,
-                result,
-                first_upgrades=first_upgrades,
-                route_arrivals=route_arrivals if previous_steps else None,
-                upgrade_steps=upgrade_steps if previous_steps else None,
-                marker_acquisitions=(
-                    marker_acquisitions
-                    if first_upgrades and seen_markers == final_markers
-                    else None
+            (
+                key,
+                _completed_facts(
+                    record,
+                    result,
+                    first_upgrades=first_upgrades,
+                    route_arrivals=route_arrivals if previous_steps else None,
+                    upgrade_steps=upgrade_steps if previous_steps else None,
+                    marker_acquisitions=(
+                        marker_acquisitions
+                        if first_upgrades and seen_markers == final_markers
+                        else None
+                    ),
                 ),
             )
         )
     report(len(files))
-    return GameArchive(tuple(games), unfinished, excluded, duplicates)
+
+    # A portable copy of a verified local transcript does not represent another
+    # played game. Keep distinct proven modes, but prefer their explicit history.
+    def portable_duplicate(key):
+        return not key[1] and key[0] in canonical_keys
+
+    completed = tuple(game for key, game in games if not portable_duplicate(key))
+    unfinished_count = sum(not portable_duplicate(key) for key in unfinished)
+    duplicates += len(games) - len(completed) + len(unfinished) - unfinished_count
+    return GameArchive(completed, unfinished_count, excluded, duplicates)

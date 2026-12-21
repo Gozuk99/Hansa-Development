@@ -163,7 +163,11 @@ def gather_empty_adjacent_posts(
 
 def displacement_can_be_completed(game, route, displaced_player, displaced_shape):
     """Whether some legal placement sequence can relocate the mandatory piece."""
-    optional_limit = 1 if displaced_shape == "square" else 2
+    optional_limit = (
+        1 + int(game.OneDisplacedPieceOwner is displaced_player)
+        if displaced_shape == "square"
+        else 2
+    )
 
     @cache
     def search(unavailable_posts, general_stock, personal_supply, optional_remaining):
@@ -172,7 +176,7 @@ def displacement_can_be_completed(game, route, displaced_player, displaced_shape
         shapes.extend(
             shape
             for shape, count in zip(("square", "circle"), source)
-            if count and shape != displaced_shape
+            if optional_remaining and count and shape != displaced_shape
         )
         if game.DisplaceAnywhereOwner == displaced_player:
             targets = gather_all_empty_posts(game, shapes, unavailable_posts)

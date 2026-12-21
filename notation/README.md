@@ -31,7 +31,9 @@ exporter also refuses moves where any starting post is reused as a destination.
 
 A resumed game can be exported once finished if its save contains a verified
 move history. Older saves without that history can still be played, but cannot
-be exported.
+be exported. Exact indexed histories preserve their original turn and
+Britannia rule versions; portable HTN imports use current Britannia rules and
+the recorded turn order. No new notation syntax is required.
 
 # Import a game for analysis
 

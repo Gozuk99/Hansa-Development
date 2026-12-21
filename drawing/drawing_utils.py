@@ -341,18 +341,25 @@ def post_covers_pixel(post, position):
 
 def draw_route_post(win, post):
     post_x, post_y = post.pos
+    if post.owner is None:
+        # Preserve the explicit displacement highlight, not stale saved colors.
+        empty_color = WHITE if post.circle_color == post.square_color == WHITE else TAN
+        circle_color = square_color = empty_color
+    else:
+        circle_color = post.owner.color if post.owner_piece_shape == "circle" else TAN
+        square_color = post.owner.color if post.owner_piece_shape == "square" else TAN
 
     # If the post requires being a circle, draw only a circle
     if post.required_shape == "circle":
-        draw_shape(win, "circle", post.circle_color, post_x, post_y, CIRCLE_RADIUS)
+        draw_shape(win, "circle", circle_color, post_x, post_y, CIRCLE_RADIUS)
     else:
         # Draw a circle and a square (if the post is not owned or owned as a square)
-        draw_shape(win, "circle", post.circle_color, post_x, post_y, CIRCLE_RADIUS)
+        draw_shape(win, "circle", circle_color, post_x, post_y, CIRCLE_RADIUS)
         if post.owner_piece_shape is None or post.owner_piece_shape == "square":
             draw_shape(
                 win,
                 "rectangle",
-                post.square_color,
+                square_color,
                 post_x - SQUARE_SIZE // 2,
                 post_y - SQUARE_SIZE // 2,
                 SQUARE_SIZE,
@@ -485,7 +492,7 @@ def draw_end_turn(win, game):
     return pygame.Rect(start_x, start_y, end_turn_width, end_turn_height)
 
 
-def draw_end_game(win, winning_players):
+def draw_end_game(win, winning_players, *, historical=False):
     # Create a semi-transparent surface
     transparent_surface = pygame.Surface(win.get_size(), pygame.SRCALPHA)
     transparent_surface.fill((0, 0, 0, 64))  # 64 here for 25% transparency
@@ -506,6 +513,8 @@ def draw_end_game(win, winning_players):
         )
         winner_text_str = f"Game Over! It's a tie: {winners_str}"
 
+    if historical:
+        winner_text_str = winner_text_str.replace("Game Over!", "Historical result (old scoring):")
     # Create the text surface
     winner_text = FONT_LARGE.render(winner_text_str, True, WHITE)
     text_rect = winner_text.get_rect(center=(win.get_width() // 2, win.get_height() // 2))

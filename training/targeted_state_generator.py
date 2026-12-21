@@ -646,13 +646,7 @@ def _prepare_network_keys(game, pools, rng, leave_one_open=True):
 
 
 def _region_cities(game, region):
-    names = {
-        city.name
-        for route in game.selected_map.routes
-        if route.region == region
-        for city in route.cities
-    } | {"IsleOfMan"}
-    return [city for city in game.selected_map.cities if city.name in names]
+    return game.selected_map.regional_scoring_cities(region)
 
 
 def _fill_city_for_player(city, player, pools, rng):

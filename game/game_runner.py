@@ -10,6 +10,7 @@ from game.action_schema import (
 )
 from game.game_info import Game, apply_replay_action, is_recorded_green_city_skip
 from game.invariants import validate_game
+from game.turn_state import TurnPhase
 from game.structured_actions import (
     ControlInteraction,
     IncomeInteraction,
@@ -30,6 +31,8 @@ class GameRunResult:
     use_mission_cards: bool = False
     use_emperors_favour: bool = False
     bonus_marker_supply: tuple[str, ...] | None = None
+    explicit_bonus_end_turn: bool = False
+    britannia_rules_version: int = 0
 
     def replay_record(self):
         return ReplayRecord(
@@ -40,6 +43,8 @@ class GameRunResult:
             use_mission_cards=self.use_mission_cards,
             use_emperors_favour=self.use_emperors_favour,
             bonus_marker_supply=self.bonus_marker_supply,
+            explicit_bonus_end_turn=self.explicit_bonus_end_turn,
+            britannia_rules_version=self.britannia_rules_version,
         )
 
 
@@ -52,6 +57,8 @@ class ReplayRecord:
     use_mission_cards: bool = False
     use_emperors_favour: bool = False
     bonus_marker_supply: tuple[str, ...] | None = None
+    explicit_bonus_end_turn: bool = False
+    britannia_rules_version: int = 0
 
     def replay(self):
         """Reconstruct the game with the setup captured alongside its trace."""
@@ -63,6 +70,8 @@ class ReplayRecord:
             use_mission_cards=self.use_mission_cards,
             use_emperors_favour=self.use_emperors_favour,
             bonus_marker_supply=self.bonus_marker_supply,
+            explicit_bonus_end_turn=self.explicit_bonus_end_turn,
+            britannia_rules_version=self.britannia_rules_version,
         )
 
     def to_dict(self):
@@ -74,6 +83,12 @@ class ReplayRecord:
         missions = data.get("use_mission_cards", False)
         favour = data.get("use_emperors_favour", False)
         supply = data.get("bonus_marker_supply")
+        explicit_end = data.get("explicit_bonus_end_turn", False)
+        britannia_version = data.get("britannia_rules_version", 0)
+        if type(britannia_version) is not int or britannia_version not in (0, 1):
+            raise ValueError("Replay Britannia rules version must be 0 or 1")
+        if type(explicit_end) is not bool:
+            raise ValueError("Replay bonus end-turn mode must be boolean")
         if not isinstance(missions, bool) or not isinstance(favour, bool):
             raise ValueError("Replay module options must be boolean")
         if supply is not None and (
@@ -89,6 +104,8 @@ class ReplayRecord:
             use_mission_cards=missions,
             use_emperors_favour=favour,
             bonus_marker_supply=None if supply is None else tuple(supply),
+            explicit_bonus_end_turn=explicit_end,
+            britannia_rules_version=britannia_version,
         )
 
 
@@ -113,6 +130,8 @@ def create_headless_game(
     use_mission_cards=False,
     use_emperors_favour=False,
     bonus_marker_supply=None,
+    explicit_bonus_end_turn=True,
+    britannia_rules_version=1,
 ):
     game = Game(
         map_num=map_num,
@@ -122,9 +141,40 @@ def create_headless_game(
         use_mission_cards=use_mission_cards,
         use_emperors_favour=use_emperors_favour,
         bonus_marker_supply=bonus_marker_supply,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
     )
     validate_game(game)
     return game
+
+
+def configure_simulation_rules(game, *, explicit_bonus_end_turn, britannia_rules_version):
+    """Choose explicitly recorded or new-game rules for a starting position."""
+    if type(explicit_bonus_end_turn) is not bool:
+        raise ValueError("Bonus end-turn mode must be boolean")
+    if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
+        raise ValueError("Britannia rules version must be 0 or 1")
+    if game.map_num != 3:
+        britannia_rules_version = 0
+    previous_version = getattr(game, "britannia_rules_version", 0)
+    if game.map_num == 3 and previous_version != britannia_rules_version:
+        actor = game.current_player
+        if (
+            game.turn_phase != TurnPhase.ACTIONS
+            or actor.paid_actions_spent_this_turn
+            or actor.actions_granted_this_turn
+            or actor.actions_remaining != actor.actions_at_turn_start
+        ):
+            raise ValueError(
+                "Cannot change Britannia rules midway through a turn; use a fresh turn start"
+            )
+        game.britannia_rules_version = britannia_rules_version
+        if not britannia_rules_version:
+            vars(game).pop("regional_permissions_spent", None)
+        actor.refresh_map3_priv_actions(game)
+    else:
+        game.britannia_rules_version = britannia_rules_version
+    game.explicit_bonus_end_turn = explicit_bonus_end_turn
 
 
 def legal_action_indices(game):
@@ -145,6 +195,8 @@ def replay_game(
     use_mission_cards=False,
     use_emperors_favour=False,
     bonus_marker_supply=None,
+    explicit_bonus_end_turn=False,
+    britannia_rules_version=0,
 ):
     """Restore a seeded headless game by replaying validated action indices."""
     game = create_headless_game(
@@ -154,6 +206,8 @@ def replay_game(
         use_mission_cards=use_mission_cards,
         use_emperors_favour=use_emperors_favour,
         bonus_marker_supply=bonus_marker_supply,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
     )
     for step, action_index in enumerate(action_trace):
         if is_recorded_green_city_skip(game, action_index):
@@ -240,6 +294,8 @@ def run_game(
     use_mission_cards=False,
     use_emperors_favour=False,
     bonus_marker_supply=None,
+    explicit_bonus_end_turn=True,
+    britannia_rules_version=1,
 ):
     """Run a deterministic legal-action baseline until terminal or a safety limit."""
     if bonus_marker_supply is not None:
@@ -251,6 +307,8 @@ def run_game(
         use_mission_cards=use_mission_cards,
         use_emperors_favour=use_emperors_favour,
         bonus_marker_supply=bonus_marker_supply,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
     )
     policy_rng = random.Random(seed)
     action_trace = []
@@ -280,6 +338,8 @@ def run_game(
                 use_mission_cards=use_mission_cards,
                 use_emperors_favour=use_emperors_favour,
                 bonus_marker_supply=bonus_marker_supply,
+                explicit_bonus_end_turn=explicit_bonus_end_turn,
+                britannia_rules_version=game.britannia_rules_version,
             )
 
     raise GameRunError(

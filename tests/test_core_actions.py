@@ -3,9 +3,11 @@ import io
 import unittest
 
 from tests.action_helpers import legal_action_mask
+from tests.test_britannia_place_two import _occupy
 
 from drawing.game_window import GameWindow
 from game.action_resolvers import resolve_replacement_marker
+from game.action_validation import state_fingerprint
 from game.game_actions import (
     InvalidActionError,
     assign_new_bonus_marker_on_route,
@@ -16,6 +18,7 @@ from game.game_actions import (
     refresh_displacement_targets,
 )
 from game.game_runner import create_headless_game
+from game.loaded_state_validation import validate_loaded_game
 from game.turn_state import TurnPhase
 
 
@@ -464,6 +467,85 @@ class CoreActionTests(unittest.TestCase):
         self.apply(game, MAX_POSTS + outward_circle)
         self.assertTrue(game.displaced_player.played_displaced_shape)
         self.assertEqual(legal_action_mask(game)[736].item(), 1)
+
+    def test_trader_displacement_outward_search_respects_optional_piece_budget(self):
+        for seats, seed in ((3, 128), (4, 128), (5, 126)):
+            for favour in (False, True):
+                with self.subTest(seats=seats, favour=favour):
+                    game = create_headless_game(3, seats, seed=seed, use_emperors_favour=True)
+                    actor, opponent = game.players[:2]
+                    route = next(
+                        route
+                        for route in game.selected_map.routes
+                        if {city.name for city in route.cities} == {"Canterbury", "Calais"}
+                    )
+                    target = next(post for post in route.posts if post.required_shape is None)
+                    _occupy(target, "square", (opponent,))
+                    for _ in range(2):
+                        opponent.perform_upgrade("Book")
+                    opponent.general_stock_circles += opponent.personal_supply_circles
+                    opponent.personal_supply_circles = 0
+                    actor.general_stock_circles += actor.personal_supply_circles
+                    actor.personal_supply_circles = 0
+
+                    # Two nearer merchant-only posts remain. Once the optional
+                    # budget is exhausted, the mandatory trader must expand out.
+                    adjacent = get_adjacent_routes(route, route.region)
+                    for other in adjacent:
+                        for post in other.posts:
+                            if post.required_shape != "circle":
+                                _occupy(post, "square", (*game.players[2:], actor, opponent))
+                    if favour:
+                        game.tile_pool.remove("+1DisplacedPiece")
+                        opponent.tiles.append("+1DisplacedPiece")
+                        game.OneDisplacedPieceOwner = opponent
+                    validate_loaded_game(game)
+
+                    # A replacement merchant is genuinely unavailable in the
+                    # actor's personal supply, and rejection must be atomic.
+                    invalid_index = post_index(game, target, "circle")
+                    self.assertFalse(game.ai_action_mask()[invalid_index])
+                    before = state_fingerprint(game)
+                    with self.assertRaises(InvalidActionError):
+                        game.apply_ai_action(invalid_index)
+                    self.assertEqual(state_fingerprint(game), before)
+
+                    index = post_index(game, target)
+                    self.assertTrue(displacement_can_be_completed(game, route, opponent, "square"))
+                    self.assertTrue(game.ai_action_mask()[index])
+                    paid_before = actor.paid_actions_spent_this_turn
+                    game.apply_ai_action(index)
+                    validate_loaded_game(game)
+                    self.assertEqual(
+                        game.displaced_player.total_pieces_to_place, 3 if favour else 2
+                    )
+
+                    for _ in range(2 if favour else 1):
+                        self.assertFalse(game.displaced_player.played_displaced_shape)
+                        self.assertEqual(actor.paid_actions_spent_this_turn, paid_before)
+                        mask = game.ai_action_mask()
+                        self.assertFalse(mask[736])
+                        next_index = next(i for i in range(MAX_POSTS, MAX_POSTS * 2) if mask[i])
+                        game.apply_ai_action(next_index)
+                        validate_loaded_game(game)
+                    self.assertEqual(game.displaced_player.total_pieces_to_place, 1)
+                    self.assertEqual(
+                        sum(
+                            not post.is_owned() and post.required_shape == "circle"
+                            for other in adjacent
+                            for post in other.posts
+                        ),
+                        0 if favour else 1,
+                    )
+                    mask = game.ai_action_mask()
+                    self.assertFalse(any(mask[MAX_POSTS : MAX_POSTS * 2]))
+                    self.assertFalse(mask[736])
+                    trader_index = next(i for i in range(MAX_POSTS) if mask[i])
+                    game.apply_ai_action(trader_index)
+                    validate_loaded_game(game)
+                    self.assertFalse(game.waiting_for_displaced_player)
+                    self.assertEqual(actor.paid_actions_spent_this_turn, paid_before + 1)
+                    self.assertEqual(opponent.general_stock_circles, 1 if favour else 2)
 
     def test_optional_piece_cannot_strand_the_mandatory_displaced_piece(self):
         game = create_headless_game(2, 3, seed=124)

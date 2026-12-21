@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from game.game_config import GameConfiguration, human_players
+from game.game_runner import create_headless_game
+from game.structured_actions import PostInteraction, PieceShape
 from game.turn_state import TurnPhase
 from training import mixed_batch_plan as mixed
 from training.practice_positions import save_practice_position
@@ -31,6 +33,7 @@ class MixedBatchPlanTests(unittest.TestCase):
                 ai_action_mask=lambda: [True, True],
             )
         self.metadata = self.enterContext(patch.object(mixed, "practice_position_metadata"))
+        self.enterContext(patch.object(mixed, "configure_simulation_rules"))
         self.enterContext(patch.object(mixed, "_file_sha256", side_effect=lambda path: path.name))
         self.enterContext(
             patch.object(
@@ -140,3 +143,60 @@ class ManagedInputTests(unittest.TestCase):
                     evaluation_suite=root / "held-out",
                     practice_root=root,
                 )
+
+    def test_legacy_midturn_britannia_is_rejected_before_plan_can_train(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = create_headless_game(
+                3, 4, seed=124, explicit_bonus_end_turn=False, britannia_rules_version=0
+            )
+            place = next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, PostInteraction) and action.shape == PieceShape.TRADER
+            )
+            game.apply_structured_action(place)
+            self.assertIs(game.turn_phase, TurnPhase.ACTIONS)
+            saved = save_practice_position(game, stage="mid", root=root)
+            before = saved.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Cannot change Britannia rules midway"):
+                mixed.build_mixed_batch_plan(
+                    (saved,) * mixed.SAVED_PAIRS,
+                    seed=124,
+                    evaluation_suite=root / "held-out",
+                    practice_root=root,
+                )
+            self.assertEqual(saved.read_bytes(), before)
+
+    def test_clean_legacy_start_converts_without_changing_saved_identity(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = create_headless_game(
+                3, 4, seed=124, explicit_bonus_end_turn=False, britannia_rules_version=0
+            )
+            saved = save_practice_position(game, stage="fresh", root=root)
+            before = saved.read_bytes()
+            raw_game, _ = mixed.load_practice_position(saved, root=root)
+            original_key = mixed.message_neutral_position_key(raw_game)
+            observed = []
+
+            def groups(current, legal):
+                self.assertTrue(current.explicit_bonus_end_turn)
+                self.assertEqual(current.britannia_rules_version, 1)
+                observed.append(current)
+                return ((legal[0],), (legal[1],))
+
+            with (
+                patch.object(mixed, "unmasked_action_groups", side_effect=groups),
+                self.assertRaisesRegex(ValueError, "same board"),
+            ):
+                mixed.build_mixed_batch_plan(
+                    (saved,) * mixed.SAVED_PAIRS,
+                    seed=124,
+                    evaluation_suite=root / "held-out",
+                    practice_root=root,
+                )
+            self.assertEqual(len(observed), 2)
+            self.assertEqual(saved.read_bytes(), before)
+            raw_game, _ = mixed.load_practice_position(saved, root=root)
+            self.assertEqual(mixed.message_neutral_position_key(raw_game), original_key)

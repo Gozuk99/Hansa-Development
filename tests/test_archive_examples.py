@@ -18,7 +18,13 @@ from training.archive_examples import archive_example
 class ArchiveExampleTests(unittest.TestCase):
     def test_real_trace_alias_and_displacement_response_keep_board_unchanged(self):
         record = base_seed_124_record()
-        game = create_headless_game(record.map_num, record.num_players, record.seed)
+        game = create_headless_game(
+            record.map_num,
+            record.num_players,
+            record.seed,
+            explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+            britannia_rules_version=record.britannia_rules_version,
+        )
         encoder = ObservationEncoder()
         checked = set()
         for action in record.action_trace:

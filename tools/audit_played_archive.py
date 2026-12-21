@@ -10,7 +10,6 @@ import argparse
 import json
 import sys
 from collections import Counter
-from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,110 +17,39 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_groups import unmasked_action_groups  # noqa: E402
-from game.action_schema import TILE_TYPES, validate_action_schema_metadata  # noqa: E402
-from game.game_runner import ReplayRecord, create_headless_game, legal_action_indices  # noqa: E402
+from game.game_runner import create_headless_game, legal_action_indices  # noqa: E402
 from game.invariants import validate_game  # noqa: E402
 from notation.export_base import _public_outcome, export_base_game  # noqa: E402
 from notation.export_favours import set_initial_favours  # noqa: E402
-from notation.htn import parse  # noqa: E402
+from notation.played_archive import MAX_INTERACTIONS, read_played_archive as _read_archive  # noqa: E402
 from notation.recorded_action import (  # noqa: E402
     apply_recorded_action,
     is_recorded_green_city_skip,
-    valid_recorded_action,
 )
 from notation.replay import replay  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
 from training.practice_positions import PRACTICE_ROOT  # noqa: E402
 
 MAX_GAMES = 20
-MAX_INTERACTIONS = 20_000
 MAX_IN_MEMORY_EXAMPLES = 2_000
-
-
-def _read_archive(path, root):
-    path = Path(path).absolute()
-    root = Path(root).absolute() / "played_games"
-    sidecar = path.with_suffix(".json")
-    if (
-        path.suffix != ".htn"
-        or not path.is_relative_to(root)
-        or ".." in path.relative_to(root).parts
-        or any(part.is_symlink() for part in (path, sidecar, *path.parents))
-    ):
-        raise ValueError("Choose an unlinked HTN inside the local played_games archive")
-    data = json.loads(sidecar.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("format") not in (
-        "hansa-played-game-v1",
-        "hansa-played-game-v2",
-    ):
-        raise ValueError("Unsupported played-game provenance")
-    validate_action_schema_metadata(data, "Played game")
-    raw = path.read_bytes()
-    digest = sha256(raw).hexdigest()
-    board, count, seed = data["map_num"], data["player_count"], data["setup_seed"]
-    trace, humans = data["action_trace"], data["human_seats"]
-    allow_exact = data["format"] == "hansa-played-game-v2"
-    if isinstance(trace, list) and len(trace) > MAX_INTERACTIONS:
-        raise ValueError(f"Played games are limited to {MAX_INTERACTIONS:,} interactions")
-    if (
-        type(board) is not int
-        or board not in (1, 2, 3)
-        or type(count) is not int
-        or count not in (3, 4, 5)
-        or type(seed) is not int
-        or not isinstance(trace, list)
-        or not trace
-        or any(not valid_recorded_action(action, allow_exact=allow_exact) for action in trace)
-        or not isinstance(humans, list)
-        or not humans
-        or any(type(seat) is not int or not 1 <= seat <= count for seat in humans)
-        or humans != sorted(set(humans))
-    ):
-        raise ValueError("Invalid board, action trace or human seat provenance")
-    identity = sha256(
-        json.dumps([digest, seed, trace], separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    if (
-        data["htn_sha256"] != digest
-        or data["archive_id"] != identity
-        or path.relative_to(root).parts != (f"map{board}", f"{count}p", f"{identity}.htn")
-    ):
-        raise ValueError("The HTN, sidecar and archive identity do not match")
-    text = raw.decode("utf-8")
-    parsed = parse(text)
-    module = parsed.headers.get("Modules")
-    if (
-        parsed.profile is not None
-        or module not in ("-", "EF")
-        or parsed.headers.get("StartSeat", "1") != "1"
-    ):
-        raise ValueError("Only standard games, optionally with Emperor's Favour, are supported")
-    tiles = data["initial_favours"]
-    if module == "EF":
-        if (
-            not isinstance(tiles, list)
-            or len(tiles) != count
-            or any(tile not in TILE_TYPES for tile in tiles)
-            or len(set(tiles)) != count
-        ):
-            raise ValueError("Invalid recorded Emperor's Favour display")
-        tiles = tuple(tiles)
-    elif tiles is not None:
-        raise ValueError("A standard game without Emperor's Favour cannot have a Favour display")
-    record = ReplayRecord(board, count, seed, tuple(trace), use_emperors_favour=module == "EF")
-    return identity, text, parsed, record, set(humans), tiles
 
 
 def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_example=None):
     # Re-encoding binds the actual transcript, not just an accidentally matching final score.
     if export_base_game(record, initial_favours=tiles) != text:
         raise ValueError("The exact action trace does not reproduce this HTN export")
-    portable = replay(parsed)
+    portable = replay(
+        parsed,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
+    )
     game = create_headless_game(
         record.map_num,
         record.num_players,
         record.seed,
         use_emperors_favour=record.use_emperors_favour,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
     )
     if tiles is not None:
         set_initial_favours(game, tiles)

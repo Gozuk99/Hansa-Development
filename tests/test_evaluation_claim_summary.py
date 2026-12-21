@@ -15,6 +15,8 @@ from tests.test_htn_export_base import play_supported_match
 from tools import review_evaluation as review
 from training.evaluation_records import save_evaluation_record
 
+from tests.htn_fixtures import rules_of
+
 
 class ClaimSummaryTests(unittest.TestCase):
     @classmethod
@@ -24,6 +26,7 @@ class ClaimSummaryTests(unittest.TestCase):
     def _record(self):
         return {
             "action_trace": list(self.trace.action_trace),
+            **rules_of(self.trace),
             "scores": [player.final_score for player in self.terminal.players],
             "winner_seats": [player.order for player in self.terminal.end_the_game()],
             "completion_reason": "20_points",
@@ -31,7 +34,7 @@ class ClaimSummaryTests(unittest.TestCase):
         }
 
     def _start(self):
-        game = create_headless_game(1, 3, 124)
+        game = create_headless_game(1, 3, 124, **rules_of(self.trace))
         game.set_interactive_errors(False)
         for player in game.players:
             player.messages_enabled = False
@@ -90,6 +93,7 @@ class ClaimSummaryTests(unittest.TestCase):
             final_scores=record["scores"],
             winner_indices=[seat - 1 for seat in record["winner_seats"]],
             action_trace=record["action_trace"],
+            **rules_of(self.trace),
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)

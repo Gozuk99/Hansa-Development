@@ -15,6 +15,8 @@ from notation.export_base import _public_outcome, export_base_game
 from notation.htn import parse
 from notation.replay import replay
 
+from tests.htn_fixtures import LEGACY_RULES
+
 
 def _play(seed, marker_slots, *, avoid_unused_moves=False):
     origin = None
@@ -62,7 +64,7 @@ def _play(seed, marker_slots, *, avoid_unused_moves=False):
         return select_progress_action(game, legal, rng)
 
     with patch("game.game_runner.select_progress_action", side_effect=policy):
-        return run_game(1, 3, seed, max_actions=500).replay_record()
+        return run_game(1, 3, seed, max_actions=500, **LEGACY_RULES).replay_record()
 
 
 class OrdinaryMarkerExportTests(unittest.TestCase):

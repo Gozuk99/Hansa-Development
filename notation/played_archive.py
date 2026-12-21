@@ -4,10 +4,15 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-from game.action_schema import TILE_TYPES, action_schema_metadata
+from game.action_schema import TILE_TYPES, action_schema_metadata, validate_action_schema_metadata
+from game.game_runner import ReplayRecord
+from notation.htn import parse
+from notation.setup import BOARDS
 from notation.export_file import write_htn
 from notation.recorded_action import valid_recorded_action
 from training.practice_positions import PRACTICE_ROOT
+
+MAX_INTERACTIONS = 20_000
 
 
 def _require_compatible(path, text):
@@ -36,11 +41,17 @@ def save_played_game(
     human_seats,
     action_trace,
     initial_favours=None,
+    explicit_bonus_end_turn=False,
+    britannia_rules_version=0,
     root=None,
 ):
     """Save one trusted completed export; an HTN exists only after matching provenance."""
     if map_num not in (1, 2, 3) or player_count not in (3, 4, 5):
         raise ValueError("Choose a supported map and player count")
+    if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
+        raise ValueError("The learning archive needs a valid Britannia rules version")
+    if type(explicit_bonus_end_turn) is not bool:
+        raise ValueError("The learning archive needs a valid bonus end-turn mode")
     if type(setup_seed) is not int:
         raise ValueError("The learning archive needs a verified setup seed")
     if (
@@ -65,9 +76,15 @@ def save_played_game(
     digest = sha256(text.encode("utf-8")).hexdigest()
     # Portable HTN may normalize the exact interaction order or omit the setup seed.
     # Keep genuinely distinct histories, but don't key on attribution.
-    identity = sha256(
-        json.dumps([digest, setup_seed, action_trace], separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    identity_parts = [digest, setup_seed, action_trace]
+    if explicit_bonus_end_turn or britannia_rules_version:
+        identity_parts.append(
+            {
+                "explicit_bonus_end_turn": explicit_bonus_end_turn,
+                "britannia_rules_version": britannia_rules_version,
+            }
+        )
+    identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
     folder = (
         Path(root if root is not None else PRACTICE_ROOT)
         / "played_games"
@@ -93,6 +110,9 @@ def save_played_game(
         "action_trace": action_trace,
         **action_schema_metadata(),
     }
+    if explicit_bonus_end_turn or britannia_rules_version:
+        provenance["explicit_bonus_end_turn"] = explicit_bonus_end_turn
+        provenance["britannia_rules_version"] = britannia_rules_version
     folder.mkdir(parents=True, exist_ok=True)
     # If publication stops midway, retrying the same game recovers the identical
     # provenance; a future reader must pair HTN bytes with this SHA-bound record.
@@ -100,3 +120,114 @@ def save_played_game(
     _write_once(path.with_suffix(".json"), json.dumps(provenance, indent=2) + "\n")
     _write_once(path, text)
     return path
+
+
+def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
+    """Validate the exact SHA-bound local trace and recorded rule provenance."""
+    path = Path(path).absolute()
+    root = Path(root).absolute() / "played_games"
+    sidecar = path.with_suffix(".json")
+    if (
+        path.suffix != ".htn"
+        or not path.is_relative_to(root)
+        or ".." in path.relative_to(root).parts
+        or any(part.is_symlink() for part in (path, sidecar, *path.parents))
+    ):
+        raise ValueError("Choose an unlinked HTN inside the local played_games archive")
+    if max_sidecar_bytes is None:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    else:
+        with sidecar.open("rb") as source:
+            payload = source.read(max_sidecar_bytes + 1)
+        if len(payload) > max_sidecar_bytes:
+            raise ValueError("Played-game provenance exceeds the read budget")
+        data = json.loads(payload)
+    if not isinstance(data, dict) or data.get("format") not in (
+        "hansa-played-game-v1",
+        "hansa-played-game-v2",
+    ):
+        raise ValueError("Unsupported played-game provenance")
+    validate_action_schema_metadata(data, "Played game")
+    raw = path.read_bytes() if raw is None else raw
+    digest = sha256(raw).hexdigest()
+    board, count, seed = data["map_num"], data["player_count"], data["setup_seed"]
+    trace, humans = data["action_trace"], data["human_seats"]
+    allow_exact = data["format"] == "hansa-played-game-v2"
+    if isinstance(trace, list) and len(trace) > MAX_INTERACTIONS:
+        raise ValueError(f"Played games are limited to {MAX_INTERACTIONS:,} interactions")
+    if (
+        type(board) is not int
+        or board not in (1, 2, 3)
+        or type(count) is not int
+        or count not in (3, 4, 5)
+        or type(seed) is not int
+        or not isinstance(trace, list)
+        or not trace
+        or any(not valid_recorded_action(action, allow_exact=allow_exact) for action in trace)
+        or not isinstance(humans, list)
+        or not humans
+        or any(type(seat) is not int or not 1 <= seat <= count for seat in humans)
+        or humans != sorted(set(humans))
+    ):
+        raise ValueError("Invalid board, action trace or human seat provenance")
+    explicit_end = data.get("explicit_bonus_end_turn", False)
+    britannia_version = data.get("britannia_rules_version", 0)
+    if type(britannia_version) is not int or britannia_version not in (0, 1):
+        raise ValueError("Invalid recorded Britannia rules version")
+    if type(explicit_end) is not bool:
+        raise ValueError("Invalid recorded bonus end-turn mode")
+    identity_parts = [digest, seed, trace]
+    if explicit_end or britannia_version:
+        identity_parts.append(
+            {
+                "explicit_bonus_end_turn": explicit_end,
+                "britannia_rules_version": britannia_version,
+            }
+        )
+    identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
+    if (
+        data["htn_sha256"] != digest
+        or data["archive_id"] != identity
+        or path.relative_to(root).parts != (f"map{board}", f"{count}p", f"{identity}.htn")
+    ):
+        raise ValueError("The HTN, sidecar and archive identity do not match")
+    text = raw.decode("utf-8")
+    parsed = parse(text)
+    module = parsed.headers.get("Modules")
+    header_board = BOARDS.get(parsed.headers.get("Board"))
+    if (
+        header_board is None
+        or header_board[0] != board
+        or count not in header_board[1]
+        or parsed.headers.get("Players") != str(count)
+        or (board != 3 and britannia_version != 0)
+    ):
+        raise ValueError("The HTN and recorded board or rules version do not match")
+    if (
+        parsed.profile is not None
+        or module not in ("-", "EF")
+        or parsed.headers.get("StartSeat", "1") != "1"
+    ):
+        raise ValueError("Only standard games, optionally with Emperor's Favour, are supported")
+    tiles = data["initial_favours"]
+    if module == "EF":
+        if (
+            not isinstance(tiles, list)
+            or len(tiles) != count
+            or any(tile not in TILE_TYPES for tile in tiles)
+            or len(set(tiles)) != count
+        ):
+            raise ValueError("Invalid recorded Emperor's Favour display")
+        tiles = tuple(tiles)
+    elif tiles is not None:
+        raise ValueError("A standard game without Emperor's Favour cannot have a Favour display")
+    record = ReplayRecord(
+        board,
+        count,
+        seed,
+        tuple(trace),
+        use_emperors_favour=module == "EF",
+        explicit_bonus_end_turn=explicit_end,
+        britannia_rules_version=britannia_version,
+    )
+    return identity, text, parsed, record, set(humans), tiles

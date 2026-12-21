@@ -39,6 +39,12 @@ from tools.generate_move_claim_early import (
 from training.practice_selection import select_practice_positions
 
 
+# Corrected Britannia rules change the generated prefix; this seed still
+# covers every regional transition and incompatible pickup destinations.
+REGIONAL_COVERAGE_SEED = 922803
+REGIONAL_HELD_OUT_SEED = 922806
+
+
 class MoveClaimPairsTests(unittest.TestCase):
     def test_fixtures_replay_both_branches_and_repeat_exactly(self):
         first = [verify_pair(case) for case in CASES]
@@ -187,9 +193,7 @@ class MoveClaimPairsTests(unittest.TestCase):
             patch.object(cli, "select_practice_positions", return_value=[]),
             patch.object(cli, "save_move_claim_practice_position", side_effect=capture),
         ):
-            report = cli.save_practice_pairs(
-                seed=cli.DEFAULT_REGIONAL_PRACTICE_SEED, britannia_regional=True
-            )
+            report = cli.save_practice_pairs(seed=REGIONAL_COVERAGE_SEED, britannia_regional=True)
         self.assertEqual(report["missing"], [])
         self.assertEqual(report["training_readiness"], "not_verified")
         self.assertEqual(len(saved), 10)
@@ -246,14 +250,12 @@ class MoveClaimPairsTests(unittest.TestCase):
             patch.object(cli, "select_practice_positions", return_value=[]),
             patch(
                 "training.practice_overlap.verified_holdout",
-                return_value=(frozenset({(3, 3, cli.DEFAULT_REGIONAL_PRACTICE_SEED)}), None),
+                return_value=(frozenset({(3, 3, REGIONAL_HELD_OUT_SEED)}), None),
             ),
             patch.object(cli, "save_move_claim_practice_position") as write,
             self.assertRaisesRegex(ValueError, "belongs to held-out eval"),
         ):
-            cli.save_practice_pairs(
-                seed=cli.DEFAULT_REGIONAL_PRACTICE_SEED, britannia_regional=True
-            )
+            cli.save_practice_pairs(seed=REGIONAL_COVERAGE_SEED, britannia_regional=True)
         write.assert_not_called()
 
     def test_regional_option_requires_save_and_excludes_unsupported_scotland(self):

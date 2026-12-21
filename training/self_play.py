@@ -54,6 +54,7 @@ from game.action_schema import (
 from game.britannia_place_two import plan_britannia_place_two
 from game.game_actions import InvalidActionError
 from game.game_info import GREEN_CITY_SKIP_INDEX
+from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.structured_actions import (
@@ -566,6 +567,8 @@ class CompletedTrajectory:
     credited_opening_upgrades: tuple[OpeningUpgrade, ...] = ()
     turn_numbers: tuple[int, int] | None = None
     terminal_turn: bool | None = None
+    explicit_bonus_end_turn: bool = False
+    britannia_rules_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -3849,6 +3852,8 @@ class SelfPlayTrainer:
         shadow_filter_audit=None,
         training_exploration_mode=NORMAL_EXPLORATION_MODE,
         turn_numbers=None,
+        explicit_bonus_end_turn=False,
+        britannia_rules_version=0,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -3958,6 +3963,8 @@ class SelfPlayTrainer:
             completed=completed,
             turn_numbers=turn_numbers,
             terminal_turn=bool(completed and action_trace) if turn_numbers is not None else None,
+            explicit_bonus_end_turn=explicit_bonus_end_turn,
+            britannia_rules_version=britannia_rules_version,
         )
         if completed:
             self.progress.completed_games += 1
@@ -3982,6 +3989,8 @@ class SelfPlayTrainer:
         saved_practice_top_k=3,
         restrict_fresh_opening=False,
         opening_upgrade_bonus=0,
+        explicit_bonus_end_turn=True,
+        britannia_rules_version=1,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
@@ -4046,6 +4055,12 @@ class SelfPlayTrainer:
             )
 
         game = deepcopy(starting_state) if saved_practice else load_game(starting_state)
+        # This is a new simulation from a position, not a replay of its history.
+        configure_simulation_rules(
+            game,
+            explicit_bonus_end_turn=explicit_bonus_end_turn,
+            britannia_rules_version=britannia_rules_version,
+        )
         start_turn = game.turn_number
         if opening_upgrade_bonus and (
             game.game_end
@@ -4305,6 +4320,8 @@ class SelfPlayTrainer:
                                 shadow_filter_audit=shadow_filter_metrics,
                                 training_exploration_mode=training_exploration_mode,
                                 turn_numbers=(start_turn, game.turn_number),
+                                explicit_bonus_end_turn=game.explicit_bonus_end_turn,
+                                britannia_rules_version=game.britannia_rules_version,
                             )
                         error = IncompleteGameError(
                             "The game has no legal interaction at "
@@ -5438,6 +5455,8 @@ class SelfPlayTrainer:
                     shadow_filter_audit=shadow_filter_metrics,
                     training_exploration_mode=training_exploration_mode,
                     turn_numbers=(start_turn, game.turn_number),
+                    explicit_bonus_end_turn=game.explicit_bonus_end_turn,
+                    britannia_rules_version=game.britannia_rules_version,
                 )
 
         finalize_all_move_turn(
@@ -5471,6 +5490,8 @@ class SelfPlayTrainer:
             shadow_filter_audit=shadow_filter_metrics,
             training_exploration_mode=training_exploration_mode,
             turn_numbers=(start_turn, game.turn_number),
+            explicit_bonus_end_turn=game.explicit_bonus_end_turn,
+            britannia_rules_version=game.britannia_rules_version,
         )
 
         if credited_opening_upgrades:

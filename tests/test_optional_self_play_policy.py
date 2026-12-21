@@ -21,6 +21,8 @@ from training.self_play import (
     apply_full_income_square_green_city_policy,
 )
 
+from tests.htn_fixtures import rules_of
+
 
 class OptionalSelfPlayPolicyTests(unittest.TestCase):
     def test_cli_opt_in_and_default_checkpoint_guard(self):
@@ -133,6 +135,8 @@ class OptionalSelfPlayPolicyTests(unittest.TestCase):
 
     def test_self_play_trace_replayer_accepts_scoped_skip(self):
         record, expected, _ = play_fixture("ClaimGreenCity", skip_green=True)
-        restored = replay_game(record.action_trace, record.map_num, record.num_players, record.seed)
+        restored = replay_game(
+            record.action_trace, record.map_num, record.num_players, record.seed, **rules_of(record)
+        )
         self.assertTrue(restored.game_end)
         self.assertEqual(_public_outcome(restored), _public_outcome(expected))

@@ -119,6 +119,7 @@ class GameWindow:
         actor = game.current_player
         if (
             hold_human_income
+            and not getattr(game, "explicit_bonus_end_turn", False)
             and INCOME.is_assigned(index)
             and game.turn_phase is TurnPhase.ACTIONS
             and getattr(actor, "control", PlayerControl.HUMAN).is_human
@@ -208,16 +209,24 @@ class GameWindow:
                 )
                 self.screen.blit(help_text, (panel.x + 10, panel.y + 66 + spacing))
 
-        self.save_rect = pygame.Rect(panel.x + 10, panel.y + 402, 120, 28)
-        pygame.draw.rect(self.screen, (117, 70, 42), self.save_rect, border_radius=5)
-        save_label = self.font.render("Save Game", True, (255, 255, 255))
-        self.screen.blit(save_label, save_label.get_rect(center=self.save_rect.center))
-        if self.save_status:
-            status = fit_text(self.font, self.save_status, panel.width - 150)
+        legacy_review = self.game.legacy_britannia_result
+        self.save_rect = pygame.Rect(0, 0, 0, 0)
+        if legacy_review:
             self.screen.blit(
-                self.font.render(status, True, (30, 25, 20)),
-                (self.save_rect.right + 8, self.save_rect.y + 5),
+                self.font.render("Historical result (read-only)", True, (30, 25, 20)),
+                (panel.x + 10, panel.y + 408),
             )
+        else:
+            self.save_rect = pygame.Rect(panel.x + 10, panel.y + 402, 120, 28)
+            pygame.draw.rect(self.screen, (117, 70, 42), self.save_rect, border_radius=5)
+            save_label = self.font.render("Save Game", True, (255, 255, 255))
+            self.screen.blit(save_label, save_label.get_rect(center=self.save_rect.center))
+            if self.save_status:
+                status = fit_text(self.font, self.save_status, panel.width - 150)
+                self.screen.blit(
+                    self.font.render(status, True, (30, 25, 20)),
+                    (self.save_rect.right + 8, self.save_rect.y + 5),
+                )
 
         if self.game.game_end:
             self.draw_suggestions(panel, ("Suggested moves: game over",))
@@ -247,7 +256,7 @@ class GameWindow:
 
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
         self.learning_rect = pygame.Rect(0, 0, 0, 0)
-        if self.game.game_end:
+        if self.game.game_end and not legacy_review:
             self.htn_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
             pygame.draw.rect(self.screen, (70, 110, 75), self.htn_rect, border_radius=5)
             label = self.font.render("Export HTN…", True, (255, 255, 255))
@@ -333,8 +342,9 @@ class GameWindow:
     def score_panel_lines(self):
         game = self.game
         details = score_details(game)
+        legacy_review = game.legacy_britannia_result
         lines = (
-            ["Official final scores"]
+            ["Historical final scores" if legacy_review else "Official final scores"]
             if game.game_end
             else [
                 "Score if the game ended now",
@@ -352,12 +362,21 @@ class GameWindow:
         network = categories.get("Largest Network Points", 0)
         if network and player.keys:
             lines.append(f"  Network: {network // player.keys} offices × {player.keys} keys")
+        if legacy_review:
+            lines.append("  Recorded under old Wales scoring")
+            current = game._britannia_region_points(include_legacy_hereford=False)
+            corrected = sum(game.projected_score_breakdown(player, current).values())
+            lines.append(f"  Corrected score: {corrected}")
         return lines
 
     def draw_score_panel(self, estimate=None):
         self.score_rows.clear()
         if self.game.game_end:
-            hint = "Left sidebar: final points"
+            hint = (
+                "Left sidebar: historical points"
+                if self.game.legacy_britannia_result
+                else "Left sidebar: final points"
+            )
         elif estimate is not None and estimate.finish is not None:
             hint = "Left sidebar: points if this turn wins"
         else:
@@ -486,6 +505,8 @@ class GameWindow:
             self.suggestion = ("Suggested moves: model could not run",)
 
     def save_current_game(self):
+        if self.game.legacy_britannia_result:
+            return
         try:
             filename = choose_save_file(self.game)
             if filename is None:
@@ -542,13 +563,19 @@ class GameWindow:
             tuple(self._htn_actions),
             use_mission_cards=self.game.use_mission_cards,
             use_emperors_favour=self.game.use_emperors_favour,
+            explicit_bonus_end_turn=getattr(self.game, "explicit_bonus_end_turn", False),
+            britannia_rules_version=getattr(self.game, "britannia_rules_version", 0),
         )
         text = (
             export_base_game(record, initial_favours=self._htn_favours)
             if self._htn_favours is not None
             else export_base_game(record)
         )
-        imported = replay(parse(text))
+        imported = replay(
+            parse(text),
+            explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+            britannia_rules_version=record.britannia_rules_version,
+        )
 
         def finished_result(game):
             return (
@@ -563,6 +590,8 @@ class GameWindow:
         return text, imported
 
     def export_completed_htn(self):
+        if self.game.legacy_britannia_result:
+            return
         from notation.export_file import write_htn
         from notation.htn import HTNError
 
@@ -597,6 +626,8 @@ class GameWindow:
         )
 
     def save_completed_for_learning(self):
+        if self.game.legacy_britannia_result:
+            return
         from notation.played_archive import save_played_game
         from training.practice_overlap import verify_practice_disjoint
 
@@ -620,6 +651,8 @@ class GameWindow:
                 human_seats=human_seats,
                 action_trace=tuple(self._htn_actions),
                 initial_favours=self._htn_favours,
+                explicit_bonus_end_turn=getattr(self.game, "explicit_bonus_end_turn", False),
+                britannia_rules_version=getattr(self.game, "britannia_rules_version", 0),
             )
         except (OSError, ValueError, RuntimeError) as error:
             self.htn_status = f"Learning archive failed: {error}"
@@ -852,7 +885,11 @@ class GameWindow:
             self.layout = redraw_window(self.screen, self.game, actions)
             self.draw_turn_panel(actions)
             if self.game.game_end:
-                draw_end_game(self.screen, self.game.end_the_game())
+                draw_end_game(
+                    self.screen,
+                    self.game.end_the_game(),
+                    historical=self.game.legacy_britannia_result,
+                )
             estimate = self.draw_evaluation()
             self.draw_score_panel(estimate)
             self.display.present()

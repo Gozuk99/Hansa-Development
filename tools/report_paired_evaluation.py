@@ -35,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.evaluation_suite import (  # noqa: E402
+from tools.evaluation_suite import (
+    HISTORICAL_EVALUATION_RULES_PROTOCOL,
+    evaluation_rules_protocol,  # noqa: E402
     EVALUATION_STRATA,
     active_evaluation_entries,
     matches_lineage_mirrors,
@@ -65,6 +67,7 @@ def holdout_plan(manifest, monitoring_manifest, run_config):
     if strata != set(EVALUATION_STRATA):
         raise ValueError("Holdout must cover all nine map/player-count combinations")
     config = json.loads(run_config.read_text(encoding="utf-8"))
+    evaluation_rules_protocol(config)
     if config.get("evaluation_suite_sha256") != fingerprint or "head_to_head_limit" not in config:
         raise ValueError("Lineage run does not identify the exact holdout suite")
     if config["head_to_head_limit"] is not None:
@@ -169,10 +172,11 @@ def _seed_cluster(value):
         return None
 
 
-def report(rows, archive, mode, *, expected=None, turn_records=None):
+def report(rows, archive, mode, *, expected=None, turn_records=None, rules_protocol=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
     current_models = set()
+    protocols = set()
     for row in rows:
         if (row["comparison"], row["selection_mode"], row["archived_model"]) != (
             "head_to_head",
@@ -180,12 +184,16 @@ def report(rows, archive, mode, *, expected=None, turn_records=None):
             archive,
         ):
             continue
+        protocols.add(evaluation_rules_protocol(row))
         state = row["evaluation_state"]
         current_models.add(row["current_model"])
         by_state.setdefault(state, []).append(row)
     if not by_state and expected is None:
         raise ValueError(f"No {mode} head-to-head results for archive {archive!r}")
 
+    if len(protocols) > 1 or (rules_protocol is not None and protocols - {rules_protocol}):
+        raise ValueError("Selected results use different evaluation rules protocols")
+    protocol = next(iter(protocols), rules_protocol or HISTORICAL_EVALUATION_RULES_PROTOCOL)
     if len(current_models) > 1 or any(not name for name in current_models):
         raise ValueError("Selected rows must identify one current model")
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
@@ -313,6 +321,7 @@ def report(rows, archive, mode, *, expected=None, turn_records=None):
     result = {
         "archive": archive,
         "mode": mode,
+        "evaluation_rules_protocol": protocol,
         "recorded_pairs": len(by_state),
         "complete_pairs": len(margins),
         "incomplete_states": sorted(incomplete),
@@ -417,6 +426,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
+        run_config_path = args.details.with_name("run_config.json")
+        rules_protocol = (
+            evaluation_rules_protocol(json.loads(run_config_path.read_text(encoding="utf-8")))
+            if run_config_path.is_file()
+            else None
+        )
         expected = (
             holdout_plan(
                 args.holdout_manifest,
@@ -438,6 +453,7 @@ def main(argv=None):
                 args.mode,
                 expected=expected,
                 turn_records=turn_records,
+                rules_protocol=rules_protocol,
             )
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(2, f"Cannot report paired evaluation: {error}\n")

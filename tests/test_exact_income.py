@@ -22,6 +22,8 @@ from notation.export_base import export_base_game
 from notation.played_archive import save_played_game
 from tools.audit_played_archive import _read_archive, _verified_decisions
 
+from tests.htn_fixtures import rules_of
+
 
 class ExactIncomeTests(unittest.TestCase):
     def test_withdrawal_is_positive_bounded_and_does_not_allow_other_phases(self):
@@ -88,7 +90,7 @@ class ExactIncomeTests(unittest.TestCase):
                 loaded.apply_action(index)
                 restored.append(index)
             self.assertTrue(loaded.game_end)
-            record = ReplayRecord(2, 3, 124, tuple(restored))
+            record = ReplayRecord(2, 3, 124, tuple(restored), **rules_of(loaded))
             text = export_base_game(record)
             self.assertIn("1. 1: I1t", text)
             path = save_played_game(
@@ -99,6 +101,7 @@ class ExactIncomeTests(unittest.TestCase):
                 human_seats=(1,),
                 action_trace=tuple(restored),
                 root=directory,
+                **rules_of(record),
             )
             _, source, record_notation, loaded_record, seats, initial_favours = _read_archive(
                 path, directory

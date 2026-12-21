@@ -12,19 +12,23 @@ from drawing.win_odds import WIN_ODDS_WIDTH
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, CONTROL, INCOME
 from game.game_config import GameConfiguration, PlayerControl
 from game.persistence import load_game
+from game.loaded_state_validation import validate_loaded_game
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.structured_actions import BonusMarkerInteraction
 from game.turn_state import TurnPhase
 from map_data.map_attributes import BonusMarker
+from tests.htn_fixtures import LEGACY_RULES, set_fixture_rules
 from tests.test_htn_export_base import play_supported_match
 
 
 class DesktopIncomePickerTests(unittest.TestCase):
-    def make_window(self, map_num=2):
+    def make_window(self, map_num=2, *, legacy=False):
         pygame.display.init()
         pygame.font.init()
         self.addCleanup(pygame.display.quit)
         game = GameConfiguration(map_num=map_num, player_count=3, seed=124).create_game()
+        if legacy:
+            set_fixture_rules(game, LEGACY_RULES)
         window = GameWindow(game, record_htn=True)
         self.addCleanup(window.live_rollouts.close)
         window.clock = Mock()
@@ -102,7 +106,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
         )
         for clicks, expected in (([576], (3, 0)), (None, None)):
             with self.subTest(clicks=clicks):
-                window = self.make_window()
+                window = self.make_window(legacy=True)
                 game = window.game
                 actor = game.current_player
                 game.apply_action(576)
@@ -138,7 +142,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
         marker = DEFAULT_ACTION_CODEC.encode(
             BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
         )
-        window = self.make_window(map_num=1)
+        window = self.make_window(map_num=1, legacy=True)
         for action in record.action_trace[:43]:
             window.game.apply_action(action)
             window._htn_actions.append(action)
@@ -149,7 +153,7 @@ class DesktopIncomePickerTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             held = Path(directory) / "held.hansa"
             legacy = Path(directory) / "legacy.hansa"
-            legacy_window = self.make_window(map_num=1)
+            legacy_window = self.make_window(map_num=1, legacy=True)
             for action in record.action_trace[:44]:
                 legacy_window._apply_action(action)
             with patch("drawing.game_window.choose_save_file", return_value=legacy):
@@ -179,6 +183,47 @@ class DesktopIncomePickerTests(unittest.TestCase):
                         self.assertEqual(resumed._htn_actions[-1], ("income-hold", 2, 1))
                     else:
                         self.assertIsNone(resumed._htn_actions)
+
+    def test_modern_final_income_keeps_identical_indexed_human_and_ai_turns(self):
+        marker = DEFAULT_ACTION_CODEC.encode(
+            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
+        )
+        end = CONTROL.start + 1
+        for clicked in (False, True):
+            with self.subTest(clicked=clicked):
+                window = self.make_window()
+                game = window.game
+                actor, opponent = game.players[:2]
+                self.assertTrue(game.explicit_bonus_end_turn)
+                game.apply_action(576)
+                post = next(
+                    post
+                    for route in game.selected_map.routes
+                    for post in route.posts
+                    if post.required_shape in (None, "square")
+                )
+                post.claim(opponent, "square")
+                opponent.personal_supply_squares -= 1
+                game.selected_map.bonus_marker_pool.remove("Move3")
+                actor.bonus_markers.append(BonusMarker("Move3", owner=actor))
+                validate_loaded_game(game)
+
+                if clicked:
+                    self.click_sequence(window, [576])
+                else:
+                    window._apply_action(576)
+                self.assertIs(game.current_player, actor)
+                self.assertIs(game.turn_phase, TurnPhase.TURN_COMPLETE)
+                self.assertEqual(set(window.legal_actions()), {marker, end})
+                self.assertEqual(window._htn_actions, [576])
+                self.assertEqual(actor.paid_actions_spent_this_turn, 2)
+                if clicked:
+                    self.click_sequence(window, [end])
+                else:
+                    window._apply_action(end)
+                self.assertIs(game.current_player, opponent)
+                self.assertEqual(window._htn_actions, [576, end])
+                validate_loaded_game(game)
 
     def test_final_income_with_an_actual_favour_response_is_not_tagged_as_held(self):
         window = self.make_window()
