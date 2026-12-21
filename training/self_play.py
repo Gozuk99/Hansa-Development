@@ -4573,6 +4573,8 @@ class SelfPlayTrainer:
                     movement_capacity = acting_player.book
                     pieces_moved = move_pieces_picked_up
                     actions_remaining_before = acting_player.actions_remaining
+                    paid_actions_before = acting_player.paid_actions_spent_this_turn
+                    keys_index_before = acting_player.keys_index
                     move_placement_route = None
                     move_placement_post = None
                     movement_destination_routes = frozenset()
@@ -4792,9 +4794,14 @@ class SelfPlayTrainer:
                     adjusted = list(player_reward_deltas)
                     adjusted[observation.observer_index] += intermediate_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                if office_count_before is not None and (
-                    acting_player.actions_remaining < actions_remaining_before
-                ):
+                # A paid Actions upgrade can grant a new action immediately, leaving
+                # the remaining count unchanged. Only a normal route claim can use
+                # its authoritative paid counter here; other workflow rules stay unchanged.
+                action_was_spent = acting_player.actions_remaining < actions_remaining_before or (
+                    office_count_before is not None
+                    and acting_player.paid_actions_spent_this_turn == paid_actions_before + 1
+                )
+                if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
                     )
@@ -4803,7 +4810,10 @@ class SelfPlayTrainer:
                         turn_phase=action_phase,
                         action_was_spent=True,
                         gained_office=_office_count(game, acting_player) > office_count_before,
-                        gained_upgrade=abilities_after != abilities_before,
+                        gained_upgrade=(
+                            abilities_after != abilities_before
+                            or acting_player.keys_index > keys_index_before
+                        ),
                         gained_marker=bonus_marker_count_after > bonus_marker_count_before,
                         gained_points=(
                             acting_player.score > score_before
@@ -4825,7 +4835,6 @@ class SelfPlayTrainer:
                     and not game.waiting_for_bm_move_any_2
                     and not acting_player.holding_pieces
                 )
-                action_was_spent = acting_player.actions_remaining < actions_remaining_before
                 repeated_move_penalty = 0.0
                 no_change_penalty = 0.0
                 no_change_type = None
