@@ -671,7 +671,12 @@ def _prepare_move_target_route(game, player, rng, scenario, held_count):
     route = _empty_route_for_move_target(game, rng, minimum_posts=held_count)
     if route is None:
         return None, None
-    for post in route.posts[held_count:]:
+    if len(route.posts) == held_count:
+        return route, held_count
+    open_posts = set(rng.sample(route.posts, held_count))
+    for post in route.posts:
+        if post in open_posts:
+            continue
         shape = post.required_shape or "square"
         if not _place_staged_piece(player, post, shape):
             return None, None
@@ -707,7 +712,7 @@ def _prepare_mid_move_state(game, rng, request):
     required_shapes = []
     if target_route is not None:
         required_shapes.extend(
-            post.required_shape or "square" for post in target_route.posts[:useful_piece_count]
+            post.required_shape or "square" for post in target_route.posts if not post.is_owned()
         )
     required_shapes.extend("square" for _ in range(origin_count - len(required_shapes)))
     origins = _ensure_move_origin_posts(
@@ -982,6 +987,15 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
             _resolved_bonus_marker_setup(request),
         ),
     }
+    # Only these prepared Move boards use the changed seeded gap layout.
+    # Keep existing IDs for fixed evaluation and all unaffected generators.
+    if (
+        request.move_continuation_scenario == MoveContinuationScenario.PRODUCTIVE_PLACEMENT
+        and generated.move_target_route_index is not None
+        and len(generated.game.selected_map.routes[generated.move_target_route_index].posts)
+        > request.move_held_piece_count
+    ):
+        identity["productive_gap_layout_version"] = 1
     state_id = hashlib.sha256(
         json.dumps(identity, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
