@@ -192,27 +192,18 @@ def draw_bonus_markers(win, selected_map):
 
     for route in routes:
         draw_line(win, route.color, route.cities[0].midpoint, route.cities[1].midpoint, 10, 2)
-        # Check if the route has a bonus marker and call its draw method
+        if not (route.bonus_marker or route.permanent_bonus_marker):
+            continue
+        city_pair = tuple(sorted([route.cities[0].name, route.cities[1].name]))
+        bonus_marker_pos = selected_map.bonus_marker_positions.get(city_pair)
+        if not bonus_marker_pos:
+            continue
         if route.bonus_marker:
-            # Construct the key for the dictionary
-            city_pair = tuple(sorted([route.cities[0].name, route.cities[1].name]))
-            # Fetch the bonus marker position from the dictionary
-            bonus_marker_pos = selected_map.bonus_marker_positions.get(city_pair)
-
-            # If the position exists, call the draw method on the bonus marker
-            if bonus_marker_pos:
-                draw_board_bonus_markers(win, route.bonus_marker, bonus_marker_pos)
+            draw_board_bonus_markers(win, route.bonus_marker, bonus_marker_pos)
         if route.permanent_bonus_marker:
-            # Construct the key for the dictionary
-            city_pair = tuple(sorted([route.cities[0].name, route.cities[1].name]))
-            # Fetch the bonus marker position from the dictionary
-            bonus_marker_pos = selected_map.bonus_marker_positions.get(city_pair)
-
-            # If the position exists, call the draw method on the bonus marker
-            if bonus_marker_pos:
-                draw_board_bonus_markers(
-                    win, route.permanent_bonus_marker, bonus_marker_pos, color=BLUE
-                )
+            draw_board_bonus_markers(
+                win, route.permanent_bonus_marker, bonus_marker_pos, color=BLUE
+            )
 
 
 def draw_board_bonus_markers(
@@ -407,7 +398,6 @@ def draw_tiles(win, tile_pool, start_x, start_y):
     score_board_label = FONT_LARGE.render("Tile Pool:", True, BLACK)
     win.blit(score_board_label, tiles_pool_rect.topleft)
 
-    # Set initial Y offset for player scores just below the label
     y_offset = score_board_label.get_height() + 5
 
     tile_rects = {}  # Dictionary to store the Rect for each tile's text box
@@ -891,17 +881,15 @@ def draw_used_bm_section(window, board, current_player):
         draw_text(window, bm.type, used_bm_x, used_bm_y + i * 22, FONT_SMALL, BLACK)
 
 
-def draw_general_stock(window, board):
+def _draw_piece_supply(window, board, label, y_offset, squares, circles):
     x_offset = board.x + 650
-    y_offset = board.y + 10
-    draw_text(window, "GS:", x_offset, y_offset, FONT_STOCK, BLACK)
+    draw_text(window, label, x_offset, y_offset, FONT_STOCK, BLACK)
 
-    # Draw square for squares count with the number inside
     x_offset += 50
     draw_shape(window, "rectangle", board.player.color, x_offset, y_offset, 40, 40)
     draw_text(
         window,
-        str(board.player.general_stock_squares),
+        str(squares),
         x_offset + 20,
         y_offset + 20,
         FONT_STOCK,
@@ -909,49 +897,38 @@ def draw_general_stock(window, board):
         centered=True,
     )
 
-    # Draw circle next to square for circles count with number inside
     x_offset += 60
     draw_shape(window, "circle", board.player.color, x_offset, y_offset + 20, 20)
     draw_text(
         window,
-        str(board.player.general_stock_circles),
+        str(circles),
         x_offset,
         y_offset + 20,
         FONT_STOCK,
         BLACK,
         centered=True,
+    )
+
+
+def draw_general_stock(window, board):
+    _draw_piece_supply(
+        window,
+        board,
+        "GS:",
+        board.y + 10,
+        board.player.general_stock_squares,
+        board.player.general_stock_circles,
     )
 
 
 def draw_personal_supply(window, board):
-    x_offset = board.x + 650
-    y_offset = board.y + 80
-    draw_text(window, "PS:", x_offset, y_offset, FONT_STOCK, BLACK)
-
-    # Draw square for squares count in personal supply with the number inside
-    x_offset += 50
-    draw_shape(window, "rectangle", board.player.color, x_offset, y_offset, 40, 40)
-    draw_text(
+    _draw_piece_supply(
         window,
-        str(board.player.personal_supply_squares),
-        x_offset + 20,
-        y_offset + 20,
-        FONT_STOCK,
-        BLACK,
-        centered=True,
-    )
-
-    # Draw circle next to square for circles count in personal supply with number inside
-    x_offset += 60
-    draw_shape(window, "circle", board.player.color, x_offset, y_offset + 20, 20)
-    draw_text(
-        window,
-        str(board.player.personal_supply_circles),
-        x_offset,
-        y_offset + 20,
-        FONT_STOCK,
-        BLACK,
-        centered=True,
+        board,
+        "PS:",
+        board.y + 80,
+        board.player.personal_supply_squares,
+        board.player.personal_supply_circles,
     )
 
 
@@ -974,9 +951,8 @@ def draw_player_card(window, board):
 
 
 def draw_context_action_buttons(window, board, game, legal_actions):
-    # Starting position for the Income label
-    income_x = board.x + board.width - 560
-    income_y = board.y + board.height - 70
+    choice_x = board.x + board.width - 560
+    choice_y = board.y + board.height - 70
 
     # Button dimensions and spacing
     button_width = 170
@@ -985,10 +961,9 @@ def draw_context_action_buttons(window, board, game, legal_actions):
     vertical_spacing = 35  # Spacing between rows
 
     # Calculate the center coordinates of the button
-    button_center_x = income_x + button_width / 2
-    button_center_y = income_y + button_height / 2
+    button_center_x = choice_x + button_width / 2
+    button_center_y = choice_y + button_height / 2
 
-    # Draw the Income text centered on both axes
     contextual_actions = [
         action for action in legal_actions if INCOME.start <= action < INCOME.active_stop
     ]
@@ -1012,20 +987,20 @@ def draw_context_action_buttons(window, board, game, legal_actions):
             button_width - 10,
         )
         if i == 0:
-            button_x = income_x
-            button_y = income_y + vertical_spacing
+            button_x = choice_x
+            button_y = choice_y + vertical_spacing
         elif i == 1:
-            button_x = income_x + horizontal_spacing
-            button_y = income_y
+            button_x = choice_x + horizontal_spacing
+            button_y = choice_y
         elif i == 2:
-            button_x = income_x + horizontal_spacing
-            button_y = income_y + vertical_spacing
+            button_x = choice_x + horizontal_spacing
+            button_y = choice_y + vertical_spacing
         elif i == 3:
-            button_x = income_x + 2 * horizontal_spacing
-            button_y = income_y
+            button_x = choice_x + 2 * horizontal_spacing
+            button_y = choice_y
         elif i == 4:
-            button_x = income_x + 2 * horizontal_spacing
-            button_y = income_y + vertical_spacing
+            button_x = choice_x + 2 * horizontal_spacing
+            button_y = choice_y + vertical_spacing
 
         # Draw the button
         button_rect = pygame.Rect(button_x, button_y, button_width, button_height)
