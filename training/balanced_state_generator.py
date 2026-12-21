@@ -443,13 +443,18 @@ def _finish_supply_setup(game, pools, rng, focus):
     )
 
 
-def _set_balanced_scores(game, target):
+def _set_balanced_scores(game, target, *, max_spread=0):
     contributions = [
         total - player.score for total, player in zip(game.projected_scores(), game.players)
     ]
     scores = [target - contribution for contribution in contributions]
     if any(score < 0 or score > 19 for score in scores):
-        return False
+        if max_spread == 0:
+            return False
+        scores = [max(0, min(19, score)) for score in scores]
+        projected = [score + contribution for score, contribution in zip(scores, contributions)]
+        if max(projected) - min(projected) > max_spread:
+            return False
     for player, score in zip(game.players, scores):
         player.score = score
     return True
@@ -486,14 +491,18 @@ def _set_balanced_near_scores(game, request, prepared_player):
     return True
 
 
-def _apply_starting_scores(game, rng, request, prepared_player, focus):
+def _apply_starting_scores(
+    game, rng, request, prepared_player, focus, *, allow_regional_score_spread=False
+):
     if request.ending_condition is EndingCondition.NEAR_SCORE:
         if request.strategic_focus is not StrategicFocus.NONE or request.regional_focus:
             contributions = [
                 total - player.score for total, player in zip(game.projected_scores(), game.players)
             ]
             target = contributions[game.players.index(prepared_player)] + request.score_range[1]
-            if not _set_balanced_scores(game, target):
+            if not _set_balanced_scores(
+                game, target, max_spread=3 if allow_regional_score_spread else 0
+            ):
                 return False
         else:
             if not _set_balanced_near_scores(game, request, prepared_player):
@@ -836,7 +845,7 @@ def _is_valid_generated_state(game, request):
     return True
 
 
-def _build_once(request, attempt_seed):
+def _build_once(request, attempt_seed, *, allow_regional_score_spread=False):
     rng = random.Random(attempt_seed)
     use_promos, promo_mode, promo_markers = _bonus_marker_configuration(request, attempt_seed)
     configuration = GameConfiguration(
@@ -898,7 +907,14 @@ def _build_once(request, attempt_seed):
         return None
 
     if request.prepare_ending_condition:
-        if not _apply_starting_scores(game, rng, request, prepared_player, focus):
+        if not _apply_starting_scores(
+            game,
+            rng,
+            request,
+            prepared_player,
+            focus,
+            allow_regional_score_spread=allow_regional_score_spread,
+        ):
             return None
     else:
         base_score = rng.randint(*request.score_range)
@@ -951,6 +967,22 @@ def generate_balanced_state(request, *, max_attempts=2_000):
         generated = _build_once(request, request.seed + attempt * 1_000_003)
         if generated is not None:
             return generated
+    # Isle of Man controls both regional awards. With the printed Wales
+    # cities, exact projected equality can be impossible without a raw score
+    # outside 0–19. Keep the original exact search first, then allow the same
+    # three-point spread already accepted by final validation.
+    if (
+        request.ending_condition is EndingCondition.NEAR_SCORE
+        and request.regional_focus is RegionalFocus.ISLE_OF_MAN
+        and request.strategic_focus is StrategicFocus.NONE
+        and request.prepare_ending_condition
+    ):
+        for attempt in range(max_attempts):
+            generated = _build_once(
+                request, request.seed + attempt * 1_000_003, allow_regional_score_spread=True
+            )
+            if generated is not None:
+                return generated
     raise StateGenerationError(
         f"map {request.map_num}, {request.player_count} players, "
         f"{request.ending_condition.value}, {request.strategic_focus.value}, "
