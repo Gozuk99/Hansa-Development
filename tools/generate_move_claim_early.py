@@ -352,9 +352,12 @@ def generate_regional_case(seats, seed, origin_region, target_region):
         if game.round_number > MAX_REGIONAL_ROUND or game.game_end:
             return None
         is_actor = game.current_player_index == actor
-        if is_actor and permission_earned and all(
-            game.post_context(i)[1].owner is game.current_player
-            for i in (*target_posts, donor)
+        if (
+            is_actor
+            and permission_earned
+            and all(
+                game.post_context(i)[1].owner is game.current_player for i in (*target_posts, donor)
+            )
         ):
             suffix = _regional_moves(game, route_slot, donor, rng)
             if suffix is not None:
@@ -363,7 +366,8 @@ def generate_regional_case(seats, seed, origin_region, target_region):
             return None
         legal = game.get_legal_actions()
         empty = [
-            action for action in legal
+            action
+            for action in legal
             if isinstance(action, PostInteraction)
             and game.post_context(action.post_slot)[1].owner is None
         ]
@@ -375,7 +379,8 @@ def generate_regional_case(seats, seed, origin_region, target_region):
             if is_actor:
                 desired = (*target_posts, donor) if permission_earned else permission_posts
                 wanted = [
-                    action for action in empty
+                    action
+                    for action in empty
                     if action.post_slot in desired
                     and (
                         action.post_slot not in permission_posts

@@ -80,20 +80,13 @@ def _verify_regional_pair(game, case):
     """Verify two complete pickups and drops before the next paid claim."""
     board, seats, seed, phase, prefix, suffix = case
     productive, alternative = suffix
-    if (
-        len(productive) != 5
-        or len(alternative) != 4
-        or productive[:2] != alternative[:2]
-    ):
+    if len(productive) != 5 or len(alternative) != 4 or productive[:2] != alternative[:2]:
         raise ValueError("Regional practice requires two shared pickups and two placements.")
     p1, p2, fill, restore, claim = map(DEFAULT_ACTION_CODEC.decode, productive)
     other, return_piece = map(DEFAULT_ACTION_CODEC.decode, alternative[2:])
-    if (
-        not all(
-            isinstance(a, PostInteraction) for a in (p1, p2, fill, restore, other, return_piece)
-        )
-        or not isinstance(claim, RouteInteraction)
-    ):
+    if not all(
+        isinstance(a, PostInteraction) for a in (p1, p2, fill, restore, other, return_piece)
+    ) or not isinstance(claim, RouteInteraction):
         raise ValueError("Regional practice requires piece interactions and a route claim.")
     target = game.selected_map.routes[claim.route_slot]
     actor = game.current_player
@@ -336,10 +329,7 @@ def save_practice_pairs(
             if transition is not None:
                 pair.update(_regional_discovery(game, pair, *transition))
             fingerprint = board_fingerprint(game)
-            if (
-                fingerprint in seen
-                or existing.get(fingerprint, candidate_seed) != candidate_seed
-            ):
+            if fingerprint in seen or existing.get(fingerprint, candidate_seed) != candidate_seed:
                 continue
             seen.add(fingerprint)
             pair["board_fingerprint"] = fingerprint
