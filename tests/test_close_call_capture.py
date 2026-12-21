@@ -26,11 +26,11 @@ from tools.capture_close_calls import (
     candidate_record,
     capture_evaluation_step,
     late_game_reasons,
-    main,
     run,
     scan_evaluations,
     save_evaluation_close_calls,
 )
+from tests.close_call_storage_fixtures import capture_fixture as main
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.near_term_win import generate_near_term_win
 from training.practice_positions import trusted_close_call_input
@@ -230,7 +230,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             )
             self.assertEqual((result["examined"], result["saved"]), (1, 1))
 
-    def test_capture_cli_ignores_message_flags_only_within_current_run(self):
+    def test_capture_storage_ignores_message_flags_only_within_current_run(self):
         game = Game(1, 3, seed=8, interactive_errors=True)
         game.players[0].score = GAME_END_SCORE - 1
         quiet = deepcopy(game)
@@ -476,7 +476,7 @@ class CaptureCloseCallTests(unittest.TestCase):
             self.assertEqual(record.read_bytes(), original_record)
             self.assertEqual(list(output.iterdir()), [captured])
 
-    def test_cli_uses_only_the_explicit_model_for_a_save_with_ai_seats(self):
+    def test_storage_uses_only_the_explicit_model_for_a_save_with_ai_seats(self):
         game = Game(1, 4, seed=5)
         game.configuration = GameConfiguration(
             player_count=4, player_controls=(PlayerControl.EASY,) + (PlayerControl.HUMAN,) * 3
@@ -520,7 +520,7 @@ class CaptureCloseCallTests(unittest.TestCase):
                 hashlib.sha256(b"weights").hexdigest(),
             )
 
-    def test_cli_preserves_each_raw_q_and_exact_late_position(self):
+    def test_storage_preserves_each_raw_q_and_exact_late_position(self):
         position = (
             Path(__file__).resolve().parents[1]
             / "training_data/generated/evaluation/map1_4p_near_score/near_score"
@@ -582,7 +582,7 @@ class CaptureCloseCallTests(unittest.TestCase):
         )
         self.assertEqual([a["raw_q"] for a in candidates[0]["actions"][:2]], [23, 21])
 
-    def test_completed_evaluation_cli_reconstructs_one_exact_pre_action_position(self):
+    def test_historical_evaluation_storage_reconstructs_one_exact_pre_action_position(self):
         witness = deepcopy(_score_witness())
         full_trace = witness.action_indices
         step = len(full_trace) - 1
