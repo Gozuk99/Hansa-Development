@@ -2623,7 +2623,7 @@ def pointless_route_claim_penalty(
     gained_upgrade,
     gained_marker,
     gained_points,
-    gained_permanent_marker_benefit,
+    route_had_permanent_marker,
 ):
     """Penalize a paid route claim that gives its player no useful outcome."""
     if not _is_paid_route_claim(action, turn_phase) or not action_was_spent:
@@ -2634,7 +2634,7 @@ def pointless_route_claim_penalty(
             gained_upgrade,
             gained_marker,
             gained_points,
-            gained_permanent_marker_benefit,
+            route_had_permanent_marker,
         )
     )
     return 0.0 if gained_outcome else float(POINTLESS_ROUTE_CLAIM_PENALTY)
@@ -4866,6 +4866,7 @@ class SelfPlayTrainer:
                 )
                 route_claim_penalty = 0.0
                 isolated_office_without_benefit = False
+                inert_permanent_claim_without_benefit = False
                 if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
@@ -4879,37 +4880,49 @@ class SelfPlayTrainer:
                         acting_player.score > score_before
                         or score_reward_deltas[observation.observer_index] > 0
                     )
+                    claimed_route = game.selected_map.routes[action.route_slot]
+                    gained_office = _office_count(game, acting_player) > office_count_before
+                    route_had_permanent_marker = claimed_route.permanent_bonus_marker is not None
                     gained_permanent_marker_benefit = usable_permanent_claim_benefit(
                         game,
                         acting_player,
-                        game.selected_map.routes[action.route_slot],
+                        claimed_route,
                         square_only_green_city=use_income_green_policy,
+                    )
+                    gained_shared_claim_benefit = (
+                        gained_upgrade
+                        or gained_marker
+                        or gained_points
+                        or gained_permanent_marker_benefit
+                        or game.game_end
+                        or game.game_end_pending_immediate_resolution
+                        or any(
+                            delta < 0
+                            for index, delta in enumerate(score_reward_deltas)
+                            if index != observation.observer_index
+                        )
+                    )
+                    # Recovering stock or triggering a permanent route can still
+                    # be a rational claim. An inert effect alone, however, does
+                    # not qualify for the extra immediate Move-claim reward.
+                    inert_permanent_claim_without_benefit = (
+                        route_had_permanent_marker
+                        and not gained_office
+                        and not gained_shared_claim_benefit
                     )
                     route_claim_penalty = pointless_route_claim_penalty(
                         action=action,
                         turn_phase=action_phase,
                         action_was_spent=True,
-                        gained_office=_office_count(game, acting_player) > office_count_before,
+                        gained_office=gained_office,
                         gained_upgrade=gained_upgrade,
                         gained_marker=gained_marker,
                         gained_points=gained_points,
-                        gained_permanent_marker_benefit=gained_permanent_marker_benefit,
+                        route_had_permanent_marker=route_had_permanent_marker,
                     )
                     isolated_office_without_benefit = (
                         action_phase is TurnPhase.PLACE_ADJACENT_ROUTE
-                        and not (
-                            gained_upgrade
-                            or gained_marker
-                            or gained_points
-                            or gained_permanent_marker_benefit
-                            or game.game_end
-                            or game.game_end_pending_immediate_resolution
-                            or any(
-                                delta < 0
-                                for index, delta in enumerate(score_reward_deltas)
-                                if index != observation.observer_index
-                            )
-                        )
+                        and not gained_shared_claim_benefit
                         and _isolated_additional_office(game, acting_player, action)
                     )
                     if route_claim_penalty:
@@ -5154,10 +5167,14 @@ class SelfPlayTrainer:
                         )
                     )
                     pending_routes, combo_reward = update_move_claim_combo(
-                        # A completed Move does not make a pointless claim or
-                        # an isolated additional office strategically useful.
+                        # A completed Move does not by itself make a pointless,
+                        # inert-permanent, or isolated additional office claim useful.
                         ()
-                        if route_claim_penalty or isolated_office_without_benefit
+                        if (
+                            route_claim_penalty
+                            or isolated_office_without_benefit
+                            or inert_permanent_claim_without_benefit
+                        )
                         else paid_action_player.pending_move_claim_route_slots,
                         action=action,
                         turn_phase=action_phase,
