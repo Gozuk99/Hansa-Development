@@ -42,6 +42,7 @@ from tools.evaluate_model_lineage import (
     summarize_head_to_head,
     summarize_standard,
 )
+from tools.evaluation_turns import TurnRecords
 from training.curriculum import ACTION_SEED_OFFSET, EVALUATION_RETRY_LIMIT, CurriculumRunner
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
 
@@ -367,7 +368,10 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 final_scores=(30, 20, 10),
                 completion_reason="20_points",
                 action_trace=(1, 2),
+                turn_numbers=(3, 4),
+                terminal_turn=True,
             )
+            turn_records = TurnRecords(root / "turn_records", "a" * 64)
             completed_pairs = []
             progress_messages = []
 
@@ -394,6 +398,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     progress_callback=progress_messages.append,
                     completed_pair_callback=completed_pairs.append,
                     failure_directory=root / "failures",
+                    turn_records=turn_records,
                 )
 
             self.assertEqual(
@@ -408,6 +413,8 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             self.assertEqual(collect_game.call_count, 4)
             self.assertEqual(len(details), 2)
             self.assertEqual(len(completed_pairs), 1)
+            self.assertEqual(turn_records.read_pair(details), ((3, 4, True), (3, 4, True)))
+            self.assertEqual(len(list(turn_records.directory.glob("*.json"))), 1)
             self.assertEqual({row["retry_count"] for row in details}, {1})
             self.assertEqual({row["action_seed"] for row in details}, {100 + 1_000_000_007 + 1})
             self.assertEqual({row["selection_mode"] for row in details}, {T0_SELECTION_MODE})
@@ -417,6 +424,36 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     for message in progress_messages
                 )
             )
+
+            callback = mock.Mock()
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage._load_frozen_model",
+                    side_effect=(_unused_model(), _unused_model()),
+                ),
+                mock.patch.object(
+                    GreedyHeadToHeadTrainer,
+                    "collect_game",
+                    side_effect=(
+                        trajectory,
+                        IncompleteGameError("dead end"),
+                        trajectory,
+                        trajectory,
+                    ),
+                ),
+                mock.patch(
+                    "tools.evaluation_turns.Path.unlink", side_effect=PermissionError("denied")
+                ),
+                self.assertRaisesRegex(RuntimeError, "Cannot invalidate prior"),
+            ):
+                evaluate_head_to_head_pair(
+                    current,
+                    archive,
+                    root,
+                    completed_pair_callback=callback,
+                    turn_records=turn_records,
+                )
+            callback.assert_not_called()
 
     def test_head_to_head_logs_typed_rejection_and_keeps_original_abort(self):
         with tempfile.TemporaryDirectory() as temporary:

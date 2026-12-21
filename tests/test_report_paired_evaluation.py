@@ -5,9 +5,12 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools.evaluation_suite import lineage_action_seed, suite_fingerprint
+from tools.evaluation_turns import TurnRecords
 from tools.report_paired_evaluation import holdout_plan, main, report
 
 
@@ -134,6 +137,125 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 rows[1]["completion_reason"] = reason
                 result = report(rows, "v9", "T0", expected={"fresh": fixture})
                 self.assertTrue(result["coverage_complete"])
+
+    def test_turn_receipts_are_bound_to_mirrors_and_run_without_changing_csv(self):
+        fixture = {"seed": 42, "map_num": 1, "player_count": 3, "evaluation_set": "fresh"}
+
+        def pair(name):
+            rows = self.pair(name, [12, 9, 6], [6, 19, 8])
+            for row in rows:
+                row.update(
+                    evaluation_set="fresh",
+                    scenario="",
+                    retry_count="0",
+                    action_seed=str(lineage_action_seed(42, 0)),
+                    action_count=12,
+                )
+            return rows
+
+        known = pair("known")
+        unknown = pair("unknown")
+        cutoff = pair("cutoff")
+        cutoff[1].update(completion_reason="action_limit", winner_players="[]")
+
+        def trajectory(start, end, terminal):
+            return SimpleNamespace(turn_numbers=(start, end), terminal_turn=terminal)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "run_config.json").write_text("{}", encoding="utf-8")
+            discovery = root / "model_discovery.csv"
+            discovery.write_text("model,model_hash\ncurrent,original\n", encoding="utf-8")
+            records = TurnRecords.from_run(root, create=True)
+            self.assertEqual(TurnRecords.from_run(root, create=True), records)
+            known_trajectories = (trajectory(8, 8, True), trajectory(8, 13, True))
+            records.write_pair(known, known_trajectories)
+            records.write_pair(cutoff, (trajectory(8, 8, True), trajectory(8, 10, False)))
+            path = root / "game_details.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=tuple(known[0]))
+                writer.writeheader()
+                writer.writerows(known + unknown + cutoff)
+            before = path.read_bytes()
+            with path.open(newline="", encoding="utf-8") as source:
+                rows = list(csv.DictReader(source))
+            actual = report(rows[::-1], "v9", "T0", turn_records=records)
+            self.assertEqual(
+                actual["completed_pair_turns"],
+                {
+                    "games_with_recorded_turns": 2,
+                    "mean_completed_handoffs": 2.5,
+                    "median_completed_handoffs": 2.5,
+                    "max_completed_handoffs": 5,
+                    "terminal_turns": 2,
+                    "mean_turns_including_terminal": 3.5,
+                    "median_turns_including_terminal": 3.5,
+                    "max_turns_including_terminal": 6,
+                },
+            )
+            self.assertEqual(actual["recorded_timeout_turns"]["mean_completed_handoffs"], 2)
+            self.assertEqual(actual["recorded_timeout_turns"]["terminal_turns"], 0)
+            self.assertIsNone(report(unknown, "v9", "T0")["completed_pair_turns"]["terminal_turns"])
+            locked = report(
+                known + unknown,
+                "v9",
+                "T0",
+                expected={"known": fixture, "unknown": fixture},
+                turn_records=records,
+            )
+            self.assertTrue(locked["coverage_complete"])
+            self.assertIsNone(locked["completed_pair_turns"]["mean_completed_handoffs"])
+            self.assertIsNone(records.read_pair([{**known[0], "action_count": 13}, known[1]]))
+            self.assertEqual(path.read_bytes(), before)
+
+            # Same config, model names, hashes and rows are not a second run's identity.
+            other = root / "other"
+            (other / "turn_records").mkdir(parents=True)
+            for filename in ("run_config.json", "model_discovery.csv"):
+                (other / filename).write_bytes((root / filename).read_bytes())
+            for receipt in records.directory.iterdir():
+                (other / "turn_records" / receipt.name).write_bytes(receipt.read_bytes())
+            self.assertIsNone(TurnRecords.from_run(other).read_pair(known))
+            with (
+                patch(
+                    "tools.evaluation_turns.os.link", side_effect=OSError("nonce publish failed")
+                ),
+                self.assertRaisesRegex(OSError, "nonce publish failed"),
+            ):
+                TurnRecords.from_run(other, create=True)
+            self.assertFalse((other / "turn_receipt_run_nonce").exists())
+            foreign = TurnRecords.from_run(other, create=True)
+            self.assertNotEqual(foreign.run_sha256, records.run_sha256)
+            with self.assertRaisesRegex(ValueError, "does not match the run"):
+                foreign.read_pair(known)
+
+            # A crash can leave a receipt before its CSV rows are committed.
+            # Recollecting the exact rows must invalidate it even if no new receipt can be made.
+            records.write_pair(known, (SimpleNamespace(turn_numbers=None), known_trajectories[1]))
+            self.assertIsNone(records.read_pair(known))
+            records.write_pair(known, known_trajectories)
+            with (
+                patch(
+                    "tools.evaluation_turns.tempfile.NamedTemporaryFile",
+                    side_effect=OSError("cannot write receipt"),
+                ),
+                self.assertRaisesRegex(OSError, "cannot write receipt"),
+            ):
+                records.write_pair(known, known_trajectories)
+            self.assertIsNone(records.read_pair(known))
+            records.write_pair(known, known_trajectories)
+            with (
+                patch("tools.evaluation_turns.Path.unlink", side_effect=PermissionError("denied")),
+                self.assertRaisesRegex(RuntimeError, "Cannot invalidate prior"),
+            ):
+                records.write_pair(known, known_trajectories)
+            self.assertIsNotNone(records.read_pair(known))
+            TurnRecords(records.directory, None).write_pair(known, known_trajectories)
+            self.assertIsNone(records.read_pair(known))
+            records.write_pair(known, known_trajectories)
+            discovery.write_text("model,model_hash\ncurrent,other\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not match the run"):
+                TurnRecords.from_run(root).read_pair(known)
 
     def test_incomplete_mirror_excludes_both_games_and_reports_coverage(self):
         complete = self.pair("complete", [12, 12, 6], [9, 21, 15])

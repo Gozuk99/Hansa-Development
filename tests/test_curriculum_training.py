@@ -772,7 +772,17 @@ class CurriculumTrainingTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            runner._append_csv(({"game#": 3, "run": "training_end"},))
+            runner._append_csv(
+                (
+                    {
+                        "game#": 3,
+                        "run": "training_end",
+                        "starting_turn": 8,
+                        "ending_turn": 10,
+                        "turn_count": 3,
+                    },
+                )
+            )
 
             with csv_path.open(newline="", encoding="utf-8") as source:
                 rows = list(csv.DictReader(source))
@@ -785,6 +795,10 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(rows[1]["run"], "training_end")
             self.assertEqual(rows[1]["completion_reason"], "action_limit")
             self.assertNotIn("training_exploration_mode", rows[0])
+            turn_fields = ("starting_turn", "ending_turn", "turn_count")
+            for row in rows[:2]:
+                self.assertEqual(tuple(row[field] for field in turn_fields), ("", "", ""))
+            self.assertEqual(tuple(rows[2][field] for field in turn_fields), ("8", "10", "3"))
 
     def test_csv_timing_values_are_rounded_to_hundredths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1105,8 +1119,13 @@ class CurriculumTrainingTests(unittest.TestCase):
                     1,
                 )
                 self.assertEqual(row["run"], expected_run)
+                self.assertIsNone(row["starting_turn"])
+                self.assertIsNone(row["ending_turn"])
+                self.assertIsNone(row["turn_count"])
 
             zero_epsilon = completed_trajectory()
+            zero_epsilon.turn_numbers = (1, 1)
+            zero_epsilon.terminal_turn = True
             zero_epsilon.training_exploration_mode = ZERO_EPSILON_EXPLORATION_MODE
             fresh = runner._trajectory_row(
                 zero_epsilon,
@@ -1118,10 +1137,18 @@ class CurriculumTrainingTests(unittest.TestCase):
                 1,
             )
             self.assertEqual(fresh["run"], "training_fresh_zero_epsilon")
+            self.assertEqual(fresh["starting_turn"], 1)
+            self.assertEqual(fresh["ending_turn"], 1)
+            self.assertEqual(fresh["turn_count"], 1)
 
             for evaluation_set in ("fresh", "mid_late_end"):
+                trajectory = completed_trajectory()
+                trajectory.action_trace = (285, 286, 287)
+                start = 1 if evaluation_set == "fresh" else 8
+                trajectory.turn_numbers = (start, start + 2)
+                trajectory.terminal_turn = True
                 evaluation = runner._trajectory_row(
-                    completed_trajectory(),
+                    trajectory,
                     StateDescriptor(
                         VALIDATION_STATE,
                         None,
@@ -1138,9 +1165,15 @@ class CurriculumTrainingTests(unittest.TestCase):
                     1,
                 )
                 self.assertEqual(evaluation["run"], f"evaluation_{evaluation_set}")
+                self.assertEqual(evaluation["starting_turn"], start)
+                self.assertEqual(evaluation["ending_turn"], start + 2)
+                self.assertEqual(evaluation["turn_count"], 3)
 
+            trajectory = action_limited_trajectory()
+            trajectory.turn_numbers = (8, 8)
+            trajectory.terminal_turn = False
             timeout = runner._trajectory_row(
-                action_limited_trajectory(),
+                trajectory,
                 StateDescriptor(VALIDATION_STATE, None, 1, 3, 1, "early"),
                 runner.config.stages[0],
                 "training_timeout",
@@ -1150,6 +1183,9 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertEqual(timeout["run"], "training_early")
             self.assertEqual(timeout["completion_reason"], "action_limit")
+            self.assertEqual(timeout["starting_turn"], 8)
+            self.assertEqual(timeout["ending_turn"], 8)
+            self.assertEqual(timeout["turn_count"], 0)
 
     def test_detailed_profiling_fields_are_written_only_when_enabled(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1190,6 +1226,8 @@ class CurriculumTrainingTests(unittest.TestCase):
                     row = {"game#": game_number, "run": "training_end", "play_seconds": "9.5"}
                     if profiled:
                         row.update(timing)
+                    if game_number == 2:
+                        row.update(starting_turn=8, ending_turn=9, turn_count=2)
                     runner._append_csv((row,))
 
                 append(2, profiled=False)
@@ -1214,6 +1252,10 @@ class CurriculumTrainingTests(unittest.TestCase):
                     self.assertEqual({field: row[field] for field in timing}, expected)
                 for game_number in "2345":
                     self.assertEqual(rows[game_number]["play_seconds"], "9.5")
+                self.assertEqual(rows["2"]["starting_turn"], "8")
+                self.assertEqual(rows["2"]["ending_turn"], "9")
+                self.assertEqual(rows["2"]["turn_count"], "2")
+                self.assertEqual(rows["3"]["turn_count"], "")
 
     def test_loop_control_timing_is_printed_only_with_detailed_profiling(self):
         class ZeroSubtimingTrainer(FakeTrainer):
