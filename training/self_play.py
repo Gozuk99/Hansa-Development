@@ -2249,9 +2249,9 @@ def loaded_normal_move_context(game, post_contexts):
         snapshot_owners = tuple(owner for owner, _shape in route_snapshot)
         if all(owner is player for owner in snapshot_owners):
             completed_routes_before.add(route_index)
-        movable_pieces_at_start += sum(owner is player for owner in snapshot_owners)
         post_index = route.posts.index(post)
         owner, shape = route_snapshot[post_index]
+        movable_pieces_at_start += int(owner is player)
         if owner is player and not post.is_owned():
             origin_posts.append(post)
             origin_pieces.append((post, owner, shape))
@@ -2450,10 +2450,18 @@ def move_route_focus_reward(rewarded_routes, destination_counts):
     )
 
 
+def _is_paid_route_claim(action, phase):
+    """Identify paid Claims, including the free Additional Trading Post setup's follow-up."""
+    return isinstance(action, RouteInteraction) and phase in (
+        TurnPhase.ACTIONS,
+        TurnPhase.PLACE_ADJACENT_ROUTE,
+    )
+
+
 def clear_move_route_focus_after_claim(rewarded_routes, action, turn_phase):
     """Make a claimed route eligible for a later Move-focus reward."""
     rewarded = set(rewarded_routes)
-    if turn_phase is TurnPhase.ACTIONS and isinstance(action, RouteInteraction):
+    if _is_paid_route_claim(action, turn_phase):
         rewarded.discard(action.route_slot)
     return frozenset(rewarded)
 
@@ -2471,9 +2479,7 @@ def update_move_claim_combo(
         return frozenset(pending_routes), 0.0
     reward = (
         MOVE_CLAIM_COMBO_REWARD
-        if turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
-        and action.route_slot in pending_routes
+        if _is_paid_route_claim(action, turn_phase) and action.route_slot in pending_routes
         else 0.0
     )
     return frozenset(newly_completed_routes), float(reward)
@@ -2510,8 +2516,7 @@ def record_move_claim_reward_outcome(
     if reward:
         metrics.move_claim_reward_awarded += 1
     elif (
-        turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
+        _is_paid_route_claim(action, turn_phase)
         and action.route_slot in blocked_already_claimable_routes
     ):
         metrics.move_claim_reward_blocked_already_claimable += 1
@@ -2535,9 +2540,7 @@ def update_single_piece_move_claim_routes(
 ):
     """Track whether the next paid claim converts a route created by a one-piece Move."""
     converted = bool(
-        turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
-        and action.route_slot in pending_routes
+        _is_paid_route_claim(action, turn_phase) and action.route_slot in pending_routes
     )
     next_routes = (
         frozenset(newly_completed_routes)
@@ -2554,7 +2557,7 @@ def _office_count(game, player):
 
 
 def _office_count_before_claim(game, player, action, phase):
-    if phase is TurnPhase.ACTIONS and isinstance(action, RouteInteraction):
+    if _is_paid_route_claim(action, phase):
         return _office_count(game, player)
     return None
 
@@ -2571,11 +2574,7 @@ def pointless_route_claim_penalty(
     route_had_permanent_marker,
 ):
     """Penalize a paid route claim that gives its player no useful outcome."""
-    if (
-        turn_phase is not TurnPhase.ACTIONS
-        or not isinstance(action, RouteInteraction)
-        or not action_was_spent
-    ):
+    if not _is_paid_route_claim(action, turn_phase) or not action_was_spent:
         return 0.0
     gained_outcome = any(
         (
@@ -2623,7 +2622,7 @@ def apply_opponent_route_score_penalty(
     projected_reward_deltas,
 ):
     """Charge the acting player for opponents' net projected gains from a route claim."""
-    if turn_phase is not TurnPhase.ACTIONS or not isinstance(action, RouteInteraction):
+    if not _is_paid_route_claim(action, turn_phase):
         return tuple(reward_deltas)
     opponent_reward = sum(
         max(reward, 0)
@@ -2637,7 +2636,7 @@ def apply_opponent_route_score_penalty(
 
 def apply_route_completion_reward(reward_deltas, *, action, turn_phase, acting_player_index):
     """Give a small incentive for completing a route before opponent-point costs."""
-    if turn_phase is not TurnPhase.ACTIONS or not isinstance(action, RouteInteraction):
+    if not _is_paid_route_claim(action, turn_phase):
         return tuple(reward_deltas)
     adjusted = list(reward_deltas)
     adjusted[acting_player_index] += ROUTE_COMPLETION_REWARD
@@ -4573,6 +4572,8 @@ class SelfPlayTrainer:
                     movement_capacity = acting_player.book
                     pieces_moved = move_pieces_picked_up
                     actions_remaining_before = acting_player.actions_remaining
+                    paid_actions_before = acting_player.paid_actions_spent_this_turn
+                    keys_index_before = acting_player.keys_index
                     move_placement_route = None
                     move_placement_post = None
                     movement_destination_routes = frozenset()
@@ -4731,9 +4732,9 @@ class SelfPlayTrainer:
                         opening_upgrades[upgrade_attempt.seat] = (len(decisions), upgrade_attempt)
 
                     if move_tracking_active:
-                        move_pieces_picked_up = max(
-                            move_pieces_picked_up, len(acting_player.holding_pieces)
-                        )
+                        # Interleaved pickup/placement can reduce the held count
+                        # without reducing the number of pickups used by the Move.
+                        move_pieces_picked_up = len(move_origin_pieces)
                     if move_placement_post is not None and move_placement_post.is_owned():
                         move_destination_posts.append(move_placement_post)
                     if detailed_profiling:
@@ -4792,9 +4793,14 @@ class SelfPlayTrainer:
                     adjusted = list(player_reward_deltas)
                     adjusted[observation.observer_index] += intermediate_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                if office_count_before is not None and (
-                    acting_player.actions_remaining < actions_remaining_before
-                ):
+                # A paid Actions upgrade can grant a new action immediately, leaving
+                # the remaining count unchanged. Only a normal route claim can use
+                # its authoritative paid counter here; other workflow rules stay unchanged.
+                action_was_spent = acting_player.actions_remaining < actions_remaining_before or (
+                    office_count_before is not None
+                    and acting_player.paid_actions_spent_this_turn == paid_actions_before + 1
+                )
+                if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
                     )
@@ -4803,7 +4809,10 @@ class SelfPlayTrainer:
                         turn_phase=action_phase,
                         action_was_spent=True,
                         gained_office=_office_count(game, acting_player) > office_count_before,
-                        gained_upgrade=abilities_after != abilities_before,
+                        gained_upgrade=(
+                            abilities_after != abilities_before
+                            or acting_player.keys_index > keys_index_before
+                        ),
                         gained_marker=bonus_marker_count_after > bonus_marker_count_before,
                         gained_points=(
                             acting_player.score > score_before
@@ -4825,7 +4834,6 @@ class SelfPlayTrainer:
                     and not game.waiting_for_bm_move_any_2
                     and not acting_player.holding_pieces
                 )
-                action_was_spent = acting_player.actions_remaining < actions_remaining_before
                 repeated_move_penalty = 0.0
                 no_change_penalty = 0.0
                 no_change_type = None
@@ -4850,11 +4858,17 @@ class SelfPlayTrainer:
                         no_change_penalty,
                         normal_move_selections,
                     )
-                    single_piece_utilization_role = single_piece_move_utilization_target(
-                        pieces_moved,
-                        immediate_q_undo=immediate_q_undo,
-                        legal_pickups_at_start=normal_move_legal_pickups_at_start,
-                    )
+                    # A loaded Move may only contain the placement suffix: its
+                    # original pickup is not a decision in this trajectory.
+                    if (
+                        normal_move_selections
+                        and normal_move_selections[0].role == "initial_pickup"
+                    ):
+                        single_piece_utilization_role = single_piece_move_utilization_target(
+                            pieces_moved,
+                            immediate_q_undo=immediate_q_undo,
+                            legal_pickups_at_start=normal_move_legal_pickups_at_start,
+                        )
                     if (
                         no_change_type == "exact_restoration"
                         and undo_initial_decision_index is not None
@@ -5079,8 +5093,7 @@ class SelfPlayTrainer:
                     else:
                         claimed_route = (
                             action.route_slot
-                            if action_phase is TurnPhase.ACTIONS
-                            and isinstance(action, RouteInteraction)
+                            if _is_paid_route_claim(action, action_phase)
                             else None
                         )
                         for workflow_id in credited_movement_workflows(
