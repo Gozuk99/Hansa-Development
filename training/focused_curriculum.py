@@ -2,13 +2,14 @@
 
 from contextlib import redirect_stdout
 from copy import deepcopy
+from dataclasses import replace
 from io import StringIO
 import json
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import move_workflow_exploration_categories
 from game.persistence import save_game
-from game.structured_actions import PostInteraction
+from game.structured_actions import PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from tools.generate_move_claim_early import board_fingerprint
 from training.balanced_curriculum import (
@@ -28,10 +29,12 @@ from training.focused_plan import (
 from training.focused_states import generate_focused_start
 from training.practice_overlap import verified_holdout
 from training.self_play import (
+    _office_count,
     _post_contexts_by_slot,
     apply_full_income_square_green_city_policy,
     loaded_normal_move_context,
     move1_scaffold_action_mask,
+    pointless_route_claim_penalty,
     training_action_mask,
     training_move_scaffold_action_families,
 )
@@ -45,12 +48,58 @@ def _policy_identity(config, curriculum_config):
         "move_general_stock_threshold": config.move_general_stock_threshold,
         "curriculum_seed": curriculum_config.seed,
         "retry_limit": curriculum_config.retry_limit,
+        "require_useful_claim_witness": True,
     }
 
 
+def _useful_focused_claim(game, action):
+    """Prove a paid claim's immediate useful result with the collector's outcome test."""
+    if game.turn_phase is not TurnPhase.ACTIONS or not isinstance(action, RouteInteraction):
+        return False
+    trial = deepcopy(game)
+    player = trial.current_player
+    seat = trial.current_player_index
+    before_paid = player.paid_actions_spent_this_turn
+    before_offices = _office_count(trial, player)
+    before_abilities = (
+        player.keys_index,
+        player.actions_index,
+        player.book,
+        player.bank,
+        player.privilege,
+    )
+    before_markers = len(player.bonus_markers) + len(player.used_bonus_markers)
+    before_score = player.score
+    before_projected = trial.projected_scores()[seat]
+    trial.apply_structured_action(action)
+    if player.paid_actions_spent_this_turn != before_paid + 1:
+        return False
+    after_abilities = (
+        player.keys_index,
+        player.actions_index,
+        player.book,
+        player.bank,
+        player.privilege,
+    )
+    return not pointless_route_claim_penalty(
+        action=action,
+        turn_phase=TurnPhase.ACTIONS,
+        action_was_spent=True,
+        gained_office=_office_count(trial, player) > before_offices,
+        gained_upgrade=after_abilities != before_abilities,
+        gained_marker=len(player.bonus_markers) + len(player.used_bonus_markers) > before_markers,
+        gained_points=player.score > before_score
+        or trial.projected_scores()[seat] > before_projected,
+        # A permanent marker may promise a future choice; the focused witness
+        # must actually demonstrate a useful outcome, not just its presence.
+        route_had_permanent_marker=False,
+    )
+
+
 def verify_focused_policy(start, config):
-    """Witnesses must remain visible under the real training filters, not just rules."""
-    for trace in (start.proof, start.alternate_proof):
+    """Return a policy-visible witness that proves a genuinely useful claim."""
+    verified_primary = []
+    for trace_number, trace in enumerate((start.proof, start.alternate_proof)):
         if not trace:
             continue
         game = deepcopy(start.game)
@@ -85,6 +134,26 @@ def verify_focused_policy(start, config):
                     evaluation=False,
                 )
                 mask = move1_scaffold_action_mask(mask, pickups, placements)
+            if trace_number == 0 and step == len(trace) - 1:
+                target = DEFAULT_ACTION_CODEC.decode(index)
+                if not isinstance(target, RouteInteraction):
+                    raise StateGenerationError("Focused primary witness must finish with a Claim")
+                choices = (target,)
+                if not start.label.startswith("upgrade_"):
+                    choices += tuple(
+                        action
+                        for action in game.get_legal_actions()
+                        if isinstance(action, RouteInteraction)
+                        and action.route_slot == target.route_slot
+                        and action != target
+                    )
+                for action in choices:
+                    candidate = DEFAULT_ACTION_CODEC.encode(action)
+                    if bool(mask[candidate]) and _useful_focused_claim(game, action):
+                        index = candidate
+                        break
+                else:
+                    raise StateGenerationError("Focused witness has no policy-visible useful Claim")
             if not bool(mask[index]):
                 raise StateGenerationError("Focused witness is hidden by the current training mask")
             if (
@@ -98,6 +167,11 @@ def verify_focused_policy(start, config):
                 if isinstance(action, PostInteraction):
                     placement_begun |= not game.post_context(action.post_slot)[1].is_owned()
             game.apply_ai_action(index)
+            if trace_number == 0:
+                verified_primary.append(index)
+    if not verified_primary:
+        raise StateGenerationError("Focused witness has no primary trace")
+    return replace(start, proof=tuple(verified_primary))
 
 
 class FocusedCurriculumRunner(BalancedCurriculumRunner):
@@ -208,7 +282,7 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
         with redirect_stdout(StringIO()):
             move_profile = _PROFILE_BY_NAME[("mid", "late", "end")[slot.occurrence % 3]]
             start = generate_focused_start(slot, setup_seed, move_profile=move_profile)
-            verify_focused_policy(start, self.trainer.config)
+            start = verify_focused_policy(start, self.trainer.config)
         game = start.game
         self._verify_seed_window(setup_seed, game.seed)
         self._verify_origin(game.map_num, len(game.players), game.seed)

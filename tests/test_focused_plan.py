@@ -28,13 +28,25 @@ class FocusedPlanTests(unittest.TestCase):
 
     def test_each_stratum_rotates_only_supported_families(self):
         for board, seats in CONFIGURATIONS:
-            slots = [focused_slot(124, i) for i in range(108) if i % 2]
+            slots = [focused_slot(124, i) for i in range(216) if i % 2]
             actual = [s.family for s in slots if (s.map_num, s.player_count) == (board, seats)]
-            expected = {"early_upgrade", "move_to_claim"}
+            expected = {"early_upgrade", "move_to_claim", "network_keys"}
             if board == 3:
                 expected.add("regional_move_to_claim")
             for offset in range(0, len(actual), len(expected)):
                 self.assertEqual(set(actual[offset : offset + len(expected)]), expected)
+
+    def test_keys_occurrences_rotate_all_network_sizes_in_every_stratum(self):
+        slots = [focused_slot(124, i) for i in range(288) if i % 2]
+        for board, seats in CONFIGURATIONS:
+            occurrences = [
+                s.occurrence
+                for s in slots
+                if (s.map_num, s.player_count, s.family) == (board, seats, "network_keys")
+            ]
+            self.assertGreaterEqual(len(occurrences), 4)
+            self.assertEqual(occurrences, list(range(len(occurrences))))
+            self.assertEqual({occurrence % 4 for occurrence in occurrences[:4]}, {0, 1, 2, 3})
 
     def test_retry_windows_are_disjoint_and_cursor_reproducible(self):
         generated = [focused_seed(i, retry, 5) for i in range(50, 60) for retry in range(6)]
@@ -56,6 +68,7 @@ class FocusedPlanTests(unittest.TestCase):
         self.assertEqual(focused_resume_origin(metadata, 1500, "original", policy), 1000)
         for invalid in (
             {**metadata, "focused_profile": "wrong"},
+            {**metadata, "focused_profile": "generated_focus_v1"},
             {**metadata, "focused_origin_generation": 1001},
             {**metadata, "focused_holdout_id": "changed"},
             {**metadata, "focused_policy": {"full_income_square_green_city": False}},
