@@ -486,18 +486,14 @@ game rather than training on the eval game.
 
 ### Collect and retire close calls
 
-Run the close-call finder on trusted, explicitly selected local snapshots from
-games that were not used for eval. Use `--trusted-non-eval-practice` to collect
-close calls into the practice folders. Review-only evaluation records are not
-accepted by that mode. Run `python tools/capture_close_calls.py --help` for its
-model, engine revision, and score-gap options.
-
-The report separates files not opened because of `--max-inputs`
-(`inputs_skipped_at_input_limit`) from files validated but skipped when
-`--max-states` was reached (`loaded_inputs_skipped_at_save_limit`).
-`examined` counts positions checked for eligibility and repeats;
-`positions_scored` counts only those sent to the model. `retired` counts
-already-retired close calls skipped without blocking the remaining inputs.
+Collect new difficult positions only from completed imported games you know
+were played entirely by humans. Use `--trusted-human-htn` and explicitly choose
+your mature model. Training/evaluation games and unverified native snapshots
+cannot create close calls; manual saved-position practice remains separate.
+See [Close-call capture and review](../docs/CLOSE_CALL_CAPTURE.md) for commands,
+provenance and limits. The collector scores the bounded set of late positions,
+saves smallest raw Q gaps first, and skips already-retired exact copies without
+blocking the remaining inputs.
 
 Preview which AI-found close-call positions have a clear top move under two
 models, without changing any files:
