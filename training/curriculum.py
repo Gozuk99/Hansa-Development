@@ -21,6 +21,13 @@ from types import SimpleNamespace
 import torch
 
 from ai.ai_model import MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
+from ai.observation_schema import (
+    LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
+    LEGACY_OBSERVATION_SIZE_V5,
+    OBSERVATION_SIZE,
+    observation_schema_metadata,
+    validate_model_observation_schema_metadata,
+)
 from game.persistence import save_game
 from tools.evaluation_suite import (
     ACTION_SEED_OFFSET,
@@ -599,7 +606,54 @@ def _rounded_seconds(value):
     return round(float(value), 2)
 
 
-def _validate_backup_artifacts(checkpoint_path, model_path):
+def _verify_playable_weights(training_weights, training_observation, model):
+    """Require the playable copy to match the completed training weights."""
+    model_weights = model.get("state_dict")
+    if (
+        not isinstance(training_weights, dict)
+        or not training_weights
+        or not isinstance(model_weights, dict)
+        or training_weights.keys() != model_weights.keys()
+    ):
+        raise ValueError("Completed backup has missing or mismatched playable model weights")
+    model_observation = {key: model.get(key) for key in observation_schema_metadata()}
+    validate_model_observation_schema_metadata(training_observation, "Training checkpoint")
+    validate_model_observation_schema_metadata(model_observation, "Playable model")
+    # The documented migration may convert only the training checkpoint from
+    # v5 to v6. Its old playable model is still the same zero-expanded model.
+    migrated_copy = training_observation == observation_schema_metadata() and model_observation == {
+        "observation_schema_version": 5,
+        "observation_size": LEGACY_OBSERVATION_SIZE_V5,
+        "observation_schema_fingerprint": LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
+    }
+    if training_observation != model_observation and not migrated_copy:
+        raise ValueError("Completed backup has mismatched playable observation schemas")
+    if migrated_copy and "layer1.weight" not in training_weights:
+        raise ValueError("Completed backup is missing the migrated playable input layer")
+    for name, trained in training_weights.items():
+        playable = model_weights[name]
+        if not isinstance(trained, torch.Tensor) or not isinstance(playable, torch.Tensor):
+            raise ValueError(f"Completed backup has invalid playable model tensor: {name}")
+        same_dtype = trained.dtype == playable.dtype
+        if migrated_copy and name == "layer1.weight":
+            matches = (
+                same_dtype
+                and trained.ndim == playable.ndim == 2
+                and trained.shape[0] == playable.shape[0]
+                and trained.shape[1] == OBSERVATION_SIZE
+                and playable.shape[1] == LEGACY_OBSERVATION_SIZE_V5
+                and torch.equal(trained[:, :LEGACY_OBSERVATION_SIZE_V5], playable)
+                and torch.count_nonzero(trained[:, LEGACY_OBSERVATION_SIZE_V5:]).item() == 0
+            )
+        else:
+            matches = (
+                same_dtype and trained.shape == playable.shape and torch.equal(trained, playable)
+            )
+        if not matches:
+            raise ValueError(f"Completed backup has mismatched playable model weights: {name}")
+
+
+def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=False):
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     if (
         not isinstance(checkpoint, dict)
@@ -609,6 +663,10 @@ def _validate_backup_artifacts(checkpoint_path, model_path):
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
     curriculum_state = checkpoint.get("curriculum_state")
+    if compare_playable:
+        training_weights = checkpoint.get("state_dict")
+        training_observation = {key: checkpoint.get(key) for key in observation_schema_metadata()}
+    # Keep only model tensors when comparing, not the large Adam optimizer state.
     del checkpoint
 
     model = torch.load(model_path, map_location="cpu", weights_only=True)
@@ -619,6 +677,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path):
         raise ValueError("Rolling backup contains an invalid model checkpoint format")
     if model.get("model_checkpoint_version") != MODEL_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
+    if compare_playable:
+        _verify_playable_weights(training_weights, training_observation, model)
     return curriculum_state
 
 
@@ -636,7 +696,9 @@ def verify_completed_backup(directory):
         if _file_sha256(directory / filename) != metadata.get(key):
             raise ValueError(f"Completed backup failed integrity verification: {filename}")
     state = _validate_backup_artifacts(
-        directory / "training_checkpoint.pth", directory / "hansa_nn_model.pth"
+        directory / "training_checkpoint.pth",
+        directory / "hansa_nn_model.pth",
+        compare_playable=True,
     )
     if (
         not isinstance(state, dict)
@@ -903,15 +965,68 @@ class CurriculumRunner:
             shutil.rmtree(expired)
         return final_directory
 
-    def _evaluation_game_count(self):
+    def _active_evaluation_entries(self):
         manifest_path = self.evaluation_suite_directory / "manifest.json"
         if not manifest_path.is_file():
-            return self.config.evaluation_games_per_batch
+            return None
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return sum(
-            item.get("evaluation_set", "mid_late_end") in ACTIVE_EVALUATION_SETS
+        if not isinstance(manifest, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("evaluation_set", "mid_late_end"), str)
             for item in manifest
-        )
+        ):
+            raise CurriculumRunError(f"Invalid evaluation manifest: {manifest_path}")
+        entries = [
+            item
+            for item in manifest
+            if item.get("evaluation_set", "mid_late_end") in ACTIVE_EVALUATION_SETS
+        ]
+        if not entries:
+            raise CurriculumRunError(
+                f"No active evaluation positions in {manifest_path}; "
+                "training requires an evaluation after every batch"
+            )
+        for entry in entries:
+            # Validate the fields used to construct fixed StateDescriptors before
+            # recording any learner updates, without reading each saved board.
+            required_strings = ("save_file", "metadata_file")
+            required_ints = ("map_num", "player_count", "seed")
+            version = entry.get("suite_version", 1)
+            if (
+                any(
+                    not isinstance(entry.get(key), str) or not entry[key]
+                    for key in required_strings
+                )
+                or any(type(entry.get(key)) is not int for key in required_ints)
+                or (entry["map_num"], entry["player_count"]) not in EVALUATION_CONFIGURATIONS
+                or not (
+                    (type(version) is int and version > 0)
+                    or (isinstance(version, str) and version.isdecimal() and int(version) > 0)
+                )
+                or any(
+                    not isinstance(entry.get(key, []), list)
+                    or any(type(value) is not int for value in entry.get(key, []))
+                    for key in ("starting_score_by_seat", "starting_development_by_seat")
+                )
+                or any(
+                    entry.get(key) is not None and type(entry[key]) is not bool
+                    for key in (
+                        "mission_cards",
+                        "emperors_favour",
+                        "promo_markers",
+                        "immediate_finish",
+                    )
+                )
+                or any(
+                    entry.get(key) is not None and not isinstance(entry[key], str)
+                    for key in ("scenario", "bonus_marker_setup")
+                )
+            ):
+                raise CurriculumRunError(f"Invalid active evaluation entry in {manifest_path}")
+        return entries
+
+    def _evaluation_game_count(self):
+        manifest = self._active_evaluation_entries()
+        return self.config.evaluation_games_per_batch if manifest is None else len(manifest)
 
     def _configuration_signature(
         self,
@@ -1734,13 +1849,8 @@ class CurriculumRunner:
         trainer_config = self.trainer.config
         try:
             manifest_path = self.evaluation_suite_directory / "manifest.json"
-            if manifest_path.is_file():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                manifest = [
-                    item
-                    for item in manifest
-                    if item.get("evaluation_set", "mid_late_end") in ACTIVE_EVALUATION_SETS
-                ]
+            manifest = self._active_evaluation_entries()
+            if manifest is not None:
                 evaluation_set_sizes = {}
                 for item in manifest:
                     evaluation_set = item.get("evaluation_set", "mid_late_end")
