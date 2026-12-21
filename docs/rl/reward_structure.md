@@ -2,17 +2,17 @@
 
 ## Decision
 
-Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions, capped at four non-overlapping representative updates and 1,024 sampled decisions per game. Penalized no-replacement-route failures and action-limit trajectories also train; an action-limit trajectory keeps its genuine rewards and penalties but receives no invented terminal reward. Evaluation games never update the model.
+Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions, capped at four non-overlapping representative updates and 1,024 sampled decisions per game. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
 
 Representative sampling keeps every pickup and placement from a selected normal
-Move or permanent Move Any 2 workflow together. A movement penalty is still
-recorded only once when the workflow completes. Objectively pointless movement
-workflows receive a local negative target instead of inheriting terminal credit;
-grouping keeps every interaction that produced that outcome in the same sample.
-Paid normal-Move workflows also begin without terminal credit. They regain it
-only when the next non-Move paid action claims a route completed by their
+Move or permanent Move Any 2 workflow together. Grouping keeps every interaction
+that produced the outcome in the same sample. An undo of a paid normal Move
+does not itself give the entire Move a negative training target; it is recorded,
+and a separate final-placement preference can teach a different finish.
+Paid normal-Move workflows begin without terminal credit. They regain it only
+when the next non-Move paid action claims a route completed by their
 uninterrupted same-turn Move chain, and only for workflows that contributed to
-that route. Permanent Move Any 2 is unaffected.
+that route. Permanent Move Any 2 does not use this terminal-credit restriction.
 
 Authoritative projected scoring provides the main reward signal. A smaller set of
 explicit training-only rewards and penalties supplements it where score changes
@@ -151,7 +151,8 @@ The current trainer also applies these deliberately shaped signals:
 - `+250` for an intermediate Privilege, Book, Actions, or Bank upgrade, except
   the first Actions upgrade receives `+400`;
 - a hard local `-500` target on normal-Move initiation when only one piece can
-  legally be picked up. When another pickup remains after the first pickup,
+  legally be picked up, except for an immediate undo. When another pickup
+  remains after the first pickup,
   premature placements instead participate in a semantic-family ranking loss:
   every semantic remaining pickup is trained toward at least `1.0` Q above
   every semantic premature placement, with auxiliary weight `1.00`. This rule
@@ -164,16 +165,25 @@ The current trainer also applies these deliberately shaped signals:
   Book permits at least four. These adjustments modify only the offending
   Move's calculated return and do not enter the reward stream for earlier
   decisions;
-- a local `-1,000` target for a normal Move or permanent Move Any 2 workflow
-  that leaves every affected post with the same owner and shape as before, or
-  merely rearranges the same owner/shape totals among equivalent posts of one
-  non-maritime route. Maritime posts remain distinct;
+- an undo of a paid normal Move (restoring the same owners and shapes, or
+  rearranging equivalent non-maritime posts without changing their owner/shape
+  totals) is recorded but does not itself replace the normal future-reward
+  target. Maritime posts remain distinct. During training, the selected final
+  placement participates in a separate preference loss only if one piece
+  remains in hand, no legal additional pickup remains, and a legal
+  non-restoring placement is available. The best non-restoring finish is
+  trained toward at least `1.0` Q above the selected restoration, with
+  auxiliary weight `0.25`. This is not a reward, does not punish earlier
+  pickups, and is skipped when the final placement has no such alternative;
+- a local `-1,000` target for a permanent Move Any 2 workflow that restores
+  the same owners and shapes or equivalent non-maritime posts;
 - a local `-1,500` target for the third and every subsequent consecutive
   completed normal Move. A different normal action or a new turn resets the
-  sequence; and
+  sequence;
 - a local `-500` target for every normal Move workflow in a completed turn when
   the player spent at least two actions and every paid action was Move. Any
-  other paid action prevents this whole-turn penalty; and
+  other paid action prevents this whole-turn penalty. This and the consecutive
+  Move penalties still apply to undoing normal Moves; and
 - `-500` for the player responsible for leaving no legal route on which to place
   a required replacement bonus marker.
 
@@ -193,8 +203,9 @@ Normal decisions retain their immediate and terminal rewards. A losing player
 keeps legitimate reward from the final decision even though their terminal
 reward is zero. Paid normal-Move workflows retain their immediate and later
 non-terminal rewards but receive terminal credit only through the immediate
-Move-to-claim chain described above. Explicitly identified pointless movement
-patterns instead use their local negative training target.
+Move-to-claim chain described above. Undoing a paid Move can still inherit
+later non-terminal rewards unless an independent local target applies.
+Permanent Move Any 2 restoration retains its negative local target.
 
 ## Per-Decision Credit Assignment
 

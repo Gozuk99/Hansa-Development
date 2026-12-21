@@ -92,24 +92,39 @@ Existing lineage tooling already discovers and hashes archived models,
 mirrors seats on fixed starts, offers T0 and T5 separately, and records wins,
 scores, timeouts, and failure reasons. The fixed v11 suite and replay records
 are useful for monitoring. The paired report already gives score-based
-normalized midranks and paired per-seat score margins from saved lineage
-rows; it does not reconstruct rules-based finishing placement or compute
-uncertainty. For a separately prepared holdout, invoke it with
+normalized midranks, paired per-seat score margins and official winner credit
+from saved lineage rows. New runs can report recorded player turns from
+verified pair receipts; older turns remain unknown. It does not reconstruct
+rules-based finishing placement or compute uncertainty. For a separately
+prepared holdout, invoke it with
 `--holdout-manifest PATH` to verify the lineage suite fingerprint, the nine
 map/player-count combinations, v11 seed/save disjointness, and completed
 mirrors. This checks coverage of the registered manifest, not sample size,
 prior training exposure, or model promotion.
 
-With the lineage evaluator, failed attempts from the standard fixed evaluation
-are kept under `standard_failures/<model>/` in the run folder. Head-to-head
-attempts are kept separately. These records can include retries that later
-succeeded; an empty folder does not prove there were no failures. An unfinished
-standard game is not included in the model summary.
+With the current lineage evaluator, standard fixed evaluation uses the
+curriculum's retry rules. Failed attempt diagnostics are kept under
+`standard_failures/<model>/` in the run folder. Fresh interaction-limit rows
+are retained as unfinished: the model summary excludes them from win rates,
+but includes their recorded interactions and timeout counts. Repeated failures
+that produce no row are not in these row-based totals.
+
+Head-to-head evaluation keeps failed-attempt files in
+`head_to_head_failures/attempt-*/attempt.json`, with a last-board save when
+possible. Dead ends and missing replacement routes retry both mirrors on the
+same board with a new action seed. Interaction-limit rows are retained as
+unfinished; the pair does not count toward the completed-pair performance
+metrics. Other engine exceptions, including rejected actions, abort rather
+than retrying. The CLI counts captured failed attempts by reason, including
+earlier retries that later succeeded. An empty or unreadable diagnostics folder
+does not establish that all games completed without errors. These retries and
+counts are monitoring behavior, not evidence that the proposed promotion
+protocol above was satisfied.
 
 [#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
 still needs a registered holdout run and independent baseline, rules-based
-placement and paired uncertainty reporting, per-seat/regression views,
-turn and meaningful-progress/repetition telemetry, comprehensive provenance,
+placement and paired uncertainty reporting, richer regression views,
+meaningful-progress/repetition telemetry, comprehensive provenance,
 and an owner-approved champion process. The interaction cap and evaluator
 diagnostics are not proof that all of those requirements are implemented.
 
