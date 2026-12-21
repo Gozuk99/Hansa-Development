@@ -25,9 +25,12 @@ from training.curriculum import (  # noqa: E402
     PromotionCriteria,
     verify_completed_backup,
 )
+from training.focused_curriculum import FocusedCurriculumRunner  # noqa: E402
+from training.focused_plan import FOCUSED_BATCH_SIZE  # noqa: E402
 from training.isolated_outputs import require_isolated_outputs  # noqa: E402
 from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
+from training.practice_positions import PRACTICE_ROOT  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
 
 DEFAULT_DIRECTORY = ROOT / "training_output/curriculum"
@@ -116,6 +119,16 @@ def parse_args(argv=None):
         help="Original completed backup for verifying a new undo-learning experiment copy",
     )
     parser.add_argument(
+        "--focused-curriculum",
+        action="store_true",
+        help="Train on 250 normal and 250 freshly generated focused positions per batch",
+    )
+    parser.add_argument(
+        "--focused-backup",
+        type=Path,
+        help="Original verified completed backup for a new focused curriculum copy",
+    )
+    parser.add_argument(
         "--mixed-positions",
         type=Path,
         help="JSON list of 125 managed practice files for an isolated 250/250 run",
@@ -200,9 +213,11 @@ def _same_output(left, right):
         return False
 
 
-def _require_opening_output_copies(paths):
+def _require_opening_output_copies(paths, *, read_only_roots=()):
     try:
-        require_isolated_outputs(paths, backup_root=DEFAULT_DIRECTORY.parent / "backups")
+        require_isolated_outputs(
+            paths, backup_root=DEFAULT_DIRECTORY.parent / "backups", read_only_roots=read_only_roots
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from error
 
@@ -278,6 +293,8 @@ def _mixed_experiment(args):
             args.opening_backup,
             args.learn_avoidable_move_undos,
             args.undo_backup,
+            args.focused_curriculum,
+            args.focused_backup,
             args.opening_upgrade_bonus,
             args.shadow_filter_audit,
             args.full_income_square_green_city,
@@ -352,6 +369,23 @@ def main(argv=None):
         raise SystemExit("Undo learning requires a separate existing checkpoint copy.")
     if args.undo_backup is not None and not args.learn_avoidable_move_undos:
         raise SystemExit("--undo-backup requires --learn-avoidable-move-undos.")
+    if args.focused_backup is not None and not args.focused_curriculum:
+        raise SystemExit("--focused-backup requires --focused-curriculum.")
+    if args.focused_curriculum:
+        if default_run or not checkpoint.is_file():
+            raise SystemExit("Focused curriculum requires a separate existing checkpoint copy.")
+        if args.iterations != FOCUSED_BATCH_SIZE:
+            raise SystemExit("Focused curriculum requires exactly 500 training games per batch.")
+        if any(
+            (
+                args.learn_avoidable_move_undos,
+                args.undo_backup,
+                args.learn_opening_placement,
+                args.opening_backup,
+                args.opening_upgrade_bonus,
+            )
+        ):
+            raise SystemExit("Keep focused curriculum separate from undo and opening experiments.")
     model_path_omitted = args.playable_model is None
     if default_run:
         args.playable_model = args.playable_model or DEFAULT_PLAYABLE_MODEL
@@ -399,6 +433,15 @@ def main(argv=None):
     )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
+    if args.focused_curriculum:
+        protected = (DEFAULT_EVALUATION_SUITE, args.evaluation_suite, PRACTICE_ROOT)
+        if args.focused_backup is not None:
+            protected += (args.focused_backup,)
+        _require_opening_output_copies(opening_outputs, read_only_roots=protected)
+        if not args.playable_model.is_file() or not args.csv.is_file():
+            raise SystemExit(
+                "Focused curriculum requires the experiment's playable model and results."
+            )
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
             f"Copy results.csv from the same completed batch to {args.csv}, "
@@ -414,8 +457,29 @@ def main(argv=None):
         _verify_opening_backup_copy(
             args.undo_backup, (args.checkpoint, args.playable_model, args.csv), experiment="undo"
         )
+    if args.focused_backup is not None:
+        _verify_opening_backup_copy(
+            args.focused_backup,
+            (args.checkpoint, args.playable_model, args.csv),
+            experiment="focused",
+        )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
+        focused_state = getattr(trainer, "curriculum_state", None) or {}
+        if "focused_profile" in focused_state and not args.focused_curriculum:
+            raise SystemExit("This checkpoint requires --focused-curriculum.")
+        if args.focused_curriculum:
+            if (
+                trainer.config.learn_avoidable_move_undos
+                or trainer.config.opening_placement_preference
+            ):
+                raise SystemExit(
+                    "Keep focused curriculum separate from undo and opening experiments."
+                )
+            if "focused_profile" not in focused_state and args.focused_backup is None:
+                raise SystemExit(
+                    "Pass --focused-backup pointing to the original completed backup folder."
+                )
         learn_undo = args.learn_avoidable_move_undos or trainer.config.learn_avoidable_move_undos
         if learn_undo:
             if default_run:
@@ -483,7 +547,8 @@ def main(argv=None):
         )
 
     config = _curriculum_config(args)
-    runner = BalancedCurriculumRunner(
+    runner_type = FocusedCurriculumRunner if args.focused_curriculum else BalancedCurriculumRunner
+    runner = runner_type(
         trainer,
         config,
         checkpoint_path=args.checkpoint,
@@ -510,8 +575,12 @@ def main(argv=None):
         f"Training complete: {args.batch} batch(es), "
         f"{args.batch * args.iterations} learning game(s), and "
         f"evaluation suite after each batch.\n"
-        "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
-        "Zero-epsilon by maturity: "
+        + (
+            "Training mix: 250 normal generated games, 250 on-demand focused games.\n"
+            if args.focused_curriculum
+            else "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
+        )
+        + "Zero-epsilon by maturity: "
         + ", ".join(
             f"{maturity} {fraction * 100:g}%"
             for maturity, fraction in config.zero_epsilon_training_fractions
