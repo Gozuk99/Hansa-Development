@@ -29,6 +29,7 @@ from game.game_info import Game
 from game.game_runner import create_headless_game
 from game.game_actions import InvalidActionError
 from game.invariants import validate_game
+from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game
 from game.turn_state import TurnPhase
 from map_data.constants import MAX_POSTS
@@ -87,6 +88,7 @@ from training.self_play import (
     inverse_sqrt_rank_weights,
     is_immediate_one_piece_q_undo,
     intermediate_ability_upgrade_reward,
+    loaded_normal_move_context,
     mark_movement_workflow_target,
     move1_scaffold_action_mask,
     move_claim_eligible_routes,
@@ -3277,6 +3279,62 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(trajectory.decisions[0].immediate_reward, 150)
         self.assertEqual(trajectory.spent_action_count, 1)
 
+    def test_additional_trading_post_claim_keeps_normal_paid_claim_credit(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        for index in (98, 0, 576, 576, 576, 576, 1, 576, 3, 4, 5, 6):
+            game.apply_ai_action(index)
+            validate_game(game)
+
+        # The opponent controls Göttingen. A full-capacity Move creates a route,
+        # then the free marker opens a distinct paid additional-office claim.
+        player, opponent = game.players[:2]
+        route = game.selected_map.routes[31]
+        office = route.cities[0].offices[0]
+        self.assertIsNone(office.controller)
+        office.controller = opponent
+        office.owner_piece_shape = "square"
+        opponent.personal_supply_squares -= 1
+        game.selected_map.bonus_marker_pool.remove("PlaceAdjacent")
+        player.bonus_markers.append(BonusMarker("PlaceAdjacent", owner=player))
+        validate_game(game)
+
+        script = (0, 1, 99, 100, 600, 500)
+        trajectory = self._collect_scripted_reward_trace(game, script)
+        self.assertEqual(trajectory.spent_action_count, 2)
+        self.assertEqual(trajectory.move_action_count, 1)
+        self.assertEqual(trajectory.move_claim_conversions, 1)
+        self.assertEqual(trajectory.move_claim_reward_awarded, 1)
+        self.assertTrue(all(item.receives_terminal_credit for item in trajectory.decisions[:4]))
+        self.assertEqual(trajectory.decisions[-2].immediate_reward, 0)
+        # +100 projected actor, -100 opponent gain, +50 claim, +250 existing combo.
+        self.assertEqual(trajectory.decisions[-1].player_reward_deltas, (300, 100, 0))
+        self.assertEqual(trajectory.decisions[-1].immediate_reward, 300)
+
+    def test_replacement_marker_is_not_a_paid_route_claim(self):
+        action = RouteInteraction(4, 0)
+        phase = TurnPhase.REPLACE_BONUS_MARKERS
+        self.assertEqual(
+            apply_route_completion_reward(
+                (0, 100), action=action, turn_phase=phase, acting_player_index=0
+            ),
+            (0, 100),
+        )
+        self.assertEqual(
+            apply_opponent_route_score_penalty(
+                (0, 100),
+                action=action,
+                turn_phase=phase,
+                acting_player_index=0,
+                projected_reward_deltas=(0, 100),
+            ),
+            (0, 100),
+        )
+        self.assertEqual(
+            update_move_claim_combo((4,), action=action, turn_phase=phase, action_was_spent=True),
+            (frozenset(), 0.0),
+        )
+
     def test_actions_upgrade_counts_as_paid_move_claim_even_when_remaining_is_unchanged(self):
         game = create_headless_game(1, 3, seed=124)
         game.set_interactive_errors(False)
@@ -4392,6 +4450,91 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(trainer.progress.decisions, 0)
         self.assertEqual(trainer.progress.tier_games, {})
         self.assertEqual(trainer.progress.completed_games, 0)
+
+    def test_loaded_one_piece_move_counts_original_piece_once_and_skips_missing_pickup_target(self):
+        # The same one-piece opening on routes with two, three and four posts.
+        for pickup, route_length, destination in ((0, 3, 3), (3, 4, 0), (7, 2, 0)):
+            with self.subTest(route_length=route_length):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                for index in (pickup, 576, 576, 576, 576, 576, pickup):
+                    self.assertTrue(game.ai_action_mask()[index])
+                    game.apply_ai_action(index)
+                    validate_game(game)
+                self.assertIs(game.turn_phase, TurnPhase.MOVE_PIECES)
+                self.assertTrue(validate_loaded_game(game))
+                contexts = post_contexts_by_slot(game)
+                self.assertEqual(len(contexts[pickup][1].posts), route_length)
+                context = loaded_normal_move_context(game, contexts)
+                self.assertEqual(context.movable_pieces_at_start, 1)
+                self.assertEqual(len(context.origin_posts), 1)
+                self.assertTrue(game.ai_action_mask()[destination])
+
+                trainer = SelfPlayTrainer(
+                    model=TinyDualHead(),
+                    config=TrainingConfig(max_actions=1, disable_move_action=False),
+                )
+                scores = torch.zeros((1, ACTION_SPACE_SIZE))
+                selection = ActionSelection(destination, False, 1, int(sum(game.ai_action_mask())))
+                with (
+                    mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
+                    mock.patch.object(
+                        trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
+                    ),
+                    mock.patch.object(trainer, "_select_action", return_value=selection),
+                    mock.patch.object(trainer, "_select_workflow_action", return_value=selection),
+                    mock.patch("training.self_play.record_shadow_policy_metrics"),
+                    mock.patch.object(trainer.optimizer, "step") as update,
+                ):
+                    trajectory = trainer.collect_game(
+                        STATE, evaluation=True, capture_action_limit=True
+                    )
+                update.assert_not_called()
+                self.assertEqual(trajectory.action_trace, (destination,))
+                self.assertEqual(trajectory.completion_reason, "action_limit")
+                self.assertEqual(trajectory.move_action_count, 1)
+                self.assertEqual(trajectory.normal_move_movable_pieces_available_total, 1)
+                self.assertEqual(trajectory.normal_move_effective_capacity_total, 1)
+                self.assertEqual(trajectory.normal_move_pieces_moved_total, 1)
+                self.assertEqual(trajectory.normal_move_unused_capacity_total, 0)
+                self.assertEqual(trajectory.full_effective_capacity_moves, 1)
+                self.assertEqual(trajectory.move1_utilization_penalties_applied, 0)
+                self.assertIsNone(trajectory.decisions[0].local_training_target)
+
+    def test_interleaved_full_book_three_move_is_not_penalized_as_two_piece_move(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        player.perform_upgrade("Book")
+        self.assertEqual(player.book, 3)
+        contexts = post_contexts_by_slot(game)
+        for slot in (0, 1, 2):
+            contexts[slot][2].claim(player, "square")
+            player.general_stock_squares -= 1
+        validate_game(game)
+
+        # Two held at most, but three paid pickup events within one Move.
+        script = (0, 1, 3, 2, 4, 5)
+        replay = deepcopy(game)
+        held_counts = []
+        for index in script:
+            self.assertTrue(replay.ai_action_mask()[index])
+            replay.apply_ai_action(index)
+            validate_game(replay)
+            held_counts.append(len(replay.current_player.holding_pieces))
+        self.assertEqual(held_counts, [1, 2, 1, 2, 1, 0])
+        self.assertEqual(replay.current_player.paid_actions_spent_this_turn, 1)
+
+        trajectory = self._collect_scripted_reward_trace(game, script)
+        self.assertEqual(trajectory.move_action_count, 1)
+        self.assertEqual(trajectory.normal_move_effective_capacity_total, 3)
+        self.assertEqual(trajectory.normal_move_pieces_moved_total, 3)
+        self.assertEqual(trajectory.normal_move_unused_capacity_total, 0)
+        self.assertEqual(trajectory.full_effective_capacity_moves, 1)
+        self.assertEqual(trajectory.under_effective_capacity_moves, 0)
+        self.assertTrue(
+            all(decision.local_training_adjustment == 0 for decision in trajectory.decisions)
+        )
 
     def test_final_interaction_at_cap_is_only_a_timeout_when_unfinished(self):
         fixture = generate_near_term_win(14_000_042, max_attempts=2)
