@@ -153,6 +153,22 @@ def _select_fresh_optional_modules(rng, map_num):
     )
 
 
+def _optional_start_metadata(game, marker_setup):
+    """Report the actual optional modules and marker/tile state of the start."""
+    return {
+        "mission_cards_enabled": game.use_mission_cards,
+        "emperors_favour_enabled": game.use_emperors_favour,
+        "emperors_favour_tiles": tuple(game.tile_pool),
+        "bonus_marker_supply_mode": {
+            BonusMarkerSetup.DEFAULT: "standard",
+            BonusMarkerSetup.ALL_PROMOS: "full_promo",
+            BonusMarkerSetup.MIXED: "random_mix",
+        }[marker_setup],
+        "bonus_marker_draw_supply": tuple(game.selected_map.bonus_marker_pool),
+        "starting_bonus_marker_routes": starting_bonus_marker_routes(game),
+    }
+
+
 class BalancedCurriculumRunner(CurriculumRunner):
     """Keep every nine generated training positions balanced by map and player count."""
 
@@ -265,16 +281,7 @@ class BalancedCurriculumRunner(CurriculumRunner):
                 starting_position="",
                 starting_scores_by_seat=tuple(player.score for player in game.players),
                 starting_development_by_seat=tuple(0 for _player in game.players),
-                mission_cards_enabled=game.use_mission_cards,
-                emperors_favour_enabled=game.use_emperors_favour,
-                emperors_favour_tiles=tuple(game.tile_pool),
-                bonus_marker_supply_mode={
-                    BonusMarkerSetup.DEFAULT: "standard",
-                    BonusMarkerSetup.ALL_PROMOS: "full_promo",
-                    BonusMarkerSetup.MIXED: "random_mix",
-                }[marker_setup],
-                bonus_marker_draw_supply=tuple(game.selected_map.bonus_marker_pool),
-                starting_bonus_marker_routes=starting_bonus_marker_routes(game),
+                **_optional_start_metadata(game, marker_setup),
             )
             self._latest_descriptor = descriptor
             return descriptor
@@ -358,6 +365,7 @@ class BalancedCurriculumRunner(CurriculumRunner):
             None,
             getattr(generated, "starting_scores_by_seat", ()),
             getattr(generated, "starting_development_by_seat", ()),
+            **_optional_start_metadata(generated.game, marker_setup),
         )
         self._latest_descriptor = descriptor
         return descriptor

@@ -189,16 +189,30 @@ def _validate_map_graph(game, known_players, expected_map_type):
 def _validate_optional_modules(game, known_players):
     if game.use_mission_cards:
         _require(game.map_num == 1, "Mission Cards are only valid on map 1")
-        cards = [tuple(player.mission_card or ()) for player in game.players]
-        city_names = {city.name for city in game.selected_map.cities}
+        cards = [player.mission_card for player in game.players]
+        deck = game.selected_map.mission_cards
         _require(
-            all(len(card) == 3 for card in cards),
+            all(isinstance(card, (list, tuple)) and len(card) == 3 for card in cards),
             "each player must have one three-city Mission Card",
         )
-        _require(len(set(cards)) == len(cards), "Mission Cards assigned to players repeat")
+        _require(isinstance(deck, (list, tuple)), "Mission Card deck must be a collection")
+        city_names = {city.name for city in game.selected_map.cities}
+        all_cards = [*cards, *deck]
         _require(
-            all(set(card) <= city_names for card in cards),
-            "Mission Card references an unknown city",
+            all(
+                isinstance(card, (list, tuple))
+                and len(card) == 3
+                and all(isinstance(name, str) and name in city_names for name in card)
+                and len(set(card)) == 3
+                for card in all_cards
+            ),
+            "Mission Cards must contain three distinct known cities",
+        )
+        # Card identity is its city set, regardless of display or HTN mapping order.
+        expected = Counter(frozenset(card) for card in Map1.MISSION_CARDS)
+        _require(
+            Counter(frozenset(card) for card in all_cards) == expected,
+            "Mission Card deal and remaining deck do not match the nine distinct Base cards",
         )
     else:
         _require(
