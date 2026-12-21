@@ -94,9 +94,19 @@ scores, timeouts, and failure reasons. The fixed v11 suite and replay records
 are useful for monitoring. The paired report already gives score-based
 normalized midranks, paired per-seat score margins and official winner credit
 from saved lineage rows. New runs can report recorded player turns from
-verified pair receipts; older turns remain unknown. It does not reconstruct
-rules-based finishing placement or compute uncertainty. For a separately
-prepared holdout, invoke it with
+verified pair receipts; older turns remain unknown. The paired report gives a
+descriptive 95% percentile interval for current-model win share (4,000 resamples
+from a fixed local random seed). Resample whole completed mirrored pairs,
+grouping shared recorded state seeds within each map/player-count combination;
+retain the original combination weights and weight each sampled fixture
+equally within its combination. If any represented combination has fewer than
+two known seed clusters, or the resampling distribution is constant, the
+interval is unavailable. Plain reports describe
+available completed pairs only; distinct recorded seeds do not prove distinct
+board contents or independence. Incomplete registered holdouts suppress
+performance metrics and the interval. This is not a promotion decision or a
+guarantee of statistical power. The report does not reconstruct rules-based
+finishing placement. For a separately prepared holdout, invoke it with
 `--holdout-manifest PATH` to verify the lineage suite fingerprint, the nine
 map/player-count combinations, v11 seed/save disjointness, and completed
 mirrors. This checks coverage of the registered manifest, not sample size,
@@ -123,7 +133,7 @@ protocol above was satisfied.
 
 [#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
 still needs a registered holdout run and independent baseline, rules-based
-placement and paired uncertainty reporting, richer regression views,
+placement, richer regression views,
 meaningful-progress/repetition telemetry, comprehensive provenance,
 and an owner-approved champion process. The interaction cap and evaluator
 diagnostics are not proof that all of those requirements are implemented.

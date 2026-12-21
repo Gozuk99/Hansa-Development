@@ -66,6 +66,91 @@ class PairedEvaluationReportTests(unittest.TestCase):
         rows[1]["winner_players"] = "[2]"
         self.assertAlmostEqual(report(rows, "v9", "T0")["mean_current_win_share"], 5 / 6)
 
+    def test_win_share_interval_preserves_fixture_weights_and_row_order(self):
+        rows = []
+        for name, seed, board, win in (
+            ("a", 1, 1, True),
+            ("b", 2, 1, False),
+            ("c", 3, 2, True),
+            ("d", 4, 2, True),
+            ("e", 5, 2, True),
+        ):
+            pair = (
+                self.pair(name, [20, 4, 3], [3, 20, 4])
+                if win
+                else self.pair(name, [4, 20, 3], [20, 4, 3])
+            )
+            for row in pair:
+                row.update(state_seed=str(seed), map=str(board))
+            rows.extend(pair)
+        result = report(rows, "v9", "T0")
+        self.assertEqual(result["mean_current_win_share"], 0.8)
+        self.assertAlmostEqual(result["current_win_share_minus_neutral"], 0.3)
+        self.assertEqual(result["win_share_interval_basis"], "available_completed_pairs")
+        self.assertEqual(result["current_win_share_95_percent_interval"], [0.6, 1.0])
+        self.assertEqual(
+            report(rows[::-1], "v9", "T0")["current_win_share_95_percent_interval"],
+            result["current_win_share_95_percent_interval"],
+        )
+
+    def test_interval_rejects_insufficient_or_unknown_seed_clusters(self):
+        first = self.pair("a", [20, 4, 3], [3, 20, 4])
+        second = self.pair("b", [4, 20, 3], [20, 4, 3])
+        for seed in ("42", "", "unknown"):
+            for row in second:
+                row["state_seed"] = seed
+            self.assertIsNone(
+                report(first + second, "v9", "T0")["current_win_share_95_percent_interval"]
+            )
+        for row in second:
+            row["state_seed"] = "43"
+        incomplete = self.pair("c", [4, 20, 3], [20, 4, 3])
+        for row in incomplete:
+            row["state_seed"] = "44"
+        incomplete[1]["completion_reason"] = "action_limit"
+        self.assertEqual(
+            report(first + second + incomplete, "v9", "T0")[
+                "current_win_share_95_percent_interval"
+            ],
+            [0.0, 1.0],
+        )
+
+    def test_interval_resamples_shared_seed_as_one_cluster(self):
+        first = self.pair("a", [20, 4, 3], [3, 20, 4])
+        second = self.pair("b", [4, 20, 3], [20, 4, 3])
+        third = self.pair("c", [4, 20, 3], [20, 4, 3])
+        for row in third:
+            row["state_seed"] = "43"
+        rows = first + second + third
+        result = report(rows, "v9", "T0")
+        self.assertAlmostEqual(result["mean_current_win_share"], 1 / 3)
+        self.assertEqual(result["current_win_share_95_percent_interval"], [0.0, 0.5])
+        for row in third:
+            row["map"] = "2"
+        self.assertIsNone(report(rows, "v9", "T0")["current_win_share_95_percent_interval"])
+
+    def test_interval_unavailable_if_resampled_outcomes_are_constant(self):
+        first = self.pair("a", [20, 4, 3], [3, 20, 4])
+        second = self.pair("b", [20, 4, 3], [3, 20, 4])
+        for row in second:
+            row["state_seed"] = "43"
+        result = report(first + second, "v9", "T0")
+        self.assertEqual(result["mean_current_win_share"], 1.0)
+        self.assertIsNone(result["current_win_share_95_percent_interval"])
+
+    def test_interval_unavailable_for_uniform_fractional_credit_with_unequal_clusters(self):
+        rows = []
+        for seed, count in ((1, 1), (2, 5), (3, 10)):
+            for fixture in range(count):
+                pair = self.pair(f"{seed}-{fixture}", [12, 12, 12], [20, 4, 3])
+                pair[0]["winner_players"] = "[1, 2, 3]"
+                for row in pair:
+                    row["state_seed"] = str(seed)
+                rows.extend(pair)
+        result = report(rows, "v9", "T0")
+        self.assertAlmostEqual(result["mean_current_win_share"], 1 / 3)
+        self.assertIsNone(result["current_win_share_95_percent_interval"])
+
     def test_seat_breakdown_uses_verified_mirrors_and_shared_win_credit(self):
         complete = self.pair("tied", [12, 12, 12], [9, 21, 15])
         complete[0]["winner_players"] = "[1, 2, 3]"
@@ -551,6 +636,8 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(missing["missing_states"], ["fixture-50"])
         self.assertIsNone(missing["mean_score_margin_per_seat"])
         self.assertIsNone(missing["mean_current_win_share"])
+        self.assertIsNone(missing["current_win_share_95_percent_interval"])
+        self.assertEqual(missing["win_share_interval_basis"], "verified_holdout")
         for row in missing["by_seat_position"]:
             self.assertIsNone(row["mean_current_win_share"])
             self.assertIsNone(row["mean_archive_win_share"])
@@ -561,6 +648,7 @@ class PairedEvaluationReportTests(unittest.TestCase):
         self.assertEqual(breakdown[-1]["expected_pairs"], 1)
         self.assertEqual(breakdown[-1]["recorded_pairs"], 0)
         self.assertEqual(actual["mean_current_win_share"], 0.5)
+        self.assertIsNone(actual["current_win_share_95_percent_interval"])
         wrong_scenario = rows[:-1] + [{**rows[-1], "scenario": "wrong scenario"}]
         with self.assertRaisesRegex(ValueError, "does not match its holdout fixture"):
             report(wrong_scenario, "v9", "T0", expected=expected)

@@ -9,6 +9,8 @@ failed attempts. Timeout lengths are reported separately. Lengths are engine int
 not turns or paid actions. The report separates scores by map and player count,
 and compares both models at each seat position. Each complete mirror pair gives
 one result per model at every occupied seat; shared winners split win credit.
+The win-share interval resamples whole paired results, by map/player count,
+clustering shared state seeds. It is descriptive, not a promotion decision.
 Use --holdout-manifest to verify planned coverage,
 bind results to the lineage suite fingerprint, check the writer's seat and retry
 seeds, and suppress metrics for an incomplete holdout. This checks disjointness
@@ -22,7 +24,9 @@ Example:
 import argparse
 import csv
 import json
+from math import isclose
 from pathlib import Path
+from random import Random
 from statistics import mean, median
 import sys
 
@@ -131,6 +135,40 @@ def _turn_summary(turns, *, show_statistics=True):
     }
 
 
+def _win_share_interval(strata):
+    """95% percentile interval for paired wins, resampling seed clusters."""
+    if not strata or any(len(clusters) < 2 or None in clusters for clusters in strata.values()):
+        return None
+    groups = [
+        [(sum(sorted(shares)), len(shares)) for _, shares in sorted(clusters.items())]
+        for _, clusters in sorted(strata.items())
+    ]
+    sizes = [sum(count for _, count in group) for group in groups]
+    total = sum(sizes)
+    rng = Random(0)
+    samples = []
+    for _ in range(4000):
+        weighted = 0.0
+        for group, size in zip(groups, sizes, strict=True):
+            drawn = rng.choices(group, k=len(group))
+            weighted += size * sum(wins for wins, _ in drawn) / sum(count for _, count in drawn)
+        samples.append(weighted / total)
+    samples.sort()
+    # A constant resampling distribution cannot support an uncertainty estimate.
+    if isclose(samples[0], samples[-1], rel_tol=0.0, abs_tol=1e-12):
+        return None
+    # Nearest-rank 2.5th and 97.5th percentiles of 4,000 draws.
+    tail = len(samples) // 40
+    return [samples[tail - 1], samples[-tail - 1]]
+
+
+def _seed_cluster(value):
+    try:
+        return int(value) if isinstance(value, str) or type(value) is int else None
+    except ValueError:
+        return None
+
+
 def report(rows, archive, mode, *, expected=None, turn_records=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
@@ -155,6 +193,7 @@ def report(rows, archive, mode, *, expected=None, turn_records=None):
     completed_lengths, timeout_lengths, win_shares = [], [], []
     completed_turns, timeout_turns = [], []
     groups = {}
+    win_share_clusters = {}
     seat_samples = {}
     by_reason = {("not_recorded",): missing} if missing else {}
     for entry in (expected or {}).values():
@@ -265,7 +304,10 @@ def report(rows, archive, mode, *, expected=None, turn_records=None):
         group["margins"].append(margin)
         margins.append(margin)
         ranks.append(mean(pair_ranks))
-        win_shares.append(mean(pair_win_shares))
+        win_share = mean(pair_win_shares)
+        win_shares.append(win_share)
+        cluster = _seed_cluster(pair[0]["state_seed"])
+        win_share_clusters.setdefault(key, {}).setdefault(cluster, []).append(win_share)
 
     eligible = bool(margins) and (expected is None or not (missing or incomplete))
     result = {
@@ -311,6 +353,13 @@ def report(rows, archive, mode, *, expected=None, turn_records=None):
             for seat, samples in sorted(seat_samples.items())
         ],
         "mean_current_win_share": mean(win_shares) if eligible else None,
+        "current_win_share_minus_neutral": mean(win_shares) - 0.5 if eligible else None,
+        "win_share_interval_basis": (
+            "verified_holdout" if expected is not None else "available_completed_pairs"
+        ),
+        "current_win_share_95_percent_interval": (
+            _win_share_interval(win_share_clusters) if eligible else None
+        ),
         "mean_score_margin_per_seat": mean(margins) if eligible else None,
         "mean_current_normalized_score_rank": mean(ranks) if eligible else None,
         "completed_pair_game_length": _length_summary(
