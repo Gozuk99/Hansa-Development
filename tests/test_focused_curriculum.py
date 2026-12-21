@@ -1,0 +1,205 @@
+from contextlib import redirect_stdout
+from copy import deepcopy
+import json
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.loaded_state_validation import validate_loaded_game
+from tools.generate_move_claim_early import board_fingerprint
+from training.balanced_curriculum import BalancedCurriculumRunner, _PROFILE_BY_NAME
+from training.focused_curriculum import (
+    FocusedCurriculumRunner,
+    _useful_focused_claim,
+    verify_focused_policy,
+)
+from training.focused_plan import FOCUSED_SEED_WINDOW, FocusedSlot, focused_seed
+from training.focused_states import generate_focused_start
+from training.self_play import TrainingConfig
+from training.targeted_state_generator import StateGenerationError
+
+
+class FocusedCurriculumTests(unittest.TestCase):
+    def test_generated_families_are_visible_under_live_training_policy(self):
+        cases = (
+            (1, 3, "early_upgrade", 0),
+            (2, 4, "move_to_claim", 0),
+            (1, 4, "move_to_claim", 1),
+            (3, 3, "regional_move_to_claim", 0),
+            (3, 5, "regional_move_to_claim", 3),
+        )
+        for board, seats, family, occurrence in cases:
+            with self.subTest(board=board, players=seats, family=family):
+                slot = FocusedSlot(0, True, board, seats, family, occurrence)
+                for seed in range(600_001, 600_007):
+                    try:
+                        with redirect_stdout(StringIO()):
+                            start = generate_focused_start(
+                                slot,
+                                seed,
+                                move_profile=_PROFILE_BY_NAME[
+                                    ("mid", "late", "end")[occurrence % 3]
+                                ],
+                            )
+                            verified = verify_focused_policy(
+                                start, TrainingConfig(full_income_square_green_city=True)
+                            )
+                            trial = deepcopy(start.game)
+                            for index in verified.proof[:-1]:
+                                trial.apply_ai_action(index)
+                            self.assertTrue(
+                                _useful_focused_claim(
+                                    trial, DEFAULT_ACTION_CODEC.decode(verified.proof[-1])
+                                )
+                            )
+                    except StateGenerationError:
+                        continue
+                    break
+                else:
+                    self.fail("No policy-visible focused witness in the bounded test seeds")
+
+    def test_keys_focus_counts_owned_offices_not_controlled_cities(self):
+        config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
+        for board in (1, 2, 3):
+            for seats in (3, 4, 5):
+                for position, size in enumerate((1, 2, 4, 8)):
+                    keys_index = (board + seats + position) % 4
+                    occurrence = position + 4 * keys_index
+                    slot = FocusedSlot(0, True, board, seats, "network_keys", occurrence)
+                    with self.subTest(board=board, seats=seats, size=size, track=keys_index):
+                        with redirect_stdout(StringIO()):
+                            start = generate_focused_start(slot, 600_001)
+                            fingerprint = board_fingerprint(start.game)
+                            verified = verify_focused_policy(start, config)
+                        game = start.game
+                        player = game.current_player
+                        self.assertEqual(verified.proof, start.proof)
+                        self.assertEqual(board_fingerprint(game), fingerprint)
+                        self.assertEqual(game.calculate_largest_network(player), size)
+                        self.assertEqual(player.keys_index, keys_index)
+                        shared = [
+                            city
+                            for city in game.selected_map.cities
+                            if city.has_office_owned_by(player)
+                            and city.determine_controller() is not player
+                        ]
+                        self.assertTrue(shared)
+                        if size >= 2:
+                            self.assertTrue(
+                                any(
+                                    sum(office.controller is player for office in city.offices) >= 2
+                                    for city in shared
+                                )
+                            )
+                        trial = deepcopy(game)
+                        actor = trial.current_player
+                        before_keys = actor.keys
+                        before_score = trial.projected_scores()[trial.current_player_index]
+                        trial.apply_ai_action(verified.proof[0])
+                        validate_loaded_game(trial)
+                        self.assertEqual(actor.keys_index, keys_index + 1)
+                        self.assertEqual(trial.calculate_largest_network(actor), size)
+                        self.assertGreaterEqual(
+                            trial.projected_scores()[game.current_player_index] - before_score,
+                            size * (actor.keys - before_keys),
+                        )
+
+    def test_regional_witness_selects_useful_claim_or_rejects_neutral_seed(self):
+        slot = FocusedSlot(0, True, 3, 4, "regional_move_to_claim", 1)
+        config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
+        with redirect_stdout(StringIO()):
+            neutral = generate_focused_start(slot, 922_848)
+            with self.assertRaisesRegex(StateGenerationError, "no policy-visible useful Claim"):
+                verify_focused_policy(neutral, config)
+            start = generate_focused_start(slot, 922_849)
+            original = board_fingerprint(start.game)
+            verified = verify_focused_policy(start, config)
+        self.assertEqual(board_fingerprint(start.game), original)
+        self.assertEqual(verified.proof[:-1], start.proof[:-1])
+        self.assertEqual(verified.alternate_proof, start.alternate_proof)
+        self.assertNotEqual(verified.proof[-1], start.proof[-1])
+        trial = deepcopy(start.game)
+        for index in verified.proof[:-1]:
+            trial.apply_ai_action(index)
+        self.assertFalse(_useful_focused_claim(trial, DEFAULT_ACTION_CODEC.decode(start.proof[-1])))
+        self.assertTrue(
+            _useful_focused_claim(trial, DEFAULT_ACTION_CODEC.decode(verified.proof[-1]))
+        )
+
+    def test_normal_evaluation_and_complete_collection_remain_parent_paths(self):
+        runner = object.__new__(FocusedCurriculumRunner)
+        stage, seed, directory = object(), 104, Path("unused")
+        with patch.object(
+            BalancedCurriculumRunner, "_generate_state", return_value="evaluation"
+        ) as generate:
+            self.assertEqual(
+                runner._generate_state(stage, seed, directory, map_num=2, player_count=4),
+                "evaluation",
+            )
+            generate.assert_called_once_with(stage, seed, directory, map_num=2, player_count=4)
+        self.assertIs(
+            FocusedCurriculumRunner._collect_training, BalancedCurriculumRunner._collect_training
+        )
+
+    def test_completed_cursor_and_focus_profile_are_explicitly_pinned(self):
+        runner = object.__new__(FocusedCurriculumRunner)
+        runner.config = SimpleNamespace(seed=124, retry_limit=5)
+        runner.training_generation_number = 1_500
+        runner.focused_origin_generation = 1_000
+        runner.game_number = 2_000
+        runner.report_game_number = 2_010
+        runner.focused_holdout_id = "held-out"
+        runner.trainer = SimpleNamespace(config=TrainingConfig(full_income_square_green_city=True))
+        runner._focused_board_keys = {"prior"}
+        runner._pending_focused_key = "new"
+        self.assertFalse(runner._current_focus_slot().focused)
+        with patch.object(BalancedCurriculumRunner, "_curriculum_state", return_value={}):
+            state = runner._curriculum_state()
+        self.assertEqual(state["focused_origin_generation"], 1_000)
+        self.assertEqual(state["focused_holdout_id"], "held-out")
+        self.assertTrue(state["focused_policy"]["full_income_square_green_city"])
+        self.assertTrue(state["focused_policy"]["require_useful_claim_witness"])
+        runner._record_completed_training_game()
+        self.assertTrue(runner._current_focus_slot().focused)
+        self.assertEqual(runner.training_generation_number, 1_501)
+        self.assertEqual(runner._focused_board_keys, {"prior", "new"})
+
+    def test_actual_attempt_seed_is_rejected_if_held_out(self):
+        runner = object.__new__(FocusedCurriculumRunner)
+        runner.focused_holdout_origins = {(2, 4, 123)}
+        runner._verify_origin(2, 4, 124)
+        with self.assertRaises(StateGenerationError):
+            runner._verify_origin(2, 4, 123)
+
+    def test_normal_profile_uses_disjoint_attempt_window_and_actual_origin(self):
+        runner = object.__new__(FocusedCurriculumRunner)
+        runner.config = SimpleNamespace(seed=124, retry_limit=5)
+        runner.training_generation_number = runner.focused_origin_generation = 1000
+        runner.game_number = 1200
+        runner._focused_board_keys = set()
+        runner._pending_focused_key = None
+        selected_seed = focused_seed(1000, 2, 5)
+        request_seed = runner.config.seed + runner.game_number * 10_007 + 2
+        with TemporaryDirectory() as d:
+            metadata = Path(d) / "state.json"
+            actual = selected_seed + FOCUSED_SEED_WINDOW - 1
+            metadata.write_text(json.dumps({"attempt_seed": actual}))
+            descriptor = SimpleNamespace(
+                seed=selected_seed, metadata_path=metadata, map_num=2, player_count=4
+            )
+            runner.focused_holdout_origins = {(2, 4, actual)}
+            with patch.object(
+                BalancedCurriculumRunner, "_generate_state", return_value=descriptor
+            ) as generate:
+                with self.assertRaisesRegex(StateGenerationError, "held-out evaluation"):
+                    runner._generate_state(None, request_seed, Path(d))
+                generate.assert_called_once_with(None, selected_seed, Path(d))
+                metadata.write_text(
+                    json.dumps({"attempt_seed": selected_seed + FOCUSED_SEED_WINDOW})
+                )
+                with self.assertRaisesRegex(StateGenerationError, "reserved setup seed window"):
+                    runner._generate_state(None, request_seed, Path(d))

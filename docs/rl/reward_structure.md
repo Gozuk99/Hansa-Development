@@ -2,7 +2,7 @@
 
 ## Decision
 
-Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions, capped at four non-overlapping representative updates and 1,024 sampled decisions per game. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
+Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions. The default sampled-decision cap is 1,024 for mid/late/end games and 4,096 for fresh or generated early games. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
 
 Representative sampling keeps every pickup and placement from a selected normal
 Move or permanent Move Any 2 workflow together. Grouping keeps every interaction
@@ -12,7 +12,12 @@ and a separate final-placement preference can teach a different finish.
 Paid normal-Move workflows begin without terminal credit. They regain it only
 when the next non-Move paid action claims a route completed by their
 uninterrupted same-turn Move chain, and only for workflows that contributed to
-that route. Permanent Move Any 2 does not use this terminal-credit restriction.
+that route through a changed destination still occupied at Move completion.
+A transient visit or identical restoration is not a contribution; a retained
+shape change can be. Permanent Move Any 2 does not use this restriction.
+When a saved Move has already started placing pieces or lacks its original
+snapshot, only the visible continuation is grouped. Its unknown earlier
+pickups and destinations do not earn inferred movement or terminal credit.
 
 Authoritative projected scoring provides the main reward signal. A smaller set of
 explicit training-only rewards and penalties supplements it where score changes
@@ -32,35 +37,6 @@ winner. If those tie-breakers still leave shared winners, every remaining winner
 receives the winner terminal reward. Reward constants are identical in three-,
 four-, and five-player games; player count changes the competitive environment,
 not the value of a prestige point.
-
-## Previous Reward Mutation Inventory
-
-Before this design, `Player.reward` was changed in the following places.
-
-### `game/game_actions.py`
-
-- `claim_post_action()` rewarded placing near a normal bonus marker, permanent marker, upgrade city, or ordinary route.
-- `displace_action()` applied the same location rewards with arbitrary displacement deductions.
-- `move_action()` removed and restored location rewards as pieces moved, with an extra early-finish penalty.
-- `score_route()` added 100 when the acting player received a route point and subtracted 100 when an opponent received one. The opponent's own reward was not increased.
-- `claim_route_for_office()` gave a fixed office reward.
-- `claim_route_for_office()` and `claim_route_for_additional_office()` gave a fixed Additional Trading Post reward.
-- `claim_route_for_upgrade()` gave fixed rewards for ability upgrades or a prestige-space claim.
-- `handle_bonus_marker()` gave fixed rewards for collecting a normal or permanent marker and an arbitrary penalty when Claim Green City could not be resolved.
-
-### `player_info/reward_options.py`
-
-- `Rewards.get_end_game_placement_RL_rewards()` added fixed placement rewards of `+2000`, `+500`, `0`, `-500`, and `-2000`.
-- The same method added `+150` to the active player for triggering game end, even if that player did not win.
-- Numerous configured values were never connected to gameplay, including completed-ability, East-West, city-control, displacement, and most bonus-marker-use rewards.
-
-### `training/self_play.py`
-
-- Training called terminal rewards indirectly through `game.players[0].reward_structure`.
-- It subtracted the loaded state's starting `Player.reward` total from the final total.
-- It assigned that same whole-game player return to every decision made by that player.
-
-These paths mixed rules, training policy, and credit assignment. They also rewarded strategically neutral actions, omitted several scoring sources, and could not identify which decision produced a reward.
 
 ## Authoritative Projected Prestige
 
@@ -119,8 +95,9 @@ They still receive a reward when their completed interaction changes the acting 
 ### Income efficiency
 
 Income has no positive reward merely for being performed. During training, a
-normal Income decision receives a configurable penalty when a finite Bank is not
-fully used because General Stock contains too few pieces:
+normal Income decision receives a configurable penalty for any unused finite
+Bank capacity, whether the player chooses a smaller legal mix or General Stock
+contains too few pieces:
 
 ```text
 -income_penalty_scale × (Bank capacity - pieces received) / Bank capacity
@@ -135,21 +112,35 @@ movement, or later reward-to-go.
 
 The current trainer also applies these deliberately shaped signals:
 
-- `+50` for completing a route, before subtracting prestige awarded to opponents;
+- `+50` for a paid route claim, before subtracting prestige awarded to opponents.
+  The paid Additional Trading Post claim also qualifies; free marker activation
+  and replacement-marker placement do not;
 - `+50` for each net claimable route produced by a completed normal Move, or
   `-50` for each previously claimable route broken by that Move;
-- `+10` for concentrating at least two moved pieces on one route. Each player
+- `+10` for concentrating moved pieces in at least two distinct destinations
+  still occupied by that player on one route when the Move ends. Each player
   can earn this only once per route until that route is claimed;
-- `+250` when the player's next paid action claims one of the routes that the
-  preceding Move made fully controlled. Filling multiple routes still awards
-  the combination once, and taking any other paid action first forfeits it;
+- `+250` when the player's next paid action usefully claims a route the preceding
+  Move made newly claimable. Filling multiple routes still awards the combination
+  once, and any intervening paid action, including completed displacement,
+  forfeits it. A pointless claim receives no combination reward. Neither does
+  an unusable permanent marker alone, or an isolated Additional Trading Post
+  office with no other benefit. A connected office (even in a smaller network),
+  real upgrade, points, usable marker effect or other qualifying benefit can
+  earn the combination;
 - `-250` when a paid route claim gives the acting player no office, upgrade,
-  bonus marker, permanent-marker benefit, or actual/projected points;
-- `+25` for disrupting an immediately following player's valuable completed route;
+  bonus marker, actual/projected points, or permanent marker. A route with a
+  permanent marker remains exempt even if its effect cannot be used. An actual
+  Keys track advance counts even if the multiplier stays the same;
+- `+25` for newly blocking the next player's otherwise fully controlled route,
+  with the blocking piece still in place when the Move ends;
 - `+5` for placing on a route where the player already has a piece, or `+3` when
   doing so through displacement;
 - `+250` for an intermediate Privilege, Book, Actions, or Bank upgrade, except
   the first Actions upgrade receives `+400`;
+- `+25` for each actual Keys track advance, including the `2 → 2` step and a
+  free Upgrade Ability marker. No bonus applies without an advance. Existing
+  network scoring is separate: `100 ×` the increase in projected network points;
 - a hard local `-500` target on normal-Move initiation when only one piece can
   legally be picked up, except for an immediate undo. When another pickup
   remains after the first pickup,
@@ -199,6 +190,10 @@ After final scoring:
 - the player whose decision triggered game end receives another `+150` only if that player is an eventual winner; and
 - triggering game end while losing gives no terminal bonus.
 
+The winner reward uses the full official final score, independently of already
+recorded projected-score rewards. Earlier score rewards are not subtracted.
+For example, an ending winner on 44 official points receives `4400 + 150 = 4550`.
+
 Normal decisions retain their immediate and terminal rewards. A losing player
 keeps legitimate reward from the final decision even though their terminal
 reward is zero. Paid normal-Move workflows retain their immediate and later
@@ -224,6 +219,10 @@ Every `TrainingDecision` records:
 - the assigned policy tier and selection metadata; and
 - the discounted reward-to-go calculated after the game.
 
+Paid action counts come from the original turn owner's counter, not the remaining
+actions. A free terminal response can forfeit unused actions without spending
+one; the last mandatory displacement response charges the original turn owner.
+
 Recording the full reward vector matters when completing a route awards a point to a non-acting city controller. That point remains in the receiving player's reward stream and can reinforce their earlier decisions; it is not reassigned to the player who completed the route.
 
 After terminal rewards are known, training processes the global decision sequence backward while retaining a separate running return for every player. Terminal rewards are added to the final environment decision, then reward-to-go is calculated with:
@@ -246,16 +245,25 @@ the narrower Move-to-claim terminal-credit rule above.
 
 ## Worked Route Example
 
-Red completes a route without taking an office, upgrade, marker, or immediate
-prestige. Blue controls an endpoint city and therefore gains one prestige point.
-The choice also blocks Green's longer-term plan. Red later wins the game.
+These examples are immediate training rewards, before later reward-to-go:
 
-For that decision, Red receives the `+50` route-completion signal, pays `-100`
-for the point awarded to Blue, and receives no separate reward merely for
-blocking Green. Blue's `+100` projected-score change belongs to Blue's reward
-stream; it is never credited to Red. Red's eventual winner reward flows back to
-Red's earlier decisions through reward-to-go, so this initially negative decision
-can still receive positive long-term credit when it contributes to the win.
+| Claim outcome | Calculation | Reward |
+| --- | --- | ---: |
+| Plain claim with no office, upgrade, marker, or points | `+50 − 250` | `−200` |
+| Same pointless claim after Move | `+50 − 250`; no combination reward | `−200` |
+| Unusable permanent marker, no other gain, including after Move | `+50`; no penalty or combination reward | `+50` |
+| Same unusable permanent marker with one opponent endpoint point | `+50 − 100` | `−50` |
+| Useful office claim gaining 3 projected points immediately after Move | `+300 + 50 + 250` | `+600` |
+| Paid Keys advance `2 → 2`, no points gained | `+50 + 25` | `+75` |
+| Paid Keys `2 → 3`, 8 connected offices, 0/1/2 opponent points awarded | `+800 + 25 + 50 − (0/100/200)` | `+875 / +775 / +675` |
+| Same `2 → 3` Keys advance using a free Upgrade Ability marker | `+800 + 25` | `+825` |
+
+Unless stated, assume no extra gains, opponent prestige, or Move-to-Claim bonus.
+If a plain pointless claim awards Blue one point, Red receives `+50 − 250 − 100 = −300`.
+Blue's `+100` belongs to Blue's reward stream, not Red's. If Red later wins,
+Red's winner reward can still flow back to that earlier sacrifice. A paid
+normal Move receives terminal credit only under the retained-contribution
+rule, independently of the immediate combination reward.
 
 ## Known Reward Risks
 

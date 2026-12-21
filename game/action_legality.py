@@ -9,6 +9,7 @@ from game.game_actions import (
     can_place_displacement_piece,
     can_replace_bonus_marker,
     can_select_optional_displaced_shape,
+    can_start_tile_purchase,
     displacement_can_be_completed,
 )
 from game.turn_state import TurnPhase
@@ -521,7 +522,7 @@ def mask_buy_tile(game):
 
     if (
         game.use_emperors_favour
-        and current_player.actions_remaining == current_player.actions_at_turn_start
+        and can_start_tile_purchase(current_player)
         and len(current_player.bonus_markers) >= 2
     ):
         for tile in game.tile_pool:

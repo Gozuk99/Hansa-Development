@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 from io import StringIO
 import json
 from tempfile import TemporaryDirectory
@@ -6,10 +7,35 @@ import unittest
 from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.structured_actions import ControlInteraction, PostInteraction
+from game.action_groups import (
+    action_phase_selection_groups,
+    move_workflow_exploration_categories,
+    post_contexts_by_slot,
+)
+from game.loaded_state_validation import validate_loaded_game
+from game.structured_actions import (
+    ControlInteraction,
+    PieceShape,
+    PostInteraction,
+    RouteInteraction,
+)
+from game.turn_state import TurnPhase
+from training.self_play import (
+    legal_normal_move_pickup_post_slots,
+    move1_scaffold_action_mask,
+    training_action_mask,
+    training_move_scaffold_action_families,
+)
 from tools import check_move_claim_pairs as cli
 from tools.check_move_claim_pairs import CASES, DEFAULT_PRACTICE_SEED, main, verify_pair
-from tools.generate_move_claim_early import board_fingerprint, generate_case
+from tools.generate_move_claim_early import (
+    MAX_REGIONAL_INTERACTIONS,
+    MAX_REGIONAL_ROUND,
+    board_fingerprint,
+    generate_case,
+    generate_regional_case,
+    regional_transitions,
+)
 from training.practice_selection import select_practice_positions
 
 
@@ -99,6 +125,143 @@ class MoveClaimPairsTests(unittest.TestCase):
             rows = select_practice_positions(pool="move_claims", root=root)
             self.assertEqual({str(path) for path, _ in rows}, set(report["saved"]))
             self.assertEqual(len({board_fingerprint(game) for _, game in rows}), 9)
+
+    def assert_regional_training_mask(self, game, trace):
+        """Replay the actual training mask/scaffold and semantic action representatives."""
+        for disable_move_action in (False, True):
+            branch = deepcopy(game)
+            contexts = post_contexts_by_slot(branch)
+            capacity = None
+            for step, index in enumerate(trace):
+                mask = training_action_mask(
+                    branch,
+                    disable_move_action=disable_move_action,
+                    move_general_stock_threshold=3,
+                    post_contexts=contexts,
+                )
+                indices = tuple(mask.nonzero(as_tuple=False).flatten().tolist())
+                if step == 0:
+                    capacity = min(
+                        branch.current_player.book,
+                        len(
+                            legal_normal_move_pickup_post_slots(
+                                indices, contexts, branch.current_player
+                            )
+                        ),
+                    )
+                    self.assertEqual(capacity, 2)
+                if branch.turn_phase is TurnPhase.MOVE_PIECES:
+                    categories = move_workflow_exploration_categories(
+                        branch, indices, post_contexts=contexts
+                    )
+                    pickups, placements = training_move_scaffold_action_families(
+                        1,
+                        len(branch.current_player.holding_pieces),
+                        step >= 3,
+                        capacity,
+                        categories,
+                        evaluation=False,
+                    )
+                    mask = move1_scaffold_action_mask(mask, pickups, placements)
+                    if pickups and placements:
+                        categories = (pickups,)
+                    groups = tuple(group for category in categories for group in category)
+                else:
+                    groups = action_phase_selection_groups(branch, indices, contexts)
+                self.assertTrue(mask[index], (step, index, disable_move_action))
+                if groups:
+                    self.assertIn(index, [group[0] for group in groups])
+                branch.apply_ai_action(index)
+
+    def test_regional_practice_earns_access_and_covers_supported_transitions(self):
+        saved = []
+
+        def capture(game, *, stage, discovery, root):
+            self.assertEqual(stage, "early")
+            self.assertIsNone(root)
+            validate_loaded_game(game)
+            saved.append((game, discovery))
+            return discovery["trace_id"]
+
+        with (
+            patch.object(cli, "select_practice_positions", return_value=[]),
+            patch.object(cli, "save_move_claim_practice_position", side_effect=capture),
+        ):
+            report = cli.save_practice_pairs(
+                seed=cli.DEFAULT_REGIONAL_PRACTICE_SEED, britannia_regional=True
+            )
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(report["training_readiness"], "not_verified")
+        self.assertEqual(len(saved), 10)
+        seed = cli.DEFAULT_REGIONAL_PRACTICE_SEED
+        self.assertEqual(
+            generate_regional_case(3, seed, "Wales", "Wales"),
+            generate_regional_case(3, seed, "Wales", "Wales"),
+        )
+        self.assertEqual(
+            {(row["players"], row["origin_region"], row["target_region"]) for _, row in saved},
+            {
+                (seats, origin, target or "England")
+                for seats in (3, 4, 5)
+                for origin, target in regional_transitions(seats)
+            },
+        )
+        self.assertEqual(len({row["board_fingerprint"] for _, row in saved}), 10)
+        self.assertEqual(len({(row["players"], row["setup_seed"]) for _, row in saved}), 10)
+        self.assertEqual(
+            {DEFAULT_ACTION_CODEC.decode(row["move_and_claim"][2]).shape for _, row in saved},
+            {PieceShape.TRADER, PieceShape.MERCHANT},
+        )
+        self.assertTrue(any(row["incompatible_pickups"] for _, row in saved))
+        for game, row in saved:
+            with self.subTest(row=row["trace_id"]):
+                self.assertEqual(row["setup_kind"], "regional_permission")
+                self.assertLessEqual(row["round_number"], MAX_REGIONAL_ROUND)
+                self.assertEqual(row["round_number"], game.round_number)
+                self.assertLessEqual(len(row["prefix"]), MAX_REGIONAL_INTERACTIONS)
+                self.assertTrue(all(not p.score and not p.actions_index for p in game.players))
+                self.assertTrue(
+                    any(
+                        isinstance(DEFAULT_ACTION_CODEC.decode(i), RouteInteraction)
+                        for i in row["prefix"]
+                    )
+                )
+                self.assertEqual(row["movement_witness"], "book2_full_capacity_zero_general_stock")
+                self.assertEqual(len(row["move_and_claim"]), 5)
+                self.assertEqual(len(row["other_move"]), 4)
+                self.assert_regional_training_mask(game, row["move_and_claim"])
+                self.assert_regional_training_mask(game, row["other_move"])
+                dest = row["incompatible_target_post"]
+                for index in row["incompatible_pickups"]:
+                    pickup = DEFAULT_ACTION_CODEC.decode(index)
+                    branch = deepcopy(game)
+                    self.assertIn(pickup, branch.get_legal_actions())
+                    branch.apply_structured_action(pickup)
+                    self.assertNotIn(
+                        PostInteraction(dest, pickup.shape), branch.get_legal_actions()
+                    )
+
+    def test_regional_save_rejects_heldout_before_any_write(self):
+        with (
+            patch.object(cli, "select_practice_positions", return_value=[]),
+            patch(
+                "training.practice_overlap.verified_holdout",
+                return_value=(frozenset({(3, 3, cli.DEFAULT_REGIONAL_PRACTICE_SEED)}), None),
+            ),
+            patch.object(cli, "save_move_claim_practice_position") as write,
+            self.assertRaisesRegex(ValueError, "belongs to held-out eval"),
+        ):
+            cli.save_practice_pairs(
+                seed=cli.DEFAULT_REGIONAL_PRACTICE_SEED, britannia_regional=True
+            )
+        write.assert_not_called()
+
+    def test_regional_option_requires_save_and_excludes_unsupported_scotland(self):
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+            main(["--britannia-regional"])
+        self.assertEqual(error.exception.code, 2)
+        with self.assertRaisesRegex(ValueError, "supported"):
+            generate_regional_case(3, 922800, "Scotland", None)
 
     def test_overlap_rejection_happens_before_any_write(self):
         with (

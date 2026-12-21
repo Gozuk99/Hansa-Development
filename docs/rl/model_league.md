@@ -1,6 +1,6 @@
 # Historical-opponent league design
 
-This is the design deliverable for [#6](https://github.com/Gozuk99/Hansa-Development/issues/6).
+This proposed design is tracked in [issue #6](https://github.com/Gozuk99/Hansa-Development/issues/6).
 It does not enable league training, run comparisons, or modify checkpoints.
 The latest checkpoint remains the only learner. A historical opponent is
 training variety, not a better model or a promotion candidate.
@@ -55,8 +55,8 @@ resume; do not silently substitute a different opponent.
 2. **Small opt-in pilot:** only after the above and owner authorization.
    Keep candidate outputs isolated. Predeclare a game budget, compare learning-
    seat coverage, illegal actions, completion, and runtime against the current-
-   only workflow, and stop if any frozen weights change. This experiment would
-   use authorized free cloud compute, not long runs on the home PC.
+   only workflow, and stop if any frozen weights change. Any future experiment
+   requires owner-started local training; cloud training is not in scope.
 3. **Assess before expanding:** older styles may broaden strategy exposure and
    reveal blind spots, but may also teach obsolete exploits, reduce learner
    samples, slow rollouts, or overfit to a tiny pool. Reassess with a separate
