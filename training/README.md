@@ -264,6 +264,37 @@ Any unfinished evaluation attempt blocks stage advancement, even if a retry
 later succeeds. `--minimum-evaluation-completion` is kept for checkpoint
 compatibility and does not relax this requirement.
 
+Generated training retries an unsuccessful game slot with a new generated start and
+seed. The failed attempt does not update the model or appear as a completed
+training row. Fixed evaluation retries dead ends and missing replacement
+routes on the same board with a different action seed, up to two retries
+(or fewer with a lower `--retry-limit`). A developed-state interaction limit
+is also retried; a Fresh-state interaction limit is retained as an unfinished
+evaluation row. If every attempt fails without a retained row, that fixed
+position stays in the suite for the next batch, but no row is added for it.
+
+For a separate checkpoint, failure diagnostics are saved under
+`<checkpoint filename>.run/failures/`, even when an explicit CSV path is used.
+Each saved attempt has `diagnostics.json` (run type, seeds, retry number and
+failure kind) and `action_trace.json`. The starting board is copied when
+available; the latest board is saved when possible, with save errors recorded.
+`interaction_limit` means the interaction safety cap was reached, not necessarily
+an illegal action. `no_replacement_route` means a required replacement bonus
+marker had no legal destination. Failure files count recorded attempts, not
+unique games: later retries can finish, and generation or logging failures
+may leave no diagnostic file.
+
+New training and evaluation rows record `starting_turn`, `ending_turn` and
+`turn_count`. Turns count player handoffs after the saved starting position,
+plus the terminal turn when the game finishes. A retained unfinished game
+counts only completed handoffs, not an unfinished final turn. Older rows
+without these values remain unknown. The dashboard's average turns chart uses
+completed games with recorded turn counts and shows the known/total coverage.
+Training can be filtered by map, player count and recorded starting phase;
+compare like starts because later positions naturally have fewer turns left.
+Turns are distinct from paid actions and individual interactions (such as
+several clicks in one Move).
+
 By default, runs collect only generation, play, and learning times. Pass
 `--detailed-profiling` to record nine more timings from the game's action loop.
 If you turn profiling off again, earlier detailed timings stay in `results.csv`

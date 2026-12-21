@@ -209,6 +209,9 @@ CSV_FIELDS = (
     "final_player_scores",
     "completion_reason",
     "action_count",
+    "starting_turn",
+    "ending_turn",
+    "turn_count",
     "total_training_decisions",
     "sampled_training_decisions",
     "move_action_count",
@@ -1105,6 +1108,12 @@ class CurriculumRunner:
         moves_creating_claimable_route = getattr(trajectory, "moves_creating_claimable_route", 0)
         move_claim_conversions = getattr(trajectory, "move_claim_conversions", 0)
         completion_reason = getattr(trajectory, "completion_reason", "normal")
+        turn_numbers = getattr(trajectory, "turn_numbers", None)
+        terminal_turn = getattr(trajectory, "terminal_turn", None)
+        starting_turn = ending_turn = turn_count = None
+        if turn_numbers is not None and terminal_turn is not None:
+            starting_turn, ending_turn = turn_numbers
+            turn_count = ending_turn - starting_turn + int(terminal_turn)
         scenario_label = descriptor.scenario or stage.name
         maturity = _maturity_from_stage_name(scenario_label.partition("+")[0])
         is_training = run_type in {"training", "training_timeout"}
@@ -1154,6 +1163,9 @@ class CurriculumRunner:
             "final_player_scores": json.dumps(trajectory.final_scores),
             "completion_reason": completion_reason,
             "action_count": len(trajectory.action_trace),
+            "starting_turn": starting_turn,
+            "ending_turn": ending_turn,
+            "turn_count": turn_count,
             "total_training_decisions": (
                 training_sample_coverage.total_decisions if training_sample_coverage else None
             ),

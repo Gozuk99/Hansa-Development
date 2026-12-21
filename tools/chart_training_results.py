@@ -324,7 +324,8 @@ const evaluationCounterAdd = (target, source) => Object.entries(source).forEach(
 });
 const emptyEvaluationBatch = batch => ({
   batch, games: 0, completed: 0, random: 0, actions: 0, allActions: 0, timeouts: 0,
-  lossTotal: 0, lossGames: 0, expected: 0, tierGames: {}, tierWins: {}, tierScore: {},
+  lossTotal: 0, lossGames: 0, expected: 0, turnTotal: 0, turnGames: 0,
+  tierGames: {}, tierWins: {}, tierScore: {},
   tierScoreGames: {}, failureReasons: {}, movementTotals: {}, movementGames: {},
 });
 const emptyReadinessBatch = batch => ({
@@ -335,7 +336,8 @@ function filteredEvaluationBatches(records, map, players) {
   records.filter(record => (map === 'all' || record.map === map)
     && (players === 'all' || record.players === players)).forEach(record => {
     const target = batches.get(record.batch) || emptyEvaluationBatch(record.batch);
-    ['games', 'completed', 'random', 'actions', 'allActions', 'timeouts', 'lossTotal', 'lossGames']
+    ['games', 'completed', 'random', 'actions', 'allActions', 'timeouts', 'lossTotal', 'lossGames',
+      'turnTotal', 'turnGames']
       .forEach(field => { target[field] += record[field]; });
     target.expected += record.expected;
     ['tierGames', 'tierWins', 'tierScore', 'tierScoreGames', 'failureReasons',
@@ -421,7 +423,8 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
     }).filter(Boolean).join(' ');
     const circles = coordinates.map(([index, x, y, value]) =>
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="${item.color}">`
-      + `<title>${evaluationEscape(item.label)}, batch ${ordered[index].batch}: ${value.toFixed(1)}${suffix}</title></circle>`).join('');
+      + `<title>${evaluationEscape(item.label)}, batch ${ordered[index].batch}: ${value.toFixed(1)}${suffix}`
+      + `${item.coverage ? ` (${item.coverage[index]} recorded)` : ''}</title></circle>`).join('');
     lines.push(`<path d="${path}" fill="none" stroke="${item.color}" stroke-width="2"/>${circles}`);
     legend.push(`<span style="color:${item.color}">${evaluationEscape(item.label)}</span>`);
   });
@@ -435,6 +438,34 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
   return `<div class="evaluation-chart"><h3>${evaluationEscape(title)}</h3><p>${evaluationEscape(explanation)}</p>`
     + `<p class="chart-legend">${legend.join('')}</p><svg class="tier-svg" viewBox="0 0 ${width} ${height}">`
     + `${grid.join('')}${lines.join('')}</svg></div>`;
+}
+function turnLengthChart(ordered) {
+  const known = ordered.reduce((total, entry) => total + entry.turnGames, 0);
+  const completed = ordered.reduce((total, entry) => total + entry.completed, 0);
+  return evaluationLineChart('Average player turns to finish',
+    'Completed games only, counting from the saved start and including the final turn. '
+    + `${known} of ${completed} matching completed games have turn counts. Older records are unavailable.`,
+    ordered,[{label:'Turns/game',color:'#2563eb',values:ordered.map(entry =>
+      entry.turnGames ? entry.turnTotal / entry.turnGames : null),
+      coverage:ordered.map(entry => `${entry.turnGames}/${entry.completed}`)}], ' turns');
+}
+function renderTrainingTurnPanel(container) {
+  const records = JSON.parse(container.querySelector('[data-training-turn-data]').textContent);
+  const map = container.querySelector('[data-training-turn-map]').value;
+  const players = container.querySelector('[data-training-turn-players]').value;
+  const phase = container.querySelector('[data-training-turn-phase]').value;
+  const batches = new Map();
+  records.filter(record => (map === 'all' || record.map === map)
+    && (players === 'all' || record.players === players)
+    && (phase === 'all' || record.phase === phase)).forEach(record => {
+    const target = batches.get(record.batch) || {
+      batch:record.batch, completed:0, turnGames:0, turnTotal:0
+    };
+    ['completed','turnGames','turnTotal'].forEach(field => { target[field] += record[field]; });
+    batches.set(record.batch,target);
+  });
+  const ordered = [...batches.values()].sort((left,right) => left.batch - right.batch);
+  container.querySelector('[data-training-turn-panel]').innerHTML = turnLengthChart(ordered);
 }
 function renderEvaluationPanel(container) {
   const datasets = JSON.parse(container.querySelector('[data-evaluation-data]').textContent);
@@ -531,7 +562,7 @@ function renderEvaluationPanel(container) {
     + '<div class="statistics latest-window-statistics">'
     + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`
     + `<div><strong>Average paid actions/game</strong><span>${windowDisplay('averagePaidActions')}</span></div>`
-    + `<div><strong>Interaction-limit rate</strong><span>${windowDisplay('interactionLimitRate',true)}</span></div>`
+    + `<div><strong>Recorded interaction-limit rate</strong><span>${windowDisplay('interactionLimitRate',true)}</span></div>`
     + `<div><strong>Under-capacity normal Move</strong><span>${windowDisplay('underCapacityMoveRate',true)}</span></div>`
     + [2,3,4,5].map(capacity => `<div><strong>Move${capacity} full-capacity</strong>`
       + `<span>${windowDisplay(`move${capacity}FullCapacityRate`,true)}</span></div>`).join('')
@@ -580,8 +611,9 @@ function renderEvaluationPanel(container) {
     + evaluationLineChart('Average paid actions per game',
       'Counts paid Hansa actions in all recorded games; multi-click workflows count once.',ordered,
       [{label:'Paid actions/game',color:'#16a34a',values:paidActionValues}],' paid actions')
+    + turnLengthChart(ordered)
     + (benchmark ? evaluationLineChart('Fresh-game interaction-limit rate',
-      'Percent of fixed positions that reached the evaluation interaction limit.',ordered,
+      'Percent of recorded fresh evaluation results ending at the interaction limit; excludes unrecorded failed attempts.',ordered,
       [{label:'Interaction-limit rate',color:'#dc2626',values:ordered.map(entry =>
         entry.timeouts/entry.games*100)}],'%',{maximum:100}) : '') + '</section>';
   const moveExecution = '<section class="evaluation-group"><h3>Move execution</h3>'
@@ -689,6 +721,12 @@ function renderEvaluationPanel(container) {
     + continuationQ1 + continuationTarget + '</section>' + advancedMove
     + optimizationDiagnostics;
 }
+document.querySelectorAll('.training-turn-performance').forEach(container => {
+  const update = () => renderTrainingTurnPanel(container);
+  ['map','players','phase'].forEach(field =>
+    container.querySelector(`[data-training-turn-${field}]`).addEventListener('change', update));
+  update();
+});
 document.querySelectorAll('.evaluation-performance').forEach(container => {
   const update = () => renderEvaluationPanel(container);
   container.querySelector('[data-evaluation-type]').addEventListener('change', update);
@@ -719,6 +757,19 @@ def _number(value: str | None) -> float | None:
 
 def _row_value(row: dict[str, str], column: str) -> float | None:
     return _number(row.get(column))
+
+
+def _turn_count(row):
+    """Only use recorded integer turn fields; old or inconsistent rows are unknown."""
+    try:
+        start, end, count = (
+            int(row[field]) for field in ("starting_turn", "ending_turn", "turn_count")
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not 1 <= start <= end or count not in (end - start, end - start + 1):
+        return None
+    return count
 
 
 def _json_list(value: str | None):
@@ -766,6 +817,7 @@ def read_results(path: Path, max_points: int):
         "fresh_evaluation_map_player_batches": {},
         "current_fresh_evaluation_suite_version": 0,
         "training_movement_readiness_batches": {},
+        "training_turn_batches": {},
     }
     row_count = 0
     training_game_number = 0
@@ -816,12 +868,22 @@ def read_results(path: Path, max_points: int):
                 if name not in {"run", "run_type"} and name in row:
                     counts[name][row.get(name, "unknown") or "unknown"] += 1
             player_count = row.get("player_count", "unknown") or "unknown"
+            turn_count = _turn_count(row) if completed else None
             assigned_tiers = _json_list(row.get("tier_to_seat_assignments"))
             winner_tiers = _json_list(row.get("winner_tier"))
             final_scores = _json_list(row.get("final_player_scores"))
             if run_type == "training":
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
+                phase = interpreted.run.removeprefix("training_").removesuffix("_zero_epsilon")
+                turns = counts["training_turn_batches"].setdefault(
+                    (map_num, player_count, phase, batch),
+                    {"completed": 0, "turn_games": 0, "turn_total": 0},
+                )
+                turns["completed"] += 1
+                if turn_count is not None:
+                    turns["turn_games"] += 1
+                    turns["turn_total"] += turn_count
                 readiness_values = []
                 for field, sample_field in TRAINING_MOVEMENT_DIAGNOSTIC_FIELDS.items():
                     value = _row_value(row, field)
@@ -880,6 +942,8 @@ def read_results(path: Path, max_points: int):
                             "timeouts": 0,
                             "loss_total": 0.0,
                             "loss_games": 0,
+                            "turn_games": 0,
+                            "turn_total": 0,
                             "expected": 0,
                             "movement_totals": Counter(),
                             "movement_games": Counter(),
@@ -895,6 +959,9 @@ def read_results(path: Path, max_points: int):
                     if completed:
                         evaluation["completed"] += 1
                         evaluation["actions"] += action_count
+                        if turn_count is not None:
+                            evaluation["turn_games"] += 1
+                            evaluation["turn_total"] += turn_count
                     else:
                         evaluation["failure_reasons"][completion_reason] += 1
                     evaluation_loss = _row_value(row, "latest_loss")
@@ -1031,9 +1098,12 @@ def _dashboard_summary(counts):
     timeouts = counts["completion_reason"]["action_limit"]
     return (
         '<section class="card compact-summary">'
-        f"<div><strong>Training games</strong><span>{training_games:,}</span></div>"
-        f"<div><strong>Evaluation games</strong><span>{evaluation_games:,}</span></div>"
-        f"<div><strong>Interaction-limit terminations</strong><span>{timeouts:,}</span></div>"
+        f"<div><strong>Completed training games</strong><span>{training_games:,}</span></div>"
+        f"<div><strong>Recorded evaluation games</strong><span>{evaluation_games:,}</span></div>"
+        "<div><strong>Recorded interaction-limit terminations</strong>"
+        f"<span>{timeouts:,}</span></div>"
+        '<p class="hint">Counts use saved CSV rows. Failed attempts that were retried or '
+        "never recorded may be absent; these are not totals for every attempt.</p>"
         "</section>"
     )
 
@@ -1306,6 +1376,8 @@ def _evaluation_records(map_player_batches):
                 "timeouts": entry["timeouts"],
                 "lossTotal": entry["loss_total"],
                 "lossGames": entry["loss_games"],
+                "turnGames": entry["turn_games"],
+                "turnTotal": entry["turn_total"],
                 "expected": entry["expected"],
                 "tierGames": {str(key): value for key, value in entry["tier_games"].items()},
                 "tierWins": {str(key): value for key, value in entry["tier_wins"].items()},
@@ -1420,6 +1492,47 @@ def _training_readiness_records(map_player_batches):
         }
         for (map_value, player_value, batch), entry in sorted(map_player_batches.items())
     ]
+
+
+def _training_turn_dashboard(counts):
+    records = [
+        {
+            "map": str(map_value),
+            "players": str(player_value),
+            "phase": phase,
+            "batch": batch,
+            "completed": totals["completed"],
+            "turnGames": totals["turn_games"],
+            "turnTotal": totals["turn_total"],
+        }
+        for (map_value, player_value, phase, batch), totals in sorted(
+            counts["training_turn_batches"].items()
+        )
+    ]
+    if not records:
+        return ""
+    data = json.dumps(records, separators=(",", ":")).replace("</", "<\\/")
+    return f"""
+    <section class="card training-turn-performance">
+      <div class="chart-heading">
+      <h2>Training — player turns</h2>
+      <label>Board: <select data-training-turn-map><option value="all">All maps</option>
+      <option value="1">Map 1</option><option value="2">Map 2</option>
+      <option value="3">Map 3</option></select></label>
+      <label>Players: <select data-training-turn-players><option value="all">All players</option>
+      <option value="3">3 players</option><option value="4">4 players</option>
+      <option value="5">5 players</option></select></label>
+      <label>Starting phase: <select data-training-turn-phase>
+      <option value="all">All phases</option><option value="fresh">Fresh</option>
+      <option value="early">Early</option><option value="mid">Mid</option>
+      <option value="late">Late</option><option value="end">End</option></select></label></div>
+      <script type="application/json" data-training-turn-data>{data}</script>
+      <div data-training-turn-panel></div>
+      <p class="hint">Each point averages completed training games in one batch.
+        Compare the same starting phase, map and player count; later starts
+        naturally have fewer turns remaining.</p>
+    </section>
+    """
 
 
 def _evaluation_dashboard(counts):
@@ -1541,6 +1654,7 @@ border-radius:8px; background:#172033; }}
 .compact-summary strong,.compact-summary span {{ display:block; }}
 .compact-summary strong {{ color:#94a3b8; font-size:12px; }}
 .compact-summary span {{ font-size:22px; font-weight:700; margin-top:3px; }}
+.compact-summary p {{ grid-column:1/-1; margin:0; }}
 @media (max-width:620px) {{ .compact-summary {{ grid-template-columns:1fr; }} }}
 </style></head><body>
 <h1>Hansa training results</h1>
@@ -1550,6 +1664,7 @@ border-radius:8px; background:#172033; }}
 {summary}
 {_tier_chart(counts["tier_games"], counts["tier_wins"])}
 {_tier_player_count_charts(counts)}
+{_training_turn_dashboard(counts)}
 {_evaluation_dashboard(counts)}
 <section class="card optimization-heading"><h2>Optimization diagnostics</h2>
 <p>Raw loss remains available for optimization monitoring; gameplay and fixed evaluation

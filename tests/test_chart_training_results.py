@@ -1,4 +1,5 @@
 import csv
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -877,13 +878,89 @@ class TrainingResultsChartTests(unittest.TestCase):
         self.assertIn("No data available.", DASHBOARD_SCRIPT)
         self.assertIn("if (!Number.isFinite(value)) { continuing = false", DASHBOARD_SCRIPT)
 
+    def test_turn_charts_keep_completed_rows_separate_by_map_players_and_phase(self):
+        fields = (
+            "game#",
+            "run",
+            "completion_reason",
+            "map",
+            "player_count",
+            "batch#",
+            "starting_turn",
+            "ending_turn",
+            "turn_count",
+        )
+        rows = (
+            (1, "training_fresh", "20_points", 1, 3, 1, 1, 6, 6),
+            (2, "training_fresh_zero_epsilon", "20_points", 1, 3, 1, 1, 4, 4),
+            (3, "training_fresh", "20_points", 1, 3, 1, "", "", ""),
+            (4, "training_fresh", "action_limit", 1, 3, 1, 1, 99, 98),
+            (5, "training_mid", "full_cities", 1, 3, 1, 8, 9, 2),
+            (6, "training_fresh", "20_points", 2, 4, 1, 1, 10, 10),
+            (7, "training_fresh", "20_points", 3, 5, 2, 1, 3, 90),
+            (8, "evaluation_fresh", "20_points", 1, 3, 1, 1, 5, 5),
+            (9, "evaluation_fresh", "action_limit", 1, 3, 1, 1, 100, 99),
+            (10, "evaluation_fresh", "20_points", 1, 3, 1, "", "", ""),
+            (11, "evaluation_mid_late_end", "full_cities", 1, 3, 1, 8, 9, 2),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(fields)
+                writer.writerows(rows)
+            row_count, series, counts = read_results(path, 100)
+            dashboard = build_dashboard(row_count, series, counts, path)
+        training = counts["training_turn_batches"]
+        self.assertEqual(
+            training["1", "3", "fresh", 1],
+            {"completed": 3, "turn_games": 2, "turn_total": 10},
+        )
+        self.assertEqual(training["1", "3", "mid", 1]["turn_total"], 2)
+        self.assertEqual(training["2", "4", "fresh", 1]["turn_total"], 10)
+        self.assertEqual(
+            training["3", "5", "fresh", 2],
+            {"completed": 1, "turn_games": 0, "turn_total": 0},
+        )
+        fresh = counts["fresh_evaluation_map_player_batches"]["1", "3", 1]
+        self.assertEqual((fresh["games"], fresh["completed"]), (3, 2))
+        self.assertEqual((fresh["turn_games"], fresh["turn_total"]), (1, 5))
+        standard = counts["evaluation_map_player_batches"]["1", "3", 1]
+        self.assertEqual((standard["turn_games"], standard["turn_total"]), (1, 2))
+        records = json.loads(
+            dashboard.split("data-training-turn-data>", 1)[1].split("</script>", 1)[0]
+        )
+        self.assertIn(
+            {
+                "map": "1",
+                "players": "3",
+                "phase": "fresh",
+                "batch": 1,
+                "completed": 3,
+                "turnGames": 2,
+                "turnTotal": 10,
+            },
+            records,
+        )
+        self.assertIn("data-training-turn-phase", dashboard)
+        self.assertIn("older records", DASHBOARD_SCRIPT.lower())
+        self.assertIn(
+            "entry.turnGames ? entry.turnTotal / entry.turnGames : null", DASHBOARD_SCRIPT
+        )
+
     def test_dashboard_uses_one_loss_chart_and_compact_game_summary(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.csv"
             with path.open("w", newline="", encoding="utf-8") as output:
                 writer = csv.DictWriter(
                     output,
-                    fieldnames=("game#", "run_type", "completion_reason", "latest_loss"),
+                    fieldnames=(
+                        "game#",
+                        "run_type",
+                        "completion_reason",
+                        "latest_loss",
+                        "retry_count",
+                    ),
                 )
                 writer.writeheader()
                 writer.writerows(
@@ -893,6 +970,7 @@ class TrainingResultsChartTests(unittest.TestCase):
                             "run_type": "training",
                             "completion_reason": "20_points",
                             "latest_loss": 100,
+                            "retry_count": 3,
                         },
                         {
                             "game#": 2,
@@ -912,9 +990,10 @@ class TrainingResultsChartTests(unittest.TestCase):
                 dashboard.index("Latest training loss"),
             )
             self.assertNotIn("Rolling mean loss", dashboard)
-            self.assertIn("Training games</strong><span>1", dashboard)
-            self.assertIn("Evaluation games</strong><span>0", dashboard)
-            self.assertIn("Interaction-limit terminations</strong><span>1", dashboard)
+            self.assertIn("Completed training games</strong><span>1", dashboard)
+            self.assertIn("Recorded evaluation games</strong><span>0", dashboard)
+            self.assertIn("Recorded interaction-limit terminations</strong><span>1", dashboard)
+            self.assertIn("these are not totals for every attempt", dashboard)
             self.assertNotIn("Completion results", dashboard)
             self.assertNotIn("Game types", dashboard)
 

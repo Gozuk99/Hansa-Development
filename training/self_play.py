@@ -555,6 +555,8 @@ class CompletedTrajectory:
     pointless_move_attribution: dict[str, int] = field(default_factory=dict)
     completed: bool = True
     credited_opening_upgrades: tuple[OpeningUpgrade, ...] = ()
+    turn_numbers: tuple[int, int] | None = None
+    terminal_turn: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -3722,6 +3724,7 @@ class SelfPlayTrainer:
         shadow_policy_metrics=None,
         shadow_filter_audit=None,
         training_exploration_mode=NORMAL_EXPLORATION_MODE,
+        turn_numbers=None,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -3829,6 +3832,8 @@ class SelfPlayTrainer:
                 else {}
             ),
             completed=completed,
+            turn_numbers=turn_numbers,
+            terminal_turn=bool(completed and action_trace) if turn_numbers is not None else None,
         )
         if completed:
             self.progress.completed_games += 1
@@ -3917,6 +3922,7 @@ class SelfPlayTrainer:
             )
 
         game = deepcopy(starting_state) if saved_practice else load_game(starting_state)
+        start_turn = game.turn_number
         if opening_upgrade_bonus and (
             game.game_end
             or game.turn_number != 1
@@ -4158,6 +4164,7 @@ class SelfPlayTrainer:
                                 shadow_policy_metrics=shadow_policy_metrics,
                                 shadow_filter_audit=shadow_filter_metrics,
                                 training_exploration_mode=training_exploration_mode,
+                                turn_numbers=(start_turn, game.turn_number),
                             )
                         error = IncompleteGameError(
                             "The game has no legal interaction at "
@@ -5171,6 +5178,7 @@ class SelfPlayTrainer:
                     shadow_policy_metrics=shadow_policy_metrics,
                     shadow_filter_audit=shadow_filter_metrics,
                     training_exploration_mode=training_exploration_mode,
+                    turn_numbers=(start_turn, game.turn_number),
                 )
 
         finalize_all_move_turn(
@@ -5203,6 +5211,7 @@ class SelfPlayTrainer:
             shadow_policy_metrics=shadow_policy_metrics,
             shadow_filter_audit=shadow_filter_metrics,
             training_exploration_mode=training_exploration_mode,
+            turn_numbers=(start_turn, game.turn_number),
         )
 
         if credited_opening_upgrades:

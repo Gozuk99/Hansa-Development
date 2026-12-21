@@ -36,6 +36,7 @@ from tools.evaluation_suite import (  # noqa: E402
     mirrored_seat_ownership as mirrored_seat_ownership,
     suite_fingerprint,
 )
+from tools.evaluation_turns import TurnRecords  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import CurriculumConfig  # noqa: E402
 from training.self_play import (  # noqa: E402
@@ -516,6 +517,7 @@ def evaluate_head_to_head_pair(
     progress_callback=None,
     completed_pair_callback=None,
     failure_directory=None,
+    turn_records=None,
 ):
     skipped_states = frozenset(skip_evaluation_states)
     entries = tuple(
@@ -653,6 +655,16 @@ def evaluate_head_to_head_pair(
                 )
                 for ownership in ownership_pairs
             )
+        if turn_records is not None:
+            trajectories = (
+                tuple(trajectory for _, trajectory in completed_pair)
+                if completed_pair is not None
+                else None
+            )
+            try:
+                turn_records.write_pair(pair_details, trajectories)
+            except (OSError, ValueError) as error:
+                print(f"Could not save evaluation turn receipt: {error}", file=sys.stderr)
         details.extend(pair_details)
         if completed_pair_callback is not None:
             completed_pair_callback(tuple(pair_details))
@@ -1068,6 +1080,7 @@ def run_lineage_evaluation(
     if len(expected_head_to_head_entries) != len(head_to_head_entries):
         raise RuntimeError("Evaluation state names must be unique for resumable head-to-head runs")
     head_to_head_rows = []
+    turn_records = None
     for archived in (artifact for artifact in artifacts if artifact.name != "current"):
         for selection_mode in HEAD_TO_HEAD_SELECTION_MODES:
             existing_details = [
@@ -1097,6 +1110,15 @@ def run_lineage_evaluation(
                     )
                 details = tuple(existing_details)
             else:
+                if turn_records is None:
+                    try:
+                        turn_records = TurnRecords.from_run(run_directory, create=True)
+                    except (OSError, ValueError) as error:
+                        print(
+                            f"Could not identify run for evaluation turn receipts: {error}",
+                            file=sys.stderr,
+                        )
+                        turn_records = TurnRecords(run_directory / "turn_records", None)
                 new_details = evaluate_head_to_head_pair(
                     current,
                     archived,
@@ -1107,6 +1129,7 @@ def run_lineage_evaluation(
                     progress_callback=progress_callback,
                     completed_pair_callback=save_completed_pair,
                     failure_directory=run_directory / FAILURE_DIRECTORY,
+                    turn_records=turn_records,
                 )
                 details = tuple(existing_details) + new_details
             if len(details) != len(head_to_head_entries) * 2:

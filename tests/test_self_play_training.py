@@ -4167,6 +4167,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(trajectory.terminal_rewards, (0.0, 0.0, 0.0))
         self.assertEqual(trajectory.decisions, ())
         self.assertFalse(trajectory.completed)
+        replay = load_game(STATE)
+        start_turn = replay.turn_number
+        for index in trajectory.action_trace:
+            replay.apply_ai_action(index)
+        self.assertEqual(trajectory.turn_numbers, (start_turn, replay.turn_number))
+        self.assertIs(trajectory.terminal_turn, False)
         self.assertEqual(trainer.progress.decisions, 0)
         self.assertEqual(trainer.progress.tier_games, {})
         self.assertEqual(trainer.progress.completed_games, 0)
@@ -4181,11 +4187,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         income = next(
             action for action in game.get_legal_actions() if isinstance(action, IncomeInteraction)
         )
-        for index, reason in (
-            (fixture.action_indices[-1], "20_points"),
-            (DEFAULT_ACTION_CODEC.encode(income), "action_limit"),
+        for index, reason, evaluation in (
+            (fixture.action_indices[-1], "20_points", True),
+            (fixture.action_indices[-1], "20_points", False),
+            (DEFAULT_ACTION_CODEC.encode(income), "action_limit", True),
         ):
-            with self.subTest(reason=reason):
+            with self.subTest(reason=reason, evaluation=evaluation):
                 trainer = SelfPlayTrainer(
                     model=TinyDualHead(), config=TrainingConfig(max_actions=1)
                 )
@@ -4202,7 +4209,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 ):
                     trajectory = trainer.collect_game(
                         STATE,
-                        evaluation=True,
+                        evaluation=evaluation,
                         capture_action_limit=True,
                         failure_callback=failure_callback,
                     )
@@ -4213,6 +4220,10 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(len(trajectory.decisions), 1)
                 self.assertEqual(trainer.progress.decisions, int(completed))
                 self.assertEqual(trajectory.action_trace, (index,))
+                replay = deepcopy(game)
+                replay.apply_ai_action(index)
+                self.assertEqual(trajectory.turn_numbers, (game.turn_number, replay.turn_number))
+                self.assertIs(trajectory.terminal_turn, completed)
                 self.assertEqual(trajectory.winner_indices, (winner,) if completed else ())
                 self.assertEqual(trainer.progress.completed_games, int(completed))
                 self.assertEqual(trainer.progress.game_completion_failures, int(not completed))
