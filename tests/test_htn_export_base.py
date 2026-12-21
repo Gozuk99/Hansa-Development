@@ -35,7 +35,7 @@ from notation.game_archive import _completed_facts, _observe_upgrade_steps
 from notation.htn import HTNError, parse
 from notation.replay import replay
 from run_headless_game import main
-from tests.htn_fixtures import base_seed_124_record
+from tests.htn_fixtures import base_seed_124_record, base_seed_129_develop_record
 
 
 def play_supported_match(map_num=1, players=3, seed=124):
@@ -462,15 +462,7 @@ class BaseHTNExportTests(unittest.TestCase):
             self.assertIn("Game over. Scores: seat 1: 6, seat 2: 11, seat 3: 22", review.stdout)
 
     def test_completed_base_exports_develop_ability_markers(self):
-        develop = DEFAULT_ACTION_CODEC.encode(
-            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"])
-        )
-
-        def choose(game, legal, rng):
-            return develop if develop in legal else select_progress_action(game, legal, rng)
-
-        with patch("game.game_runner.select_progress_action", side_effect=choose):
-            record = run_game(1, 3, 129).replay_record()
+        record = base_seed_129_develop_record()
 
         text = export_base_game(record)
         self.assertIn(" B DVs[B]", text)

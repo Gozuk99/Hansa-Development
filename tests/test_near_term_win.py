@@ -16,7 +16,7 @@ from training.targeted_state_generator import StateGenerationError
 
 class NearTermWinTests(unittest.TestCase):
     def test_deterministic_saved_pre_move_position_and_two_paid_action_win(self):
-        fixture = generate_near_term_win(14_000_042, max_attempts=2)
+        fixture = shared_near_term_win(14_000_042, max_attempts=2)
         repeated = generate_near_term_win(14_000_042, max_attempts=2)
         self.assertEqual(repeated.action_indices, fixture.action_indices)
         self.assertEqual(repeated.target_route_slot, fixture.target_route_slot)
@@ -163,7 +163,7 @@ class NearTermWinTests(unittest.TestCase):
 
     def test_filling_final_city_wins_in_two_paid_actions(self):
         options = dict(ending_condition=EndingCondition.NEAR_COMPLETED_CITIES, max_attempts=1)
-        witness = generate_near_term_win(8, **options)
+        witness = shared_near_term_win(8, **options)
         repeated = generate_near_term_win(8, **options)
         self.assertEqual(witness.action_indices, repeated.action_indices)
         self.assertEqual(witness.target_route_slot, repeated.target_route_slot)

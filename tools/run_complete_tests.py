@@ -15,7 +15,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TARGET_MODULE = "test_targeted_state_generator"
-TARGET_PATTERN = f"{TARGET_MODULE}.py"
+TARGET_MODULES = frozenset(
+    (
+        TARGET_MODULE,
+        "test_action_validation",
+        "test_balanced_curriculum",
+        "test_near_term_win",
+        "test_prepare_evaluation_holdout",
+        "test_report_endgame_conversion",
+        "test_tactical_finish",
+    )
+)
 
 
 def _cases(suite):
@@ -45,9 +55,11 @@ def _discover(directory, pattern="test*.py"):
 
 def _partition(cases):
     all_ids = _ids(cases)
-    targeted = [case for case in cases if case.id().startswith(TARGET_MODULE + ".")]
-    remaining = [case for case in cases if not case.id().startswith(TARGET_MODULE + ".")]
+    targeted = [case for case in cases if case.id().partition(".")[0] in TARGET_MODULES]
+    remaining = [case for case in cases if case.id().partition(".")[0] not in TARGET_MODULES]
     targeted_ids, remaining_ids = _ids(targeted), _ids(remaining)
+    if not any(case_id.startswith(TARGET_MODULE + ".") for case_id in targeted_ids):
+        raise ValueError("Expected a nonempty suite with the required targeted module")
     if set(targeted_ids) & set(remaining_ids) or set(targeted_ids + remaining_ids) != set(all_ids):
         raise ValueError("Parallel partitions do not cover discovery exactly once")
     return targeted_ids, remaining, remaining_ids
@@ -71,7 +83,14 @@ def _targeted_child(directory):
     # Keep stdout exclusively for the completion receipt, not test or import logs.
     with redirect_stdout(sys.stderr):
         expected = json.load(sys.stdin)
-        suite = _discover(directory, TARGET_PATTERN)
+        if not isinstance(expected, list) or any(
+            not isinstance(case_id, str) for case_id in expected
+        ):
+            raise ValueError("Targeted discovery differs from the full suite")
+        modules = tuple(dict.fromkeys(case_id.partition(".")[0] for case_id in expected))
+        if TARGET_MODULE not in modules or not TARGET_MODULES.issuperset(modules):
+            raise ValueError("Targeted discovery differs from the full suite")
+        suite = unittest.TestSuite(_discover(directory, f"{module}.py") for module in modules)
         actual = _ids(list(_cases(suite)))
         if actual != expected:
             raise ValueError("Targeted discovery differs from the full suite")
