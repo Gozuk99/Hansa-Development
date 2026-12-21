@@ -68,6 +68,7 @@ class _Translator:
         on_post_entry=None,
         explicit_bonus_end_turn=None,
         britannia_rules_version=1,
+        green_city_tribute_rules_version=1,
     ):
         self.on_post_entry = on_post_entry
         self.explicit_bonus_end_turn = explicit_bonus_end_turn
@@ -78,6 +79,7 @@ class _Translator:
             if explicit_bonus_end_turn is None
             else explicit_bonus_end_turn,
             britannia_rules_version=britannia_rules_version,
+            green_city_tribute_rules_version=green_city_tribute_rules_version,
         )
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
         self.original = {key: list(city.offices) for key, city in self.cities.items()}
@@ -538,6 +540,7 @@ def replay(
     on_post_entry=None,
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
+    green_city_tribute_rules_version=1,
 ) -> Replay:
     """Replay a prefix on a fresh game; optionally observe verified post arrivals.
 
@@ -560,4 +563,5 @@ def replay(
         on_post_entry=on_post_entry,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     ).run(record.turns[:through_turn], after_item, before_item)

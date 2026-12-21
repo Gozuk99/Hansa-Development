@@ -83,6 +83,7 @@ def focused_position_key(game):
         game.round_number,
         getattr(game, "explicit_bonus_end_turn", False),
         getattr(game, "britannia_rules_version", 0),
+        getattr(game, "green_city_tribute_rules_version", 0),
         tuple(sorted(getattr(game, "regional_permissions_spent", ()))),
         tuple(
             (

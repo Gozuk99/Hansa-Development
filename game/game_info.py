@@ -53,9 +53,14 @@ class Game:
         randomize_starting_bonus_marker_locations=False,
         explicit_bonus_end_turn=True,
         britannia_rules_version=1,
+        green_city_tribute_rules_version=1,
     ):
         if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
             raise ValueError("Unsupported Britannia rules version")
+        if type(
+            green_city_tribute_rules_version
+        ) is not int or green_city_tribute_rules_version not in (0, 1):
+            raise ValueError("Unsupported green-city Tribute rules version")
         if type(explicit_bonus_end_turn) is not bool:
             raise ValueError("Explicit bonus end-turn policy must be boolean")
         validate_game_configuration(map_num, num_players)
@@ -65,6 +70,9 @@ class Game:
         self.seed = seed
         self.explicit_bonus_end_turn = explicit_bonus_end_turn
         self.britannia_rules_version = britannia_rules_version if map_num == 3 else 0
+        self.green_city_tribute_rules_version = (
+            green_city_tribute_rules_version if map_num == 2 else 0
+        )
         self.rng = random.Random(seed)
         self.ai_model = None
         self.interactive_errors = interactive_errors

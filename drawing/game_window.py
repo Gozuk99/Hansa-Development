@@ -565,6 +565,9 @@ class GameWindow:
             use_emperors_favour=self.game.use_emperors_favour,
             explicit_bonus_end_turn=getattr(self.game, "explicit_bonus_end_turn", False),
             britannia_rules_version=getattr(self.game, "britannia_rules_version", 0),
+            green_city_tribute_rules_version=getattr(
+                self.game, "green_city_tribute_rules_version", 0
+            ),
         )
         text = (
             export_base_game(record, initial_favours=self._htn_favours)
@@ -575,6 +578,7 @@ class GameWindow:
             parse(text),
             explicit_bonus_end_turn=record.explicit_bonus_end_turn,
             britannia_rules_version=record.britannia_rules_version,
+            green_city_tribute_rules_version=record.green_city_tribute_rules_version,
         )
 
         def finished_result(game):
@@ -653,6 +657,9 @@ class GameWindow:
                 initial_favours=self._htn_favours,
                 explicit_bonus_end_turn=getattr(self.game, "explicit_bonus_end_turn", False),
                 britannia_rules_version=getattr(self.game, "britannia_rules_version", 0),
+                green_city_tribute_rules_version=getattr(
+                    self.game, "green_city_tribute_rules_version", 0
+                ),
             )
         except (OSError, ValueError, RuntimeError) as error:
             self.htn_status = f"Learning archive failed: {error}"

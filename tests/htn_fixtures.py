@@ -10,13 +10,18 @@ from game.structured_actions import BonusMarkerInteraction
 from notation.export_base import export_base_game
 
 
-LEGACY_RULES = {"explicit_bonus_end_turn": False, "britannia_rules_version": 0}
+LEGACY_RULES = {
+    "explicit_bonus_end_turn": False,
+    "britannia_rules_version": 0,
+    "green_city_tribute_rules_version": 0,
+}
 
 
 def rules_of(game_or_record):
     return {
         "explicit_bonus_end_turn": game_or_record.explicit_bonus_end_turn,
         "britannia_rules_version": game_or_record.britannia_rules_version,
+        "green_city_tribute_rules_version": game_or_record.green_city_tribute_rules_version,
     }
 
 
@@ -24,6 +29,7 @@ def set_fixture_rules(game, rules):
     """Set historical replay modes on a newly constructed desktop test fixture."""
     game.explicit_bonus_end_turn = rules["explicit_bonus_end_turn"]
     game.britannia_rules_version = rules["britannia_rules_version"]
+    game.green_city_tribute_rules_version = rules["green_city_tribute_rules_version"]
     return game
 
 

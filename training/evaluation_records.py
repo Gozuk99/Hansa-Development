@@ -57,6 +57,9 @@ def save_evaluation_record(directory, start, trajectory, row):
         "action_trace": trajectory.action_trace,
         "explicit_bonus_end_turn": getattr(trajectory, "explicit_bonus_end_turn", False),
         "britannia_rules_version": getattr(trajectory, "britannia_rules_version", 0),
+        "green_city_tribute_rules_version": getattr(
+            trajectory, "green_city_tribute_rules_version", 0
+        ),
     }
     raw = json.dumps(record, separators=(",", ":")).encode()
     game_id = hashlib.sha256(raw).hexdigest()
@@ -116,11 +119,19 @@ def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, 
         game = load_game(verified_start, restore_ai_model=restore_ai_model)
     explicit_end = record.get("explicit_bonus_end_turn", False)
     britannia_version = record.get("britannia_rules_version", 0)
+    green_city_version = record.get("green_city_tribute_rules_version", 0)
+    if (
+        type(green_city_version) is not int
+        or green_city_version not in (0, 1)
+        or (game.map_num != 2 and green_city_version)
+    ):
+        raise ValueError("Evaluation Green-city Tribute rules version is invalid")
     # Fixed starts may predate the policy used by the actual simulation.
     configure_simulation_rules(
         game,
         explicit_bonus_end_turn=explicit_end,
         britannia_rules_version=britannia_version,
+        green_city_tribute_rules_version=green_city_version,
     )
     game.set_interactive_errors(False)
     return digest, record, game

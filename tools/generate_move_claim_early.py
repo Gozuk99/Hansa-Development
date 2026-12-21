@@ -80,7 +80,15 @@ def _moves(game, route_slot, origin, destination, rng):
     return None
 
 
-def start_board(board, seats, seed, *, explicit_bonus_end_turn=True, britannia_rules_version=1):
+def start_board(
+    board,
+    seats,
+    seed,
+    *,
+    explicit_bonus_end_turn=True,
+    britannia_rules_version=1,
+    green_city_tribute_rules_version=1,
+):
     """Use one identical standard setup for generation and verification."""
     game = GameConfiguration(
         map_num=board, player_count=seats, player_controls=human_players(seats), seed=seed
@@ -89,6 +97,7 @@ def start_board(board, seats, seed, *, explicit_bonus_end_turn=True, britannia_r
         game,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     game.set_interactive_errors(False)
     for player in game.players:

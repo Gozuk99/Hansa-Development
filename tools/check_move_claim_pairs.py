@@ -143,7 +143,13 @@ def _verify_regional_pair(game, case):
     }
 
 
-def _verify_pair(case, *, explicit_bonus_end_turn=True, britannia_rules_version=1):
+def _verify_pair(
+    case,
+    *,
+    explicit_bonus_end_turn=True,
+    britannia_rules_version=1,
+    green_city_tribute_rules_version=1,
+):
     board, seats, seed, phase, prefix, suffix = case
     game = start_board(
         board,
@@ -151,6 +157,7 @@ def _verify_pair(case, *, explicit_bonus_end_turn=True, britannia_rules_version=
         seed,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     for index in prefix:
         game.apply_ai_action(index)
@@ -227,7 +234,12 @@ def _verify_pair(case, *, explicit_bonus_end_turn=True, britannia_rules_version=
 
 
 def verify_pair(case):
-    return _verify_pair(case, explicit_bonus_end_turn=False, britannia_rules_version=0)[1]
+    return _verify_pair(
+        case,
+        explicit_bonus_end_turn=False,
+        britannia_rules_version=0,
+        green_city_tribute_rules_version=0,
+    )[1]
 
 
 def _regional_discovery(game, pair, origin, target):
@@ -341,6 +353,7 @@ def save_practice_pairs(
             pair["board_fingerprint"] = fingerprint
             pair["explicit_bonus_end_turn"] = game.explicit_bonus_end_turn
             pair["britannia_rules_version"] = game.britannia_rules_version
+            pair["green_city_tribute_rules_version"] = game.green_city_tribute_rules_version
             positions.append((game, pair))
             found += 1
             if found == count:

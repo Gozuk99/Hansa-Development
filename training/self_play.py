@@ -569,6 +569,7 @@ class CompletedTrajectory:
     terminal_turn: bool | None = None
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
+    green_city_tribute_rules_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -3854,6 +3855,7 @@ class SelfPlayTrainer:
         turn_numbers=None,
         explicit_bonus_end_turn=False,
         britannia_rules_version=0,
+        green_city_tribute_rules_version=0,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -3965,6 +3967,7 @@ class SelfPlayTrainer:
             terminal_turn=bool(completed and action_trace) if turn_numbers is not None else None,
             explicit_bonus_end_turn=explicit_bonus_end_turn,
             britannia_rules_version=britannia_rules_version,
+            green_city_tribute_rules_version=green_city_tribute_rules_version,
         )
         if completed:
             self.progress.completed_games += 1
@@ -3991,6 +3994,7 @@ class SelfPlayTrainer:
         opening_upgrade_bonus=0,
         explicit_bonus_end_turn=True,
         britannia_rules_version=1,
+        green_city_tribute_rules_version=1,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
@@ -4060,6 +4064,7 @@ class SelfPlayTrainer:
             game,
             explicit_bonus_end_turn=explicit_bonus_end_turn,
             britannia_rules_version=britannia_rules_version,
+            green_city_tribute_rules_version=green_city_tribute_rules_version,
         )
         start_turn = game.turn_number
         if opening_upgrade_bonus and (
@@ -4322,6 +4327,7 @@ class SelfPlayTrainer:
                                 turn_numbers=(start_turn, game.turn_number),
                                 explicit_bonus_end_turn=game.explicit_bonus_end_turn,
                                 britannia_rules_version=game.britannia_rules_version,
+                                green_city_tribute_rules_version=game.green_city_tribute_rules_version,
                             )
                         error = IncompleteGameError(
                             "The game has no legal interaction at "
@@ -5457,6 +5463,7 @@ class SelfPlayTrainer:
                     turn_numbers=(start_turn, game.turn_number),
                     explicit_bonus_end_turn=game.explicit_bonus_end_turn,
                     britannia_rules_version=game.britannia_rules_version,
+                    green_city_tribute_rules_version=game.green_city_tribute_rules_version,
                 )
 
         finalize_all_move_turn(
@@ -5492,6 +5499,7 @@ class SelfPlayTrainer:
             turn_numbers=(start_turn, game.turn_number),
             explicit_bonus_end_turn=game.explicit_bonus_end_turn,
             britannia_rules_version=game.britannia_rules_version,
+            green_city_tribute_rules_version=game.green_city_tribute_rules_version,
         )
 
         if credited_opening_upgrades:

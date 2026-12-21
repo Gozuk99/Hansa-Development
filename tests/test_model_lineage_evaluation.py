@@ -43,7 +43,10 @@ from tools.evaluate_model_lineage import (
     summarize_head_to_head,
     summarize_standard,
 )
-from tools.evaluation_suite import CURRENT_EVALUATION_RULES_PROTOCOL
+from tools.evaluation_suite import (
+    CURRENT_EVALUATION_RULES_PROTOCOL,
+    PREVIOUS_EVALUATION_RULES_PROTOCOL,
+)
 from tools.evaluation_turns import TurnRecords
 from training.curriculum import ACTION_SEED_OFFSET, EVALUATION_RETRY_LIMIT, CurriculumRunner
 from training.self_play import IncompleteGameError, SelfPlayTrainer, TrainingConfig
@@ -1426,6 +1429,15 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     resume()
                 self.assertEqual(details_path.read_bytes(), historical_details)
                 self.assertEqual(json.loads(config_path.read_text()), historical_config)
+                previous_config = {
+                    **config,
+                    "evaluation_rules_protocol": PREVIOUS_EVALUATION_RULES_PROTOCOL,
+                }
+                config_path.write_text(json.dumps(previous_config), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "evaluation rules changed"):
+                    resume()
+                self.assertEqual(details_path.read_bytes(), historical_details)
+                self.assertEqual(json.loads(config_path.read_text()), previous_config)
                 config_path.write_text(json.dumps(config), encoding="utf-8")
                 with self.assertRaisesRegex(
                     RuntimeError, "original evaluation rotation and limits"
