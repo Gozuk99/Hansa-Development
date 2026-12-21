@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
+from dataclasses import replace
 import json
 from io import StringIO
 from pathlib import Path
@@ -17,8 +18,8 @@ from training.focused_curriculum import (
     _useful_focused_claim,
     verify_focused_policy,
 )
-from training.focused_plan import FOCUSED_SEED_WINDOW, FocusedSlot, focused_seed
-from training.focused_states import generate_focused_start
+from training.focused_plan import FOCUSED_SEED_WINDOW, FocusedSlot, focused_seed, focused_slot
+from training.focused_states import focused_position_key, generate_focused_start
 from training.self_play import TrainingConfig
 from training.targeted_state_generator import StateGenerationError
 
@@ -61,6 +62,64 @@ class FocusedCurriculumTests(unittest.TestCase):
                     break
                 else:
                     self.fail("No policy-visible focused witness in the bounded test seeds")
+
+    def test_keys_positions_with_same_route_layout_are_distinct(self):
+        # Actual v2 seed124 first-batch collision: the old layout-only key
+        # falsely rejects the later four-office network after the one-office network.
+        starts = [
+            generate_focused_start(focused_slot(124, index), focused_seed(index, 0, 5))
+            for index in (51, 173)
+        ]
+        first, second = (start.game for start in starts)
+        self.assertEqual(board_fingerprint(first), board_fingerprint(second))
+        self.assertEqual(first.calculate_largest_network(first.current_player), 1)
+        self.assertEqual(second.calculate_largest_network(second.current_player), 4)
+        self.assertNotEqual(focused_position_key(first), focused_position_key(second))
+
+        # A setup seed or RNG alone must not make the same decision look new.
+        repeat = deepcopy(first)
+        repeat.seed += 1
+        repeat.rng.seed(repeat.seed)
+        self.assertEqual(focused_position_key(first), focused_position_key(repeat))
+
+        # Exercise the real runner key check with the completed first position.
+        runner = object.__new__(FocusedCurriculumRunner)
+        runner.config = SimpleNamespace(seed=124, retry_limit=5)
+        runner.training_generation_number = runner.game_number = 173
+        runner.focused_origin_generation = 0
+        runner.focused_holdout_origins = frozenset()
+        runner._focused_board_keys = {focused_position_key(first)}
+        runner._pending_focused_key = None
+        runner.trainer = SimpleNamespace(config=TrainingConfig(disable_move_action=False))
+        duplicate = replace(starts[0], game=repeat)
+        duplicate.game.seed = focused_seed(173, 1, 5)
+        duplicate.game.rng.seed(duplicate.game.seed)
+        request = runner.config.seed + runner.game_number * 10_007
+        with (
+            patch(
+                "training.focused_curriculum.generate_focused_start",
+                side_effect=(starts[1], duplicate),
+            ),
+            patch(
+                "training.focused_curriculum.save_game", return_value=Path("unused.hansa")
+            ) as save,
+        ):
+            runner._generate_state(None, request, Path("unused"))
+            self.assertEqual(runner._pending_focused_key, focused_position_key(second))
+            with self.assertRaisesRegex(StateGenerationError, "repeats a completed position"):
+                runner._generate_state(None, request + 1, Path("unused"))
+            self.assertIsNone(runner._pending_focused_key)
+            save.assert_called_once()
+
+        # Repeated multiplier 2→2 is still a distinct Keys track choice.
+        repeat = deepcopy(first)
+        player = repeat.current_player
+        player.upgrade_keys()
+        key_after_first = focused_position_key(repeat)
+        multiplier = player.keys
+        player.upgrade_keys()
+        self.assertEqual(player.keys, multiplier)
+        self.assertNotEqual(focused_position_key(repeat), key_after_first)
 
     def test_keys_focus_counts_owned_offices_not_controlled_cities(self):
         config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)

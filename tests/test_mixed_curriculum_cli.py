@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 import torch
 
+from ai.observation_schema import observation_schema_metadata
+
 from tools import run_curriculum_training as cli
 from training.curriculum import (
     MODEL_CHECKPOINT_FORMAT,
@@ -91,6 +93,8 @@ class MixedCurriculumCLITests(TestCase):
             {
                 "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
                 "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
                 "curriculum_state": state,
             },
             directory / "training_checkpoint.pth",
@@ -99,6 +103,8 @@ class MixedCurriculumCLITests(TestCase):
             {
                 "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
                 "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
             },
             directory / "hansa_nn_model.pth",
         )

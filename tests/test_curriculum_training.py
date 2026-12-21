@@ -13,6 +13,8 @@ from unittest import mock
 
 import torch
 
+from ai.observation_schema import observation_schema_metadata
+
 from ai.ai_model import MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
 from training.curriculum import (
     CSV_FIELDS,
@@ -225,6 +227,8 @@ class FakeTrainer:
             {
                 "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
                 "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
                 "curriculum_state": curriculum_state,
             },
             target,
@@ -245,6 +249,8 @@ class FakeModel:
             {
                 "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
                 "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
             },
             target,
         )
@@ -1408,6 +1414,8 @@ class CurriculumTrainingTests(unittest.TestCase):
             {
                 "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
                 "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
             },
             runner.checkpoint_path,
         )
@@ -1415,6 +1423,8 @@ class CurriculumTrainingTests(unittest.TestCase):
             {
                 "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
                 "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
+                "state_dict": {"test_weight": torch.tensor([1.0])},
+                **observation_schema_metadata(),
             },
             runner.playable_model_path,
         )
@@ -1522,8 +1532,22 @@ class CurriculumTrainingTests(unittest.TestCase):
             (evaluation / "manifest.json").write_text(
                 json.dumps(
                     [
-                        {"evaluation_set": "mid_late_end"},
-                        {"evaluation_set": "fresh"},
+                        {
+                            "save_file": "standard.hansa",
+                            "metadata_file": "standard.json",
+                            "map_num": 1,
+                            "player_count": 3,
+                            "seed": 100,
+                        },
+                        {
+                            "save_file": "fresh.hansa",
+                            "metadata_file": "fresh.json",
+                            "map_num": 2,
+                            "player_count": 5,
+                            "seed": 200,
+                            "evaluation_set": "fresh",
+                            "suite_version": "10",
+                        },
                         {"evaluation_set": "mixed_development"},
                     ]
                 ),
@@ -1531,6 +1555,61 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
 
             self.assertEqual(self.runner(root)._evaluation_game_count(), 2)
+
+    def test_present_manifest_without_active_entries_stops_before_training(self):
+        for entries in ([], [{"evaluation_set": "mixed_development"}]):
+            with self.subTest(entries=entries), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                evaluation = root / "evaluation"
+                evaluation.mkdir()
+                (evaluation / "manifest.json").write_text(json.dumps(entries), encoding="utf-8")
+                trainer = FakeTrainer()
+                runner = self.runner(root, trainer)
+
+                with self.assertRaisesRegex(CurriculumRunError, "No active evaluation positions"):
+                    runner.run()
+                self.assertEqual(trainer.collect_calls, 0)
+                self.assertEqual(trainer.update_calls, 0)
+                self.assertEqual(trainer.checkpoint_calls, 0)
+                self.assertEqual(runner.batch_number, 0)
+
+                # Recheck rather than treating a suite changed after the initial
+                # preflight as a successfully completed zero-game evaluation.
+                with self.assertRaisesRegex(CurriculumRunError, "No active evaluation positions"):
+                    runner._collect_evaluation(runner.config.stages[0], root)
+                self.assertEqual(trainer.collect_calls, 0)
+
+    def test_malformed_active_manifest_stops_before_training(self):
+        valid = {
+            "save_file": "standard.hansa",
+            "metadata_file": "standard.json",
+            "map_num": 1,
+            "player_count": 3,
+            "seed": 100,
+        }
+        for entry in (
+            {},
+            {**valid, "seed": "100"},
+            {**valid, "suite_version": "not-a-version"},
+            {**valid, "starting_score_by_seat": None},
+            {**valid, "promo_markers": []},
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                evaluation = root / "evaluation"
+                evaluation.mkdir()
+                (evaluation / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+                trainer = FakeTrainer()
+                runner = self.runner(root, trainer)
+                with self.assertRaisesRegex(CurriculumRunError, "Invalid active evaluation entry"):
+                    runner.run()
+                self.assertEqual(trainer.collect_calls, 0)
+                self.assertEqual(trainer.update_calls, 0)
+                self.assertEqual(trainer.checkpoint_calls, 0)
+                self.assertEqual(runner.batch_number, 0)
+                with self.assertRaisesRegex(CurriculumRunError, "Invalid active evaluation entry"):
+                    runner._collect_evaluation(runner.config.stages[0], root)
+                self.assertEqual(trainer.collect_calls, 0)
 
     def test_one_iteration_trains_evaluates_checkpoints_and_logs_csv(self):
         with tempfile.TemporaryDirectory() as directory:
