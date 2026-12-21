@@ -72,6 +72,31 @@ Use a different seed range for new practice boards. Pass
 `--held-out-suite PATH` with the suite directory containing `manifest.json`
 to protect an additional evaluation suite.
 
+To generate Britannia regional Move→Claim practice, use the same generator:
+
+```powershell
+python tools/check_move_claim_pairs.py --save-practice --britannia-regional --seed 922800 --count 1
+```
+
+This opt-in mode first earns a Cardiff or Carlisle office through legal play,
+then prepares a Move→Claim involving Wales or Scotland. It covers Wales to
+Wales or England for all three player counts, and Scotland to Scotland or
+England for four and five players (three-player Britannia has no Scotland
+routes). `--count` is the maximum per supported transition and player count.
+The positions have zero board points and no Actions upgrades, but getting
+permission can take more than three rounds (bounded at round 8).
+They are labeled early by score, with the actual round and regional setup
+recorded in embedded metadata. When a legal but wrong-country pickup exists,
+its index and original target vacancy are recorded only after verifying that
+the immediate drop after that pickup is masked.
+Each regional example has Book 2 and zero general stock at the saved start.
+Both proof branches pick up two pieces before placing either, matching the
+current training pickup scaffold and normal Move gate. The productive branch
+fills the target and claims next; the comparison branch does not create a
+claim. These are verified legal choices, not forced training decisions or a
+promise that the model will select them. A custom checkpoint with a Move gate
+that blocks even zero-stock positions may still hide the first pickup.
+
 The boards are saved under `training_data/generated/training/move_claims/`.
 From the repository folder, practice only on that pool with:
 
