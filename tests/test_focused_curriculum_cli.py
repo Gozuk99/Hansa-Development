@@ -1,0 +1,114 @@
+"""Validate CLI routing and copy safeguards without collecting games or updating weights."""
+
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from tools import run_curriculum_training as cli
+from training.curriculum import CurriculumRunner
+from training.focused_plan import FOCUSED_PROFILE
+
+
+class FocusedCurriculumCLITests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.source = self.root / "backup"
+        self.source.mkdir()
+        self.checkpoint = self.root / "experiment" / "training_checkpoint.pth"
+        self.run = self.checkpoint.with_name("training_checkpoint.pth.run")
+        self.run.mkdir(parents=True)
+        self.csv = self.run / "results.csv"
+        self.playable = self.run / "hansa_nn_model.pth"
+        self.metadata = {}
+        for name, key, copy in (
+            ("training_checkpoint.pth", "training_checkpoint_sha256", self.checkpoint),
+            ("results.csv", "results_sha256", self.csv),
+            ("hansa_nn_model.pth", "model_sha256", self.playable),
+        ):
+            payload = name.encode()
+            (self.source / name).write_bytes(payload)
+            copy.write_bytes(payload)
+            self.metadata[key] = hashlib.sha256(payload).hexdigest()
+        self.state = {"batch_complete": True, "results_sha256": self.metadata["results_sha256"]}
+        self.trainer = SimpleNamespace(
+            config=cli.TrainingConfig(full_income_square_green_city=True),
+            curriculum_state=self.state,
+        )
+        self.loader = self.enterContext(
+            patch.object(cli.SelfPlayTrainer, "from_checkpoint", return_value=self.trainer)
+        )
+        self.verify = self.enterContext(
+            patch.object(cli, "verify_completed_backup", return_value=self.metadata)
+        )
+        self.runner = self.enterContext(patch.object(cli, "FocusedCurriculumRunner"))
+        self.runner.return_value.run.side_effect = RuntimeError("stop before games")
+        self.args = [
+            "--checkpoint",
+            str(self.checkpoint),
+            "--iterations",
+            "500",
+            "--focused-curriculum",
+        ]
+        self.first = [*self.args, "--focused-backup", str(self.source)]
+
+    def test_first_opt_in_verifies_copy_and_retains_checkpoint_policy(self):
+        with self.assertRaisesRegex(SystemExit, "--focused-backup"):
+            cli.main(self.args)
+        self.runner.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "stop before games"):
+            cli.main(self.first)
+        self.verify.assert_called_once_with(self.source)
+        self.assertTrue(self.runner.call_args.args[0].config.full_income_square_green_city)
+        self.assertEqual(self.runner.call_args.args[1].training_games_per_batch, 500)
+        self.runner.return_value.run.assert_called_once()
+
+    def test_resume_requires_profile_flag_and_preserves_opt_in(self):
+        self.trainer.curriculum_state = {**self.state, "focused_profile": FOCUSED_PROFILE}
+        with self.assertRaisesRegex(SystemExit, "requires --focused-curriculum"):
+            cli.main(self.args[:-1])
+        self.runner.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "stop before games"):
+            cli.main(self.args)
+        self.verify.assert_not_called()
+        self.runner.return_value.run.assert_called_once()
+
+    def test_copy_mismatch_and_protected_eval_fail_before_loading(self):
+        self.csv.write_text("tampered")
+        with self.assertRaisesRegex(SystemExit, "does not match the completed backup"):
+            cli.main(self.first)
+        self.loader.assert_not_called()
+        self.csv.write_bytes((self.source / "results.csv").read_bytes())
+        with self.assertRaisesRegex(SystemExit, "evaluation, or practice"):
+            cli.main([*self.first, "--evaluation-suite", str(self.checkpoint.parent)])
+        self.loader.assert_not_called()
+        self.runner.assert_not_called()
+
+    def test_reject_other_experiments_and_wrong_batch_size(self):
+        with self.assertRaisesRegex(SystemExit, "separate existing checkpoint copy"):
+            cli.main(["--focused-curriculum", "--iterations", "500"])
+        with self.assertRaisesRegex(SystemExit, "exactly 500"):
+            cli.main([*self.first, "--iterations", "250"])
+        with self.assertRaisesRegex(SystemExit, "separate from undo and opening"):
+            cli.main([*self.first, "--learn-avoidable-move-undos"])
+        with self.assertRaisesRegex(SystemExit, "without other experimental switches"):
+            cli.main([*self.first, "--mixed-positions", str(self.root / "unused.json")])
+        self.loader.assert_not_called()
+        self.trainer.config = replace(self.trainer.config, learn_avoidable_move_undos=True)
+        with self.assertRaisesRegex(SystemExit, "separate from undo and opening"):
+            cli.main(self.first)
+        self.runner.assert_not_called()
+
+    def test_core_ordinary_runner_rejects_accidental_focused_resume(self):
+        trainer = SimpleNamespace(curriculum_state={"focused_profile": FOCUSED_PROFILE})
+        with self.assertRaisesRegex(ValueError, "original focused curriculum profile"):
+            CurriculumRunner(
+                trainer,
+                None,
+                checkpoint_path=self.checkpoint,
+                playable_model_path=self.playable,
+                csv_path=self.csv,
+            )
