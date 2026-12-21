@@ -288,7 +288,12 @@ and scaffold. Use the given player count and Move capacity with
 |---|---:|---:|---:|
 | Base | 11 | 3 | 3 |
 | Eastern Hanseatic League | 8,000,098 | 4 | 4 |
-| Britannia | 9,000,106 | 3 | 4 |
+
+For Britannia, the current-rule regression uses seed 14,884,596, three players,
+Move4 and `max_attempts=1`. The generator proves the winning line, but the
+collector test first transfers the actor's eight general-stock squares to
+personal supply (leaving two circles), preserving the total stock and board.
+Do not treat the unmodified generated seed as a training-ready start.
 
 The trainer test supplies the known line to check that its normal move choices
 allow it and its normal scoring credits only the winner. This is not evidence
