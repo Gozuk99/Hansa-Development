@@ -9,6 +9,7 @@ import tempfile
 
 from game.action_schema import action_schema_metadata, validate_action_schema_metadata
 from game.persistence import load_game
+from game.game_runner import configure_simulation_rules
 
 
 FORMAT = "hansa-evaluation-v1"
@@ -54,6 +55,8 @@ def save_evaluation_record(directory, start, trajectory, row):
         "scores": trajectory.final_scores,
         "winner_seats": [index + 1 for index in trajectory.winner_indices],
         "action_trace": trajectory.action_trace,
+        "explicit_bonus_end_turn": getattr(trajectory, "explicit_bonus_end_turn", False),
+        "britannia_rules_version": getattr(trajectory, "britannia_rules_version", 0),
     }
     raw = json.dumps(record, separators=(",", ":")).encode()
     game_id = hashlib.sha256(raw).hexdigest()
@@ -111,5 +114,13 @@ def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, 
         verified_start = Path(directory) / start.name
         verified_start.write_bytes(snapshot)
         game = load_game(verified_start, restore_ai_model=restore_ai_model)
+    explicit_end = record.get("explicit_bonus_end_turn", False)
+    britannia_version = record.get("britannia_rules_version", 0)
+    # Fixed starts may predate the policy used by the actual simulation.
+    configure_simulation_rules(
+        game,
+        explicit_bonus_end_turn=explicit_end,
+        britannia_rules_version=britannia_version,
+    )
     game.set_interactive_errors(False)
     return digest, record, game

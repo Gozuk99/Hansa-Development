@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from game.action_groups import unmasked_action_groups
+from game.game_runner import configure_simulation_rules
 from game.turn_state import TurnPhase
 from training.practice_overlap import verified_holdout, verify_practice_disjoint
 from training.practice_positions import (
@@ -95,10 +96,18 @@ def build_mixed_batch_plan(paths, *, seed, evaluation_suite, practice_root=None)
             raise ValueError(f"{path.name}: save changed while checking it")
         if game.game_end or game.turn_phase is not TurnPhase.ACTIONS:
             raise ValueError(f"{path.name}: choose an active normal-action position")
+        # Preserve the identity of the original saved board, but validate
+        # the decisions it will actually expose under current training rules.
+        key = message_neutral_position_key(game)
+        try:
+            configure_simulation_rules(
+                game, explicit_bonus_end_turn=True, britannia_rules_version=1
+            )
+        except ValueError as error:
+            raise ValueError(f"{path.name}: {error}") from error
         legal = tuple(i for i, enabled in enumerate(game.ai_action_mask()) if enabled)
         if len(unmasked_action_groups(game, legal)) < len(SAVED_RANKS):
             raise ValueError(f"{path.name}: two distinct legal choices are required")
-        key = message_neutral_position_key(game)
         if key in positions:
             raise ValueError(f"{path.name}: the same board was selected twice")
         if type(game.seed) is not int:

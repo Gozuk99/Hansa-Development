@@ -51,6 +51,14 @@ Fixed evaluation and training share the configured Top-K pool sizes (by default,
 2, 4, 6, 8, and 10). Fixed evaluation rotates its own tier roster and turns off
 epsilon, the extra chance to choose a random move.
 
+New training and evaluation use current game rules, including optional bonus
+markers after paid actions and corrected Britannia permissions and scoring.
+Existing model weights and the 54 fixed evaluation boards remain usable;
+older evaluation records replay under their recorded rules. An old Britannia
+position midway through a turn cannot be converted safely for new training.
+Use a saved position at the start of a turn instead. Results across the old
+and current rules are not a like-for-like measure of improvement.
+
 ### Open the training dashboard
 
 To open the dashboard for the default run, run this from the repository root:

@@ -987,6 +987,10 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
             _resolved_bonus_marker_setup(request),
         ),
     }
+    # The corrected Britannia scoring changes generated board balancing even
+    # for identical seeds. Never overwrite a state ID from the old scoring rules.
+    if request.map_num == 3:
+        identity["britannia_scoring_layout_version"] = 1
     # Only these prepared Move boards use the changed seeded gap layout.
     # Keep existing IDs for fixed evaluation and all unaffected generators.
     if (
