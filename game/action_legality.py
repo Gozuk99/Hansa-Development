@@ -143,6 +143,14 @@ def mask_post_action(game):
     supply_circles = current_player.personal_supply_circles
     total_supply = supply_squares + supply_circles
     move_feasibility = None
+    # After a marker's pickups, incompatible regions or maritime shapes can
+    # strand a later held piece. Unrestricted Base destinations need no solver.
+    check_marker_move_feasibility = (
+        (game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2)
+        and current_player.pieces_to_pickup == 0
+        and len(current_player.holding_pieces) > 1
+        and (game.map_num == 3 or any(route.required_circles for route in game.selected_map.routes))
+    )
     displacement_feasibility = {}
     # Placement already requires a nearest target; fallback pickup may be elsewhere.
     displacement_targets = set(game.all_empty_posts) if game.waiting_for_displaced_player else ()
@@ -180,11 +188,10 @@ def mask_post_action(game):
                     piece = current_player.holding_pieces[0]
                     same_country = game.map_num == 3
                     if _move_piece_fits(current_player, piece, post, same_country=same_country):
-                        if same_country and len(current_player.holding_pieces) > 1:
-                            if move_feasibility is None:
-                                move_feasibility = _MovePlacementFeasibility(
-                                    game, same_country=True
-                                )
+                        if check_marker_move_feasibility and move_feasibility is None:
+                            move_feasibility = _MovePlacementFeasibility(
+                                game, same_country=same_country
+                            )
                         if move_feasibility is None or move_feasibility.can_finish(post):
                             shape_offset = MAX_POSTS if piece[0] == "circle" else 0
                             post_tensor[shape_offset + post_idx] = 1
