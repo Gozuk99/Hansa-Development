@@ -30,8 +30,8 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
-from ai.rank_weights import inverse_sqrt_rank_weights, normalized_rank_weights
-from game.action_codec import DEFAULT_ACTION_CODEC
+from ai.rank_weights import inverse_sqrt_rank_weights as inverse_sqrt_rank_weights
+from ai.rank_weights import normalized_rank_weights
 from game.action_legality import minimum_full_income_merchants
 from game.action_groups import (
     ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
@@ -42,7 +42,6 @@ from game.action_groups import (
     rank_group_positions,
 )
 from game.action_schema import (
-    ACTION_SPACE_SIZE,
     CITY,
     GREEN_CITY_SLOT_START,
     INCOME,

@@ -44,6 +44,20 @@ class Map:
         # Prepare the starting bonus markers
         self.assign_bm_pool_default()
 
+    @staticmethod
+    def _create_special_prestige_upgrade(city):
+        """Create the four-slot prestige upgrade centered above its city."""
+        circle_size = CIRCLE_RADIUS * 2
+        width = circle_size * 4 + SPACING * 4
+        return Upgrade(
+            city.name,
+            "SpecialPrestigePoints",
+            (city.x_pos + (city.width / 2)) - (width / 2),
+            city.y_pos - circle_size - (SPACING * 2),
+            width=width,
+            height=circle_size + SPACING * 2,
+        )
+
     def set_messages_enabled(self, enabled):
         """Enable console messages for interactive games only."""
         self.messages_enabled = bool(enabled)

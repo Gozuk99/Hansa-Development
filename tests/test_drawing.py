@@ -26,9 +26,11 @@ from drawing.game_window import GameWindow
 from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
+from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import ActionSchemaCompatibilityError
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
+from game.structured_actions import CityInteraction, PieceShape, PostInteraction
 from map_data.constants import COLOR_NAMES
 from tests.test_htn_rotation_export import completed_rotation_game
 
@@ -300,9 +302,6 @@ class DrawingTests(unittest.TestCase):
     def test_turn_panel_shows_unclipped_city_help_and_long_prompt_on_each_map(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
-        from game.action_codec import DEFAULT_ACTION_CODEC
-        from game.structured_actions import CityInteraction
-
         prompt = "Place every pending marker on a legal empty route"
         choice = DEFAULT_ACTION_CODEC.encode(CityInteraction(0))
         for board in (1, 2, 3):
@@ -423,9 +422,6 @@ class DrawingTests(unittest.TestCase):
         game = GameConfiguration(seed=124).create_game()
         window = GameWindow(game)
         window.clock = Mock()  # Scripted events do not need real-time frame pacing.
-        from game.action_codec import DEFAULT_ACTION_CODEC
-        from game.structured_actions import CityInteraction, PieceShape, PostInteraction
-
         actions = [DEFAULT_ACTION_CODEC.encode(PostInteraction(0, PieceShape.TRADER))]
         actions.extend(DEFAULT_ACTION_CODEC.encode(CityInteraction(slot)) for slot in range(12))
         observed = []

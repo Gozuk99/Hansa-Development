@@ -13,6 +13,8 @@ version 6; unrelated schema mismatches remain rejected.
 ## Start or resume training
 
 Run from the repo root. This trains on the computer running the command.
+The bare command below starts or resumes ordinary training only. For a focused
+run, use the same focused command in the section below.
 
 ```powershell
 python tools/run_curriculum_training.py
@@ -380,7 +382,7 @@ filename starts with its selected stage (fresh, early, mid, late or end).
 | Source folder | What is stored |
 | --- | --- |
 | `manual/` | Positions you saved for training |
-| `close_calls/` | AI-found practice positions |
+| `close_calls/` | New close calls from verified imported human games; older captures may remain |
 | `upgrade_claims/` | Generated positions one claim away from an ability upgrade |
 | `move_claims/` | Generated Move→Claim practice positions |
 | `near_term_wins/` | Explicitly selected endgame witnesses |
