@@ -3181,7 +3181,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             gained_upgrade=False,
             gained_marker=False,
             gained_points=False,
-            gained_permanent_marker_benefit=False,
+            route_had_permanent_marker=False,
         )
         self.assertEqual(penalty, POINTLESS_ROUTE_CLAIM_PENALTY)
 
@@ -3191,7 +3191,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             "gained_upgrade",
             "gained_marker",
             "gained_points",
-            "gained_permanent_marker_benefit",
+            "route_had_permanent_marker",
         )
         for outcome in outcomes:
             values = {name: name == outcome for name in outcomes}
@@ -3347,7 +3347,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         validate_loaded_game(game)
         return game
 
-    def test_inert_permanent_markers_do_not_exempt_pointless_claims(self):
+    def test_permanent_claims_keep_generic_penalty_exemption_even_when_inert(self):
         for player_count in (3, 4, 5):
             for marker_type, index, useful_reward in (
                 ("+1Priv", 258, 300),
@@ -3390,8 +3390,69 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         result = self._collect_scripted_reward_trace(game, (index,))
                         self.assertEqual(result.spent_action_count, 1)
                         self.assertEqual(
-                            result.decisions[0].immediate_reward, useful_reward if useful else -200
+                            result.decisions[0].immediate_reward, useful_reward if useful else 50
                         )
+
+    def test_inert_permanent_claim_does_not_earn_move_claim_combo(self):
+        for player_count in (3, 4, 5):
+            for marker_type, script, useful_reward in (
+                ("+1Priv", (0, 1, 127, 128, 258), 450),
+                ("MoveAny2", (0, 1, 124, 125, 257), 200),
+                ("ClaimGreenCity", (0, 1, 130, 10, 259), 200),
+            ):
+                for useful in (False, True):
+                    with self.subTest(player_count=player_count, marker=marker_type, useful=useful):
+                        game = self._permanent_claim_fixture(player_count, marker_type)
+                        player, opponent = game.players[:2]
+                        route = next(
+                            route
+                            for route in game.selected_map.routes
+                            if route.has_permanent_bm_type == marker_type
+                        )
+                        for source, target in zip(
+                            game.selected_map.routes[0].posts, route.posts[:2]
+                        ):
+                            shape = target.owner_piece_shape
+                            target.reset_post()
+                            source.claim(player, shape)
+                        if marker_type == "+1Priv" and not useful:
+                            for _ in range(3):
+                                self.assertTrue(player.perform_upgrade("Privilege"))
+                        elif marker_type == "ClaimGreenCity" and not useful:
+                            player.general_stock_squares += player.personal_supply_squares
+                            player.general_stock_circles += player.personal_supply_circles
+                            player.personal_supply_squares = player.personal_supply_circles = 0
+                        elif marker_type == "MoveAny2" and useful:
+                            game.selected_map.routes[0].posts[2].claim(opponent, "square")
+                            opponent.personal_supply_squares -= 1
+                        office = route.cities[0].offices[0]
+                        suffix = "circles" if office.shape == "circle" else "squares"
+                        stock = f"general_stock_{suffix}"
+                        supply = f"personal_supply_{suffix}"
+                        source = stock if getattr(opponent, stock) else supply
+                        setattr(opponent, source, getattr(opponent, source) - 1)
+                        office.controller = opponent
+                        office.owner_piece_shape = office.shape
+                        office.color = opponent.color
+                        validate_loaded_game(game)
+                        replay = deepcopy(game)
+                        before = replay.projected_scores()
+                        for index in script:
+                            self.assertTrue(replay.ai_action_mask()[index])
+                            replay.apply_ai_action(index)
+                            validate_loaded_game(replay)
+                        self.assertEqual(replay.players[0].paid_actions_spent_this_turn, 2)
+                        after = replay.projected_scores()
+                        self.assertEqual(after[0], before[0])
+                        self.assertEqual(after[1], before[1] + 1)
+                        result = self._collect_scripted_reward_trace(game, script)
+                        self.assertEqual(result.spent_action_count, 2)
+                        self.assertEqual(result.move_action_count, 1)
+                        self.assertEqual(result.move_claim_conversions, int(useful))
+                        self.assertEqual(
+                            result.decisions[-1].immediate_reward, useful_reward if useful else -50
+                        )
+                        self.assertEqual(result.decisions[-1].player_reward_deltas[1], 100)
 
     def test_inert_permanent_claim_can_end_the_game_in_a_win(self):
         for player_count in (3, 4, 5):
@@ -3483,7 +3544,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
         self.assertEqual(restricted.spent_action_count, 2)
         self.assertEqual([item.action_index for item in restricted.decisions], [259, 256])
-        self.assertEqual(restricted.decisions[0].immediate_reward, -200)
+        self.assertEqual(restricted.decisions[0].immediate_reward, 50)
         self.assertEqual(restricted.winner_indices, (0,))
         self.assertEqual(restricted.terminal_rewards, (2450.0, 0.0, 0.0))
 
