@@ -51,6 +51,7 @@ from game.action_schema import (
     green_city_catalogue,
     validate_action_schema_metadata,
 )
+from game.britannia_place_two import plan_britannia_place_two
 from game.game_actions import InvalidActionError
 from game.game_info import GREEN_CITY_SKIP_INDEX
 from game.invariants import GameInvariantError, validate_game
@@ -2080,14 +2081,17 @@ def grant_movement_workflow_terminal_credit(decisions, workflow_id):
         raise ValueError(f"Movement workflow {workflow_id} has no recorded decisions")
 
 
-def credited_movement_workflows(workflow_routes, completed_routes, claimed_route):
-    """Return Move workflows that contributed to the immediately claimed route."""
+def credited_movement_workflows(
+    workflow_destinations, completed_routes, claimed_route, claimed_shapes
+):
+    """Exclude earlier retained contributions whose shapes no longer occur on the claim."""
     if claimed_route not in completed_routes:
         return ()
+    claim_destinations = frozenset((claimed_route, shape) for shape in claimed_shapes)
     return tuple(
         workflow_id
-        for workflow_id, destination_routes in workflow_routes
-        if claimed_route in destination_routes
+        for workflow_id, destinations in workflow_destinations
+        if not destinations.isdisjoint(claim_destinations)
     )
 
 
@@ -2285,10 +2289,25 @@ def _pointless_movement_type_from_piece_states(
     origin_pieces,
     destination_pieces,
     post_routes=None,
+    *,
+    snapshot=None,
+    post_route_indices=None,
 ):
     """Classify exact or equivalent movement from explicit post-piece states."""
     if not origin_pieces or len(origin_pieces) != len(destination_pieces):
         return None
+    if snapshot is not None and post_route_indices is not None:
+        # An interleaved Move may lift the same piece twice. Compare only its
+        # touched posts with the genuine pre-Move state, including a predicted
+        # final placement for the existing ranking lesson.
+        final_states = {post: (owner, shape) for post, owner, shape in destination_pieces}
+        touched_posts = final_states.keys() | {post for post, _, _ in origin_pieces}
+        if all(
+            snapshot[post_route_indices[post]][post_routes[post].posts.index(post)]
+            == final_states.get(post, (post.owner, post.owner_piece_shape))
+            for post in touched_posts
+        ):
+            return "exact_restoration"
     original = {post: (owner, shape) for post, owner, shape in origin_pieces}
     if len(original) != len(origin_pieces):
         return None
@@ -2315,12 +2334,16 @@ def _pointless_movement_type_from_piece_states(
     return None
 
 
-def pointless_movement_type(origin_pieces, destination_posts, post_routes=None):
+def pointless_movement_type(
+    origin_pieces, destination_posts, post_routes=None, *, snapshot=None, post_route_indices=None
+):
     """Classify exact or indistinguishable non-maritime movement."""
     return _pointless_movement_type_from_piece_states(
         origin_pieces,
         tuple((post, post.owner, post.owner_piece_shape) for post in destination_posts),
         post_routes,
+        snapshot=snapshot,
+        post_route_indices=post_route_indices,
     )
 
 
@@ -2391,6 +2414,9 @@ def pointless_final_placement_action_groups(
     post_contexts,
     semantic_action_groups,
     selected_action_index,
+    *,
+    snapshot=None,
+    post_route_indices=None,
 ):
     """Classify the selected final placement and its non-pointless semantic alternatives."""
     if not origin_pieces:
@@ -2425,6 +2451,8 @@ def pointless_final_placement_action_groups(
                     origin_pieces,
                     candidate_destination_pieces,
                     post_routes,
+                    snapshot=snapshot,
+                    post_route_indices=post_route_indices,
                 )
             )
         if not member_types:
@@ -2610,7 +2638,11 @@ def usable_permanent_claim_benefit(game, player, route, *, square_only_green_cit
         return game.waiting_for_bm_move_any_2 and any(
             route.has_tradesmen() for route in game.selected_map.routes
         )
-    # Preserve the existing exemption for other permanent placement workflows.
+    if marker.type == "Place2ScotlandOrWales":
+        return game.pending_britannia_place2 and any(
+            plan_britannia_place_two(game, circles) is not None for circles in range(3)
+        )
+    # The route's returned pieces can be placed by the other permanent workflow.
     return True
 
 
@@ -4636,7 +4668,7 @@ class SelfPlayTrainer:
                     keys_index_before = acting_player.keys_index
                     move_placement_post = None
                     snapshot = None
-                    movement_destination_routes = frozenset()
+                    movement_destinations = frozenset()
                     move_blocks_next_player = False
                     route_building_reward = 0.0
                     route_building_post = None
@@ -4755,6 +4787,8 @@ class SelfPlayTrainer:
                             post_contexts,
                             semantic_action_groups,
                             action_index,
+                            snapshot=snapshot,
+                            post_route_indices=post_route_indices,
                         )
                     general_stock_before = (
                         acting_player.general_stock_squares + acting_player.general_stock_circles
@@ -4762,6 +4796,17 @@ class SelfPlayTrainer:
                     score_before = acting_player.score
                     office_count_before = _office_count_before_claim(
                         game, acting_player, action, action_phase
+                    )
+                    # A paid claim clears its route. Read shapes beforehand only
+                    # when prior Move terminal attribution might be needed.
+                    claimed_shapes_before = (
+                        frozenset(
+                            post.owner_piece_shape
+                            for post in game.selected_map.routes[action.route_slot].posts
+                            if post.owner is acting_player
+                        )
+                        if pending_terminal_move_workflows and office_count_before is not None
+                        else frozenset()
                     )
                     bonus_marker_count_before = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
@@ -4958,6 +5003,8 @@ class SelfPlayTrainer:
                         move_origin_pieces,
                         move_destination_posts,
                         post_routes,
+                        snapshot=snapshot,
+                        post_route_indices=post_route_indices,
                     )
                     no_change_penalty = (
                         float(POINTLESS_MOVEMENT_LOCAL_TARGET) if no_change_type else 0.0
@@ -5086,8 +5133,8 @@ class SelfPlayTrainer:
                         }
                         # Terminal attribution tracks a changed destination still
                         # present at completion, not a transient visit or restoration.
-                        movement_destination_routes = frozenset(
-                            post_route_indices[post]
+                        movement_destinations = frozenset(
+                            (post_route_indices[post], post.owner_piece_shape)
                             for post in retained_destination_posts
                             if snapshot is not None
                             and snapshot[post_route_indices[post]][
@@ -5213,7 +5260,7 @@ class SelfPlayTrainer:
                         player_reward_deltas = tuple(adjusted)
                     if normal_move_completed:
                         pending_terminal_move_workflows.append(
-                            (movement_workflow_id, movement_destination_routes)
+                            (movement_workflow_id, movement_destinations)
                         )
                         pending_terminal_completed_routes.update(newly_completed_routes)
                     else:
@@ -5226,6 +5273,7 @@ class SelfPlayTrainer:
                             pending_terminal_move_workflows,
                             pending_terminal_completed_routes,
                             claimed_route,
+                            claimed_shapes_before,
                         ):
                             grant_movement_workflow_terminal_credit(decisions, workflow_id)
                         pending_terminal_move_workflows.clear()
