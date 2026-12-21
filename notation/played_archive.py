@@ -43,6 +43,7 @@ def save_played_game(
     initial_favours=None,
     explicit_bonus_end_turn=False,
     britannia_rules_version=0,
+    green_city_tribute_rules_version=0,
     root=None,
 ):
     """Save one trusted completed export; an HTN exists only after matching provenance."""
@@ -50,6 +51,12 @@ def save_played_game(
         raise ValueError("Choose a supported map and player count")
     if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
         raise ValueError("The learning archive needs a valid Britannia rules version")
+    if (
+        type(green_city_tribute_rules_version) is not int
+        or green_city_tribute_rules_version not in (0, 1)
+        or (map_num != 2 and green_city_tribute_rules_version != 0)
+    ):
+        raise ValueError("The learning archive needs a valid green-city Tribute rules version")
     if type(explicit_bonus_end_turn) is not bool:
         raise ValueError("The learning archive needs a valid bonus end-turn mode")
     if type(setup_seed) is not int:
@@ -77,13 +84,15 @@ def save_played_game(
     # Portable HTN may normalize the exact interaction order or omit the setup seed.
     # Keep genuinely distinct histories, but don't key on attribution.
     identity_parts = [digest, setup_seed, action_trace]
-    if explicit_bonus_end_turn or britannia_rules_version:
+    if explicit_bonus_end_turn or britannia_rules_version or green_city_tribute_rules_version:
         identity_parts.append(
             {
                 "explicit_bonus_end_turn": explicit_bonus_end_turn,
                 "britannia_rules_version": britannia_rules_version,
             }
         )
+    if green_city_tribute_rules_version:
+        identity_parts[-1]["green_city_tribute_rules_version"] = green_city_tribute_rules_version
     identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
     folder = (
         Path(root if root is not None else PRACTICE_ROOT)
@@ -110,9 +119,11 @@ def save_played_game(
         "action_trace": action_trace,
         **action_schema_metadata(),
     }
-    if explicit_bonus_end_turn or britannia_rules_version:
+    if explicit_bonus_end_turn or britannia_rules_version or green_city_tribute_rules_version:
         provenance["explicit_bonus_end_turn"] = explicit_bonus_end_turn
         provenance["britannia_rules_version"] = britannia_rules_version
+    if green_city_tribute_rules_version:
+        provenance["green_city_tribute_rules_version"] = green_city_tribute_rules_version
     folder.mkdir(parents=True, exist_ok=True)
     # If publication stops midway, retrying the same game recovers the identical
     # provenance; a future reader must pair HTN bytes with this SHA-bound record.
@@ -174,16 +185,25 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
     britannia_version = data.get("britannia_rules_version", 0)
     if type(britannia_version) is not int or britannia_version not in (0, 1):
         raise ValueError("Invalid recorded Britannia rules version")
+    green_city_tribute_rules_version = data.get("green_city_tribute_rules_version", 0)
+    if (
+        type(green_city_tribute_rules_version) is not int
+        or green_city_tribute_rules_version not in (0, 1)
+        or (board != 2 and green_city_tribute_rules_version != 0)
+    ):
+        raise ValueError("Invalid recorded green-city Tribute rules version")
     if type(explicit_end) is not bool:
         raise ValueError("Invalid recorded bonus end-turn mode")
     identity_parts = [digest, seed, trace]
-    if explicit_end or britannia_version:
+    if explicit_end or britannia_version or green_city_tribute_rules_version:
         identity_parts.append(
             {
                 "explicit_bonus_end_turn": explicit_end,
                 "britannia_rules_version": britannia_version,
             }
         )
+    if green_city_tribute_rules_version:
+        identity_parts[-1]["green_city_tribute_rules_version"] = green_city_tribute_rules_version
     identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
     if (
         data["htn_sha256"] != digest
@@ -229,5 +249,6 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
         use_emperors_favour=module == "EF",
         explicit_bonus_end_turn=explicit_end,
         britannia_rules_version=britannia_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     return identity, text, parsed, record, set(humans), tiles

@@ -22,6 +22,7 @@ def capture_recording(game, actions, initial_favours):
         "setup": _setup(game),
         "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
         "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
+        "green_city_tribute_rules_version": getattr(game, "green_city_tribute_rules_version", 0),
         "action_trace": tuple(actions),
         "initial_favours": initial_favours,
         **action_schema_metadata(),
@@ -42,6 +43,13 @@ def restore_recording(game, saved):
         type(britannia_version) is not int
         or britannia_version not in (0, 1)
         or britannia_version != getattr(game, "britannia_rules_version", 0)
+    ):
+        return None
+    green_city_version = saved.get("green_city_tribute_rules_version", 0)
+    if (
+        type(green_city_version) is not int
+        or green_city_version not in (0, 1)
+        or green_city_version != getattr(game, "green_city_tribute_rules_version", 0)
     ):
         return None
     if type(explicit_end) is not bool or explicit_end != getattr(
@@ -84,6 +92,7 @@ def restore_recording(game, saved):
             use_emperors_favour=game.use_emperors_favour,
             explicit_bonus_end_turn=explicit_end,
             britannia_rules_version=britannia_version,
+            green_city_tribute_rules_version=green_city_version,
         )
         if favours is not None:
             set_initial_favours(replayed, favours)

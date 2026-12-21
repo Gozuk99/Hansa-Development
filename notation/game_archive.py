@@ -685,6 +685,7 @@ def read_game_archive(
                 replay_rules = {
                     "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
                     "britannia_rules_version": indexed.britannia_rules_version,
+                    "green_city_tribute_rules_version": indexed.green_city_tribute_rules_version,
                 }
             else:
                 record = parse(data.decode("utf-8-sig"))

@@ -68,14 +68,18 @@ class _Promo(_Translator):
         if "Position" not in headers:
             _require("SilverPool" in headers, "Experimental promo history needs a SilverPool")
             standard = {key: value for key, value in headers.items() if key != "SilverPool"}
-            super().__init__(standard, None, explicit_bonus_end_turn=False)
+            super().__init__(
+                standard, None, explicit_bonus_end_turn=False, green_city_tribute_rules_version=0
+            )
             self.game.selected_map.configure_bonus_marker_supply(_pool(headers["SilverPool"]))
         else:
             _require(
                 not {"SilverPool", "Markers", "StartSeat"} & headers.keys(),
                 "Position already supplies the markers and starting seat",
             )
-            self.game = create_headless_game(1, 3, seed=0, explicit_bonus_end_turn=False)
+            self.game = create_headless_game(
+                1, 3, seed=0, explicit_bonus_end_turn=False, green_city_tribute_rules_version=0
+            )
             self.start = 1
             self.routes, self.posts = board_addresses(self.game)
             self.cities = {city_code(city): city for city in self.game.selected_map.cities}

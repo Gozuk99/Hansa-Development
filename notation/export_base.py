@@ -287,6 +287,7 @@ def export_base_game(record, *, initial_favours=None):
         use_emperors_favour=record.use_emperors_favour,
         explicit_bonus_end_turn=record.explicit_bonus_end_turn,
         britannia_rules_version=record.britannia_rules_version,
+        green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     )
     if initial_favours is not None:
         set_initial_favours(game, initial_favours)
@@ -536,6 +537,7 @@ def export_base_game(record, *, initial_favours=None):
         after_item=verify_item,
         explicit_bonus_end_turn=record.explicit_bonus_end_turn,
         britannia_rules_version=record.britannia_rules_version,
+        green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     ).game
     if next(expected_outcomes, None) is not None:
         raise HTNError("Exported HTN did not replay every recorded outcome")
