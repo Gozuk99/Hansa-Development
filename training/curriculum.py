@@ -1961,7 +1961,9 @@ class CurriculumRunner:
                         incomplete += 1
                     if candidate_reason != "no_replacement_route":
                         trajectory = candidate
+                        del candidate
                         break
+                    del candidate
                     failure_reason = "no_replacement_route"
                     incomplete += 1
                     self._report(
@@ -1974,7 +1976,6 @@ class CurriculumRunner:
                         f"with {failure_reason}; keeping the fixed state for the next batch"
                     )
                     continue
-                trajectories.append(trajectory)
                 evaluation_loss = self.trainer.trajectory_loss(trajectory)
                 result = getattr(trajectory, "completion_reason", "normal")
                 displayed_result = (
@@ -2021,6 +2022,11 @@ class CurriculumRunner:
                             f"WARNING: could not record evaluation game {self.report_game_number}: "
                             f"{error}"
                         )
+                # All consumers of decision tensors have finished. Keep the original
+                # metrics, trace, outcomes and rule provenance, not the large
+                # per-interaction observation and mask buffers across the suite.
+                trajectories.append(SimpleNamespace(**{**vars(trajectory), "decisions": ()}))
+                del trajectory
         finally:
             self.trainer.progress = progress
             self.trainer.rng.setstate(rng_state)
