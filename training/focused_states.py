@@ -2,20 +2,42 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from random import Random
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.game_config import GameConfiguration, human_players
+from game.game_runner import legal_action_indices
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
+from map_data.constants import DARK_GREEN
 from tools.check_move_claim_pairs import _regional_discovery, _verify_pair
 from tools.generate_move_claim_early import generate_regional_case, regional_transitions
 from training.balanced_state_generator import (
     BalancedGenerationRequest,
     EndingCondition,
     MoveContinuationScenario,
+    StartingPosition,
+    _configure_turn,
     generate_balanced_state,
 )
-from training.targeted_state_generator import StateGenerationError
-from training.upgrade_practice import generate_early_upgrade_claim
+from training.targeted_state_generator import (
+    StateGenerationError,
+    _apply_upgrade,
+    _can_prepare_route,
+    _configure_player,
+    _divide_remaining_supply,
+    _ensure_personal_piece,
+    _fill_prepared_route,
+    _next_open_office,
+    _place_office,
+    _prepare_player_for_office,
+    _upgrade_choices,
+)
+from training.upgrade_practice import (
+    _early_upgrade_alternative,
+    available_upgrade_claims,
+    generate_early_upgrade_claim,
+)
 
 
 @dataclass(frozen=True)
@@ -99,6 +121,187 @@ def _move_claim_start(slot, seed, profile):
     )
 
 
+def _network_keys_start(slot, seed):
+    """Construct a legal Keys claim with a connected office network of a known size."""
+    rng = Random(seed)
+    size = (1, 2, 4, 8)[slot.occurrence % 4]
+    keys_index = slot.occurrence // 4 % 4
+    game = GameConfiguration(
+        map_num=slot.map_num,
+        player_count=slot.player_count,
+        player_controls=human_players(slot.player_count),
+        seed=seed,
+        randomize_starting_bonus_marker_locations=True,
+    ).create_game()
+    game.set_interactive_errors(False)
+    pools = {player: _configure_player(player) for player in game.players}
+    actor = rng.choice(game.players)
+    rival = rng.choice([player for player in game.players if player is not actor])
+    for _ in range(keys_index):
+        _apply_upgrade(actor, pools, ("keys", "square"))
+
+    # Standard offices on ordinary, non-regional routes can be built without
+    # a permanent-marker or regional-placement permission assumption.
+    cities = [
+        city
+        for city in game.selected_map.cities
+        if city.color != DARK_GREEN
+        and city.name != "IsleOfMan"
+        and any(
+            route.region is None and route.permanent_bonus_marker is None for route in city.routes
+        )
+    ]
+    initial_offices = min(2, size)
+
+    def has_room_to_grow(city):
+        connected = {city}
+        pending = [city]
+        capacity = 0
+        while pending:
+            current = pending.pop()
+            for route in current.routes:
+                for neighbor in route.cities:
+                    if neighbor in cities and neighbor not in connected:
+                        connected.add(neighbor)
+                        pending.append(neighbor)
+                        capacity += len(neighbor.offices)
+            if capacity >= size - initial_offices:
+                return True
+        return False
+
+    shared_candidates = [
+        city
+        for city in cities
+        if len(city.offices) >= initial_offices * 2 and has_room_to_grow(city)
+    ]
+    if not shared_candidates:
+        raise StateGenerationError("No suitable shared city for a Keys network")
+    shared = rng.choice(shared_candidates)
+
+    def place_next(city, owner):
+        office = _next_open_office(city)
+        return (
+            office is not None
+            and _prepare_player_for_office(owner, office, pools, rng)
+            and _place_office(office, owner, pools)
+        )
+
+    # Use real printed office order and privilege. A tied rival owns the
+    # rightmost office, so our offices count toward network but not control.
+    for owner in (actor, rival):
+        for _ in range(initial_offices):
+            if not place_next(shared, owner):
+                raise StateGenerationError("Could not legally populate the shared city")
+    if shared.determine_controller() is not rival:
+        raise StateGenerationError("The shared city must not be controlled by the Keys player")
+
+    network = {shared}
+    for _ in range(size - initial_offices):
+        connected = [
+            city
+            for city in cities
+            if city is not shared
+            and _next_open_office(city) is not None
+            and (
+                city in network
+                or any(
+                    neighbor in network
+                    for route in city.routes
+                    for neighbor in route.cities
+                    if neighbor is not city
+                )
+            )
+        ]
+        rng.shuffle(connected)
+        for city in connected:
+            if place_next(city, actor):
+                network.add(city)
+                break
+        else:
+            raise StateGenerationError("Could not grow the connected Keys network")
+
+    # Add competing development, not identical empty opponent boards.
+    for owner in game.players:
+        if owner is actor:
+            continue
+        for _ in range(rng.randint(1, min(3, size))):
+            choices = _upgrade_choices(owner)
+            if choices:
+                _apply_upgrade(owner, pools, rng.choice(choices))
+        candidates = [
+            city for city in cities if city not in network and _next_open_office(city) is not None
+        ]
+        rng.shuffle(candidates)
+        for city in candidates:
+            if place_next(city, owner):
+                break
+
+    if actor.keys_index != keys_index or game.calculate_largest_network(actor) != size:
+        raise StateGenerationError("Keys setup changed its intended track or network size")
+    if shared.determine_controller() is not rival:
+        raise StateGenerationError("The shared city lost its rival controller")
+    targets = [
+        route
+        for route in game.selected_map.routes
+        if route.region is None
+        and _can_prepare_route(route)
+        and any("Keys" in city.upgrade_city_type for city in route.cities)
+    ]
+    rng.shuffle(targets)
+    for route in targets:
+        prepared, _ = _fill_prepared_route(route, actor, pools[actor], None, False, rng)
+        if prepared:
+            break
+    else:
+        raise StateGenerationError("No legal full Keys route fits the network's piece supply")
+
+    _divide_remaining_supply(game.players, pools, rng)
+    # Retain a productive placement alternative, even when all route posts
+    # are ready. No movement or scoring choice is forced during training.
+    _ensure_personal_piece(actor, "square")
+    stage = "early" if size <= 2 and keys_index == 0 else "mid"
+    for player in game.players:
+        printed_points = sum(
+            office.awards_points
+            for city in game.selected_map.cities
+            for office in city.offices
+            if office.controller is player
+        )
+        player.score = printed_points + rng.randint(0, 3 if stage == "early" else 7)
+    game.current_full_cities_count = sum(city.city_is_full() for city in game.selected_map.cities)
+    _configure_turn(
+        game,
+        rng,
+        BalancedGenerationRequest(
+            seed=seed,
+            map_num=slot.map_num,
+            player_count=slot.player_count,
+            ending_condition=EndingCondition.NEAR_SCORE,
+            starting_position=StartingPosition.TWO_DECISIONS_BEFORE,
+            round_range=(4, 7) if stage == "early" else (8, 15),
+        ),
+        actor,
+    )
+    validate_loaded_game(game)
+    legal = legal_action_indices(game)
+    route_slot = game.selected_map.routes.index(route)
+    for claim in available_upgrade_claims(game, legal):
+        action = DEFAULT_ACTION_CODEC.decode(claim["action_index"])
+        if action.route_slot != route_slot or claim["upgrade"] != "Keys":
+            continue
+        alternate = _early_upgrade_alternative(game, legal, claim, route_slot, rng)
+        if alternate is None:
+            continue
+        return FocusedStart(
+            game,
+            stage,
+            f"upgrade_keys_network{size}_track{keys_index}",
+            (claim["action_index"],),
+            (alternate,),
+        )
+    raise StateGenerationError("Keys setup does not offer an exact legal upgrade and alternate")
+
+
 def generate_focused_start(slot, seed, *, move_profile=None):
     """Return one validated start and a useful witness, not a prescribed move."""
     if not slot.focused:
@@ -115,6 +318,8 @@ def generate_focused_start(slot, seed, *, move_profile=None):
             (claim["action_index"],),
             (claim["alternate_action_index"],),
         )
+    elif slot.family == "network_keys":
+        start = _network_keys_start(slot, seed)
     elif slot.family == "regional_move_to_claim":
         transitions = regional_transitions(slot.player_count)
         origin, target = transitions[slot.occurrence % len(transitions)]
