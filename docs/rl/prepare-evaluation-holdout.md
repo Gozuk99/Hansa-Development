@@ -89,6 +89,23 @@ report withheld those numbers, not that they were zero. Without
 The report still counts incomplete pairs, but cannot check that all
 planned pairs are present.
 
+New lineage runs store optional turn receipts under `turn_records/`, tied to
+both mirror rows, persisted run nonce, and the run's config/model-discovery
+files. Keep this folder and the separate `turn_receipt_run_nonce` file with
+the CSV and other run files. A fresh run has a distinct nonce even with
+identical settings.
+`completed_pair_turns` reports completed player handoffs after the saved
+start (including a handoff of a partially played starting turn), plus turns
+including the final turn that ended the game.
+The final turn need not spend every available action. Displacement and other
+responses during the same player turn do not count as another turn. Timeout
+handoffs are reported separately. Older runs without a nonce and missing
+receipts are unavailable, not zero; a locked report with missing receipts
+withholds turn averages.
+These are counters, not a new turn limit. Existing failure diagnostics count
+recorded engine-rejected attempts separately from invariant errors, dead ends
+and timeouts; they do not establish the total number of historical rejections.
+
 Note gaps in historical exposure; this step alone does not authorize
 promoting a model.
 
