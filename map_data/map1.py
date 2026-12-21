@@ -4,6 +4,18 @@ from map_data.map_attributes import City, Map, Office, Route, Upgrade
 
 
 class Map1(Map):
+    MISSION_CARDS = (
+        ("Osnabruck", "Stendal", "Paderborn"),
+        ("Dortmund", "Minden", "Luneburg"),
+        ("Minden", "Perleberg", "Goslar"),
+        ("Arnheim", "Perleberg", "Hannover"),
+        ("Dortmund", "Stendal", "Kampen"),
+        ("Arnheim", "Osnabruck", "Hildesheim"),
+        ("Arnheim", "Perleberg", "Bremen"),
+        ("Minden", "Osnabruck", "Magdeburg"),
+        ("Dortmund", "Stendal", "Munster"),
+    )
+
     def __init__(self, num_players, rng=None):
         super().__init__(rng=rng)  # Call the parent class constructor
         self.cities = []
@@ -22,17 +34,7 @@ class Map1(Map):
         self.map_width = 1800
         self.map_height = 1255
 
-        self.mission_cards = [
-            ["Osnabruck", "Stendal", "Paderborn"],
-            ["Dortmund", "Minden", "Luneburg"],
-            ["Minden", "Perleberg", "Goslar"],
-            ["Arnheim", "Perleberg", "Hannover"],
-            ["Dortmund", "Stendal", "Kampen"],
-            ["Arnheim", "Osnabruck", "Hildesheim"],
-            ["Arnheim", "Perleberg", "Bremen"],
-            ["Minden", "Osnabruck", "Magdeburg"],
-            ["Dortmund", "Stendal", "Munster"],
-        ]
+        self.mission_cards = [list(card) for card in self.MISSION_CARDS]
         self.rng.shuffle(self.mission_cards)
 
         # keep the cities in alphabetical order - helps when searching
