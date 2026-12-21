@@ -664,9 +664,7 @@ def _save_near_term_win_practice(args, *, root=None):
         "saved": [
             {
                 "path": str(
-                    save_near_term_win_practice_position(
-                        game, discovery=discovery, root=root
-                    )
+                    save_near_term_win_practice_position(game, discovery=discovery, root=root)
                 ),
                 "requested_seed": discovery["requested_seed"],
                 "setup_seed": discovery["setup_seed"],
