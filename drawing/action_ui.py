@@ -107,6 +107,12 @@ def phase_prompt(game) -> str:
         TurnPhase.GAME_OVER: "Game over",
     }
     phase = game.turn_phase
+    if (
+        phase is TurnPhase.REPLACE_BONUS_MARKERS
+        and getattr(game, "explicit_bonus_end_turn", False)
+        and not game.current_player.ending_turn
+    ):
+        return "Use an optional marker or End Turn to place replacements"
     prompt = prompts[phase]
     if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
         held = game.players[game.active_player].holding_pieces
