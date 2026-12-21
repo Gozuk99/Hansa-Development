@@ -1115,6 +1115,12 @@ class BalancedCurriculumTests(unittest.TestCase):
             "britannia_isle_of_man:Wales+Scotland",
             generated.focus_variants,
         )
+        self.assertEqual(generated.attempt_seed, 14_000_042)
+        self.assertEqual(generated.game.players[generated.prepared_player_index].score, 17)
+        self.assertTrue(all(0 <= player.score < 20 for player in generated.game.players))
+        projected = generated.game.projected_scores()
+        self.assertLessEqual(max(projected) - min(projected), 3)
+        validate_loaded_game(generated.game)
 
     def test_dual_east_west_prepares_two_safe_competitors(self):
         generated = generate_balanced_state(

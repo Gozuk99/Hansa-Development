@@ -903,6 +903,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     {
                         "model": artifact.name,
                         "comparison": "standard",
+                        "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
                         "evaluation_state": "state",
                         "state_seed": 42,
                     }

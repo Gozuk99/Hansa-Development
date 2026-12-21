@@ -44,7 +44,7 @@ class NearTermPracticeCLITests(unittest.TestCase):
                 "--scenario",
                 "near_score",
                 "--seed",
-                "960035116",
+                "960072672",
             ]
             with (
                 patch.object(cli, "_save_near_term_win_practice", new=save),
@@ -58,8 +58,8 @@ class NearTermPracticeCLITests(unittest.TestCase):
             self.assertIn("Existing practice pools do not select", report["warning"])
             self.assertEqual(len(report["saved"]), 1)
             saved = report["saved"][0]
-            self.assertEqual(saved["requested_seed"], 960_035_116)
-            self.assertEqual(saved["setup_seed"], 961_035_119)
+            self.assertEqual(saved["requested_seed"], 960_072_672)
+            self.assertEqual(saved["setup_seed"], 961_072_675)
             path = Path(saved["path"])
             self.assertEqual(path.parent, root / "near_term_wins" / "map3" / "5p")
             self.assertTrue(path.name.startswith("end-"))

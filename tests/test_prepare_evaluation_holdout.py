@@ -116,7 +116,7 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
             plan = {
                 "engine_revision": "a" * 40,
                 "fixtures": [
-                    {"name": "britannia-5p", "seed": 960035116, "map_num": 3, "player_count": 5},
+                    {"name": "britannia-5p", "seed": 960072672, "map_num": 3, "player_count": 5},
                     {
                         "name": "base-markers",
                         "seed": 10,
@@ -141,9 +141,9 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
             entry = entries[0]
             saved = load_game(suite / entry["save_file"], restore_ai_model=False)
             self.assertEqual((saved.map_num, len(saved.players)), (3, 5))
-            self.assertEqual(entry["seed"], 960035116)
+            self.assertEqual(entry["seed"], 960072672)
             self.assertEqual(entry["setup_seed"], saved.seed)
-            self.assertEqual(saved.seed, 961035119)
+            self.assertEqual(saved.seed, 961072675)
             self.assertEqual(entry["starting_seat"], saved.current_player.order)
             self.assertEqual(entry["scenario"], "endgame")
             metadata = json.loads((suite / entry["metadata_file"]).read_text())
@@ -167,7 +167,7 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
     def test_synthetic_endgame_preflights_every_witness_before_creating_output(self):
         for excluded_seed, expected_error in (
             (None, "No two-paid-action"),
-            (961035119, "Actual setup seed is repeated or excluded"),
+            (961072675, "Actual setup seed is repeated or excluded"),
         ):
             with self.subTest(excluded_seed=excluded_seed), TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -178,7 +178,7 @@ class PrepareEvaluationHoldoutTests(unittest.TestCase):
                         {"name": "base-3p", "seed": 960000130, "map_num": 1, "player_count": 3},
                         {
                             "name": "britannia-5p",
-                            "seed": 960035116 if excluded_seed else 960035100,
+                            "seed": 960072672 if excluded_seed else 960035100,
                             "map_num": 3,
                             "player_count": 5,
                         },

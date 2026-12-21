@@ -89,9 +89,19 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 path = Path(directory) / "game.htn"
                 with patch("drawing.game_window.choose_htn_file", return_value=path) as picker:
                     window.export_completed_htn()
-                self.assertTrue(path.is_file(), window.htn_status)
-                picker.assert_called_once()
-                text = path.read_text(encoding="utf-8")
+                    if map_num == 3:
+                        # Historical Britannia results are read-only in the desktop.
+                        # The exact underlying trace remains independently verifiable.
+                        picker.assert_not_called()
+                        self.assertFalse(path.exists())
+                        text, _ = window._verified_completed_htn()
+                        with patch("notation.played_archive.save_played_game") as archive:
+                            window.save_completed_for_learning()
+                            archive.assert_not_called()
+                    else:
+                        self.assertTrue(path.is_file(), window.htn_status)
+                        picker.assert_called_once()
+                        text = path.read_text(encoding="utf-8")
                 result = parse(text)
                 self.assertEqual(result.headers["Board"], board)
                 if map_num == 2:
@@ -120,6 +130,45 @@ class DesktopHTNCaptureTests(unittest.TestCase):
                 self.assertEqual(_public_outcome(imported), _public_outcome(expected))
                 self.assertEqual(tuple(p.final_score for p in imported.players), scores)
                 self.assertEqual([p.order for p in imported.end_the_game()], [winner])
+
+    def test_current_britannia_games_export_from_desktop_with_explicit_end_turn(self):
+        pygame.display.init()
+        pygame.font.init()
+        self.addCleanup(pygame.display.quit)
+        for players, seed, board, scores in (
+            (5, 133, "HT-BRIT-45", (1, 13, 20, 1, 6)),
+            (3, 131, "HT-BRIT-3", (12, 9, 14)),
+        ):
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as directory:
+                record = run_game(3, players, seed).replay_record()
+                expected = record.replay()
+                game = GameConfiguration(
+                    map_num=3,
+                    player_count=players,
+                    player_controls=(PlayerControl.HUMAN,) * players,
+                    seed=seed,
+                ).create_game()
+                self.assertEqual(rules_of(game), rules_of(record))
+                window = GameWindow(game, record_htn=True)
+                self.addCleanup(window.live_rollouts.close)
+                for action in record.action_trace:
+                    window._apply_action(action)
+                self.assertIn(
+                    DEFAULT_ACTION_CODEC.encode(ControlInteraction(1)), window._htn_actions
+                )
+                self.assertFalse(game.legacy_britannia_result)
+                path = Path(directory) / "game.htn"
+                with patch("drawing.game_window.choose_htn_file", return_value=path) as picker:
+                    window.export_completed_htn()
+                self.assertTrue(path.is_file(), window.htn_status)
+                picker.assert_called_once()
+                text = path.read_text(encoding="utf-8")
+                parsed = parse(text)
+                self.assertEqual(parsed.headers["Board"], board)
+                imported = replay(parsed, **rules_of(record)).game
+                self.assertEqual(_public_outcome(imported), _public_outcome(expected))
+                self.assertEqual(tuple(p.final_score for p in imported.players), scores)
+                self.assertEqual([p.order for p in imported.end_the_game()], [3])
 
     def test_launcher_assigns_a_seed_only_to_supported_fresh_games(self):
         for configuration, eligible in (
