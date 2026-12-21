@@ -1,3 +1,5 @@
+import hashlib
+import json
 import random
 from collections import Counter
 from pathlib import Path
@@ -30,12 +32,13 @@ from training.balanced_state_generator import (
     RegionalFocus,
     StartingPosition,
     StrategicFocus,
+    _prepare_move_target_route,
     generate_balanced_state,
     player_has_starting_score_source,
     save_balanced_state,
     starting_scores_have_valid_sources,
 )
-from map_data.map_attributes import Map
+from map_data.map_attributes import Map, Post
 from training.curriculum import (
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
     CurriculumConfig,
@@ -314,6 +317,97 @@ class BalancedCurriculumTests(unittest.TestCase):
         self.assertEqual(set(by_capacity), {3, 4, 5})
         self.assertEqual(set(by_scenario), set(MoveContinuationScenario))
 
+    def test_productive_move_target_randomizes_shape_legal_gaps(self):
+        scenario = MoveContinuationScenario.PRODUCTIVE_PLACEMENT
+
+        def gaps(seed, shapes, held):
+            player = SimpleNamespace(
+                color=(0, 0, 0),
+                personal_supply_squares=10,
+                personal_supply_circles=10,
+                general_stock_squares=0,
+                general_stock_circles=0,
+            )
+            posts = [Post((index, 0), required_shape=shape) for index, shape in enumerate(shapes)]
+            route = SimpleNamespace(region=None, posts=posts)
+            game = SimpleNamespace(selected_map=SimpleNamespace(routes=[route]))
+            target, useful = _prepare_move_target_route(
+                game, player, random.Random(seed), scenario, held
+            )
+            self.assertIs(target, route)
+            self.assertEqual(useful, held)
+            empty = tuple(index for index, post in enumerate(posts) if not post.is_owned())
+            self.assertEqual(len(empty), held)
+            for post in posts:
+                if post.is_owned():
+                    self.assertIs(post.owner, player)
+                    self.assertEqual(post.owner_piece_shape, post.required_shape or "square")
+            self.assertEqual(
+                player.personal_supply_squares + player.personal_supply_circles,
+                20 - (len(posts) - held),
+            )
+            return empty
+
+        for shapes, held in (
+            ((None, None, None), 1),
+            ((None, None, None), 2),
+            (("circle", None, "circle", None), 2),
+        ):
+            with self.subTest(shapes=shapes, held=held):
+                layouts = [gaps(seed, shapes, held) for seed in range(20)]
+                self.assertGreater(len(set(layouts)), 1)
+                self.assertEqual(
+                    {index for layout in layouts for index in layout}, set(range(len(shapes)))
+                )
+                self.assertEqual(gaps(0, shapes, held), layouts[0])
+
+    def test_productive_move_gap_layout_has_distinct_save_identity(self):
+        for scenario, route_size, held, changed in (
+            (MoveContinuationScenario.PRODUCTIVE_PLACEMENT, 3, 2, True),
+            (MoveContinuationScenario.PRODUCTIVE_PLACEMENT, 2, 2, False),
+            (MoveContinuationScenario.MOVE_TO_CLAIM, 3, 3, False),
+            (None, 0, None, False),
+        ):
+            with self.subTest(scenario=scenario, route_size=route_size):
+                capacity = 3 if scenario is not None else None
+                request = self._move_continuation_request(124, 1, 3, scenario, capacity, held)
+                generated = SimpleNamespace(
+                    request=request,
+                    attempt_seed=124,
+                    game=SimpleNamespace(
+                        selected_map=SimpleNamespace(
+                            routes=[SimpleNamespace(posts=[None] * route_size)]
+                        )
+                    ),
+                    move_target_route_index=0 if scenario is not None else None,
+                    focus_variants=(),
+                    development_range=(5, 7),
+                    prepared_player_index=0,
+                    starting_scores_by_seat=(6, 6, 6),
+                    starting_development_by_seat=(5, 5, 5),
+                )
+                with (
+                    mock.patch(
+                        "training.balanced_state_generator.save_game",
+                        side_effect=lambda game, path: path,
+                    ),
+                    mock.patch("training.balanced_state_generator.load_game"),
+                    mock.patch.object(Path, "write_text"),
+                    mock.patch(
+                        "training.balanced_state_generator.hashlib.sha256",
+                        wraps=hashlib.sha256,
+                    ) as digest,
+                ):
+                    save_path, _ = save_balanced_state(generated, Path("unused"))
+                identity = json.loads(digest.call_args.args[0])
+                self.assertEqual(
+                    identity.pop("productive_gap_layout_version", None), 1 if changed else None
+                )
+                old_hash = hashlib.sha256(
+                    json.dumps(identity, sort_keys=True, default=str).encode()
+                ).hexdigest()[:16]
+                self.assertEqual(save_path.stem == f"state-{old_hash}", not changed)
+
     def test_representative_move3_move4_move5_continuation_states_are_legal(self):
         cases = (
             (12_345, 1, 3, MoveContinuationScenario.CAPACITY_PRACTICE, 3, 1),
@@ -362,6 +456,15 @@ class BalancedCurriculumTests(unittest.TestCase):
                 self.assertTrue(validate_game(game))
                 self.assertTrue(validate_loaded_game(game))
                 if scenario is MoveContinuationScenario.PRODUCTIVE_PLACEMENT:
+                    target = game.selected_map.routes[generated.move_target_route_index]
+                    self.assertEqual(
+                        Counter(piece[0] for piece in active.holding_pieces),
+                        Counter(
+                            post.required_shape or "square"
+                            for post in target.posts
+                            if not post.is_owned()
+                        ),
+                    )
                     self._assert_mid_move_save_load(generated)
 
     def test_move_to_claim_state_starts_unclaimable_and_can_legally_complete_route(self):
