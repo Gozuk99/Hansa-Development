@@ -636,11 +636,21 @@ def score_route(route):
             player.score += 1
 
 
-def queue_office_tribute(game, city):
+def queue_office_tribute(game, city, *, claimed_route=None):
     """Queue one immediate payout for every Tribute marker touching this office."""
     game.begin_tribute_income_responses(
         owner for route in city.routes for owner in route.tribute_owners
     )
+    # The claimant can use the personal supply from their immediate Tribute
+    # before choosing the optional green-city office. The queue excludes
+    # recipients with no available stock; other recipients cannot enable it.
+    if (
+        claimed_route is not None
+        and claimed_route.has_permanent_bm_type == "ClaimGreenCity"
+        and getattr(game, "green_city_tribute_rules_version", 0) == 1
+        and game.current_player in game.pending_tribute_income_owners
+    ):
+        game.waiting_for_bm_green_city = True
 
 
 def claim_route_for_office(game, city, route):
@@ -652,7 +662,7 @@ def claim_route_for_office(game, city, route):
             placed_piece_shape = city.get_next_open_office_shape()
             city.update_next_open_office_ownership(game, placed_piece_shape)
             finalize_route_claim(game, route, placed_piece_shape)
-            queue_office_tribute(game, city)
+            queue_office_tribute(game, city, claimed_route=route)
 
 
 def claim_route_for_additional_office(game, city, route, shape):
@@ -663,7 +673,7 @@ def claim_route_for_additional_office(game, city, route, shape):
     city.claim_office_with_bonus_marker(player, shape)
     game.mark_observation_structure_changed()
     finalize_route_claim(game, route, shape)
-    queue_office_tribute(game, city)
+    queue_office_tribute(game, city, claimed_route=route)
     game.waiting_for_bm_place_adjacent = False
 
 

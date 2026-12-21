@@ -158,6 +158,7 @@ def _metadata(game: Game, payload_hash: str) -> dict[str, object]:
         "game_end": game.game_end,
         "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
         "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
+        "green_city_tribute_rules_version": getattr(game, "green_city_tribute_rules_version", 0),
         "payload_sha256": payload_hash,
     }
 
@@ -269,6 +270,13 @@ def load_game(
     game = restored["game"]
     game.explicit_bonus_end_turn = getattr(game, "explicit_bonus_end_turn", False)
     game.britannia_rules_version = getattr(game, "britannia_rules_version", 0)
+    game.green_city_tribute_rules_version = getattr(game, "green_city_tribute_rules_version", 0)
+    if (
+        type(game.green_city_tribute_rules_version) is not int
+        or game.green_city_tribute_rules_version not in (0, 1)
+        or (game.map_num != 2 and game.green_city_tribute_rules_version)
+    ):
+        raise SaveGameError("Saved game contains an invalid Green-city Tribute rules version")
     if type(game.britannia_rules_version) is not int or game.britannia_rules_version not in (0, 1):
         raise SaveGameError("Saved game contains an invalid Britannia rules version")
     if type(game.explicit_bonus_end_turn) is not bool:
@@ -296,6 +304,7 @@ def load_game(
         "game_end": game.game_end,
         "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
         "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
+        "green_city_tribute_rules_version": getattr(game, "green_city_tribute_rules_version", 0),
     }
     if "explicit_bonus_end_turn" not in metadata:
         expected.pop("explicit_bonus_end_turn")
@@ -305,6 +314,13 @@ def load_game(
         expected.pop("britannia_rules_version")
     elif type(metadata["britannia_rules_version"]) is not int:
         raise SaveGameError("Saved game contains an invalid Britannia rules summary")
+    if (
+        "green_city_tribute_rules_version" not in metadata
+        and not game.green_city_tribute_rules_version
+    ):
+        expected.pop("green_city_tribute_rules_version")
+    elif type(metadata.get("green_city_tribute_rules_version")) is not int:
+        raise SaveGameError("Saved game contains an invalid Green-city Tribute rules summary")
     mismatches = [key for key, value in expected.items() if metadata.get(key) != value]
     if mismatches:
         raise SaveGameError(

@@ -33,6 +33,7 @@ class GameRunResult:
     bonus_marker_supply: tuple[str, ...] | None = None
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
+    green_city_tribute_rules_version: int = 0
 
     def replay_record(self):
         return ReplayRecord(
@@ -45,6 +46,7 @@ class GameRunResult:
             bonus_marker_supply=self.bonus_marker_supply,
             explicit_bonus_end_turn=self.explicit_bonus_end_turn,
             britannia_rules_version=self.britannia_rules_version,
+            green_city_tribute_rules_version=self.green_city_tribute_rules_version,
         )
 
 
@@ -59,6 +61,7 @@ class ReplayRecord:
     bonus_marker_supply: tuple[str, ...] | None = None
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
+    green_city_tribute_rules_version: int = 0
 
     def replay(self):
         """Reconstruct the game with the setup captured alongside its trace."""
@@ -72,6 +75,7 @@ class ReplayRecord:
             bonus_marker_supply=self.bonus_marker_supply,
             explicit_bonus_end_turn=self.explicit_bonus_end_turn,
             britannia_rules_version=self.britannia_rules_version,
+            green_city_tribute_rules_version=self.green_city_tribute_rules_version,
         )
 
     def to_dict(self):
@@ -85,6 +89,11 @@ class ReplayRecord:
         supply = data.get("bonus_marker_supply")
         explicit_end = data.get("explicit_bonus_end_turn", False)
         britannia_version = data.get("britannia_rules_version", 0)
+        green_city_version = data.get("green_city_tribute_rules_version", 0)
+        if type(green_city_version) is not int or green_city_version not in (0, 1):
+            raise ValueError("Replay Green-city Tribute rules version must be 0 or 1")
+        if data["map_num"] != 2 and green_city_version:
+            raise ValueError("Replay Green-city Tribute rules apply only to Map 2")
         if type(britannia_version) is not int or britannia_version not in (0, 1):
             raise ValueError("Replay Britannia rules version must be 0 or 1")
         if type(explicit_end) is not bool:
@@ -106,6 +115,7 @@ class ReplayRecord:
             bonus_marker_supply=None if supply is None else tuple(supply),
             explicit_bonus_end_turn=explicit_end,
             britannia_rules_version=britannia_version,
+            green_city_tribute_rules_version=green_city_version,
         )
 
 
@@ -132,6 +142,7 @@ def create_headless_game(
     bonus_marker_supply=None,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
+    green_city_tribute_rules_version=1,
 ):
     game = Game(
         map_num=map_num,
@@ -143,17 +154,33 @@ def create_headless_game(
         bonus_marker_supply=bonus_marker_supply,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     validate_game(game)
     return game
 
 
-def configure_simulation_rules(game, *, explicit_bonus_end_turn, britannia_rules_version):
+def configure_simulation_rules(
+    game, *, explicit_bonus_end_turn, britannia_rules_version, green_city_tribute_rules_version=1
+):
     """Choose explicitly recorded or new-game rules for a starting position."""
     if type(explicit_bonus_end_turn) is not bool:
         raise ValueError("Bonus end-turn mode must be boolean")
     if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
         raise ValueError("Britannia rules version must be 0 or 1")
+    if type(
+        green_city_tribute_rules_version
+    ) is not int or green_city_tribute_rules_version not in (0, 1):
+        raise ValueError("Green-city Tribute rules version must be 0 or 1")
+    if game.map_num != 2:
+        green_city_tribute_rules_version = 0
+    if (
+        getattr(game, "green_city_tribute_rules_version", 0) != green_city_tribute_rules_version
+        and game.current_player in game.pending_tribute_income_owners
+    ):
+        raise ValueError(
+            "Cannot change Green-city Tribute rules during a pending own Tribute response"
+        )
     if game.map_num != 3:
         britannia_rules_version = 0
     previous_version = getattr(game, "britannia_rules_version", 0)
@@ -174,6 +201,7 @@ def configure_simulation_rules(game, *, explicit_bonus_end_turn, britannia_rules
         actor.refresh_map3_priv_actions(game)
     else:
         game.britannia_rules_version = britannia_rules_version
+    game.green_city_tribute_rules_version = green_city_tribute_rules_version
     game.explicit_bonus_end_turn = explicit_bonus_end_turn
 
 
@@ -197,6 +225,7 @@ def replay_game(
     bonus_marker_supply=None,
     explicit_bonus_end_turn=False,
     britannia_rules_version=0,
+    green_city_tribute_rules_version=0,
 ):
     """Restore a seeded headless game by replaying validated action indices."""
     game = create_headless_game(
@@ -208,6 +237,7 @@ def replay_game(
         bonus_marker_supply=bonus_marker_supply,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     for step, action_index in enumerate(action_trace):
         if is_recorded_green_city_skip(game, action_index):
@@ -296,6 +326,7 @@ def run_game(
     bonus_marker_supply=None,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
+    green_city_tribute_rules_version=1,
 ):
     """Run a deterministic legal-action baseline until terminal or a safety limit."""
     if bonus_marker_supply is not None:
@@ -309,6 +340,7 @@ def run_game(
         bonus_marker_supply=bonus_marker_supply,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
+        green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
     policy_rng = random.Random(seed)
     action_trace = []
@@ -340,6 +372,7 @@ def run_game(
                 bonus_marker_supply=bonus_marker_supply,
                 explicit_bonus_end_turn=explicit_bonus_end_turn,
                 britannia_rules_version=game.britannia_rules_version,
+                green_city_tribute_rules_version=game.green_city_tribute_rules_version,
             )
 
     raise GameRunError(
