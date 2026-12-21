@@ -153,6 +153,38 @@ class MixedCurriculumCLITests(TestCase):
                 ["--checkpoint", str(self.checkpoint), "--csv", str(self.trial / "results.csv")]
             )
 
+    def test_undo_learning_requires_verified_isolated_copy_and_keeps_opt_in(self):
+        args = [
+            "--checkpoint",
+            str(self.checkpoint),
+            "--playable-model",
+            str(self.trial / "hansa_nn_model.pth"),
+            "--csv",
+            str(self.trial / "results.csv"),
+            "--learn-avoidable-move-undos",
+        ]
+        with self.assertRaisesRegex(SystemExit, "separate existing checkpoint copy"):
+            cli.main(["--learn-avoidable-move-undos"])
+        self.loader.assert_not_called()
+        with self.assertRaisesRegex(SystemExit, "--undo-backup"):
+            cli.main(args)
+        with patch.object(cli, "BalancedCurriculumRunner") as runner:
+            runner.return_value.run.side_effect = RuntimeError("stop before games")
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main([*args, "--undo-backup", str(self.source)])
+            trainer = runner.call_args.args[0]
+            self.assertTrue(trainer.config.learn_avoidable_move_undos)
+            runner.return_value.run.assert_called_once()
+
+        with (
+            patch.object(cli.SelfPlayTrainer, "from_checkpoint", return_value=trainer),
+            patch.object(cli, "BalancedCurriculumRunner") as runner,
+        ):
+            runner.return_value.run.side_effect = RuntimeError("stop before games")
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(args[:-1])
+            self.assertTrue(runner.call_args.args[0].config.learn_avoidable_move_undos)
+
     def test_missing_playable_alias_and_link_fail_before_loading(self):
         self.loader.assert_not_called()
         self.trial.joinpath("hansa_nn_model.pth").unlink()

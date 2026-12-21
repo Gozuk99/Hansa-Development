@@ -132,10 +132,19 @@ For a single file using the pinned Leo #33 proposal, run:
 python tools/import_htn.py game.htn --experimental-profile leo-33@9993af87d43a530469b28a2f39c19f328e258eab
 ```
 
-This option only checks three-player Base records without optional modules.
-The record must supply the required silver marker pool or a supported
-HTN-POS start. The importer does not guess missing draws or payment details.
-This mode is CLI-only and cannot suggest moves or export a game.
+This option reads three-player Base records with [Leo's pinned promo proposal](https://github.com/Gozuk99/hansa-teutonica-notation/tree/9993af87d43a530469b28a2f39c19f328e258eab),
+without Mission Cards or Emperor's Favour. Supply the original setup and full
+move history, including required draws, or a supported clean start-of-turn
+HTN-POS with empty map and office spaces, unchanged upgrades, no scores and no
+pending choices. The importer does not reconstruct the hidden marker order,
+guess missing payments, or extrapolate unsupported transfer cases (e.g.
+Tribute from another route or empty stock, or exchanging identical types).
+This CLI-only inspection mode cannot export, suggest live moves or serve as a
+normal save or training input.
+
+The pinned upstream fixtures `test/scenarios/promo-mixed.htn` and
+`test/scenarios/promo-resume.htn` are in-progress records, not completed-game
+or winner tests. Their upload license accompanies the fixtures.
 
 ### Game Analysis
 

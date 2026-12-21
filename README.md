@@ -237,17 +237,13 @@ creates no OpenAI API billing, and never auto-merges.
 
 ## Architecture and Rules
 
-- [Action schema](docs/action-schema-v2.md)
-- [AI observation design](docs/observation-schema-design.md)
-- [Reward structure](docs/rl/reward_structure.md)
-- [Shared-model architecture](docs/rl/shared_model_architecture.md)
-- [Training guide](training/README.md)
-- [New Game configuration](docs/NEW_GAME_CONFIGURATION.md)
-- [Drawing architecture](docs/DRAWING_ARCHITECTURE.md)
-- [Rules compliance matrix](docs/RULES_COMPLIANCE_MATRIX.md)
-- [Big Box rulebook](docs/hansa-teutonica-big-box-rulebook.md)
-- [Official FAQ](docs/Hansa_Teutonica_FAQ_v5.md)
-- [Promo bonus-marker rules](docs/BigBoxPromoBonusMarkers.md)
+- [Documentation map](docs/README.md): play, training, implementation contracts,
+  rule references, and future plans.
+- [AI observation design](docs/observation-schema-design.md): 4,869 input
+  values (version 6); two model output heads each retain 768 action slots.
+- [Official rules](docs/hansa-teutonica-big-box-rulebook.md),
+  [FAQ](docs/Hansa_Teutonica_FAQ_v5.md), and
+  [promo bonus-marker rules](docs/BigBoxPromoBonusMarkers.md).
 
 `GameConfiguration` is the reusable boundary for validated setup. The game
 engine owns state, legal-action masking, and mutation. The drawing layer renders

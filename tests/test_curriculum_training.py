@@ -1187,6 +1187,30 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(timeout["ending_turn"], 8)
             self.assertEqual(timeout["turn_count"], 0)
 
+    def test_avoidable_move_undo_coverage_is_known_only_for_opt_in_training(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory), FakeTrainer())
+            trajectory = completed_trajectory()
+            trajectory.decisions = (
+                SimpleNamespace(undo_initial_alternative_groups=((1,),)),
+                SimpleNamespace(),
+            )
+            descriptor = StateDescriptor(VALIDATION_STATE, None, 1, 3, 1, "late")
+
+            def row(run_type):
+                return runner._trajectory_row(
+                    trajectory, descriptor, runner.config.stages[0], run_type, 0, None, 1
+                )["avoidable_move_undo_candidates"]
+
+            self.assertIsNone(row("training"))
+            runner.trainer.config = replace(runner.trainer.config, learn_avoidable_move_undos=True)
+            self.assertEqual(row("training"), 1)
+            self.assertIsNone(row("evaluation"))
+            trajectory.decisions = (SimpleNamespace(),)
+            self.assertEqual(row("training"), 0)
+            trajectory.completed = False
+            self.assertIsNone(row("training_timeout"))
+
     def test_detailed_profiling_fields_are_written_only_when_enabled(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = self.runner(

@@ -1,6 +1,9 @@
 # Future Strategy Analytics
 
-Status: living design specification; documentation only
+Status: strategy-analysis roadmap and question catalog, not a description of
+implemented features. [Game Analysis](../notation/README.md#game-analysis)
+explains the available archive filters, heat maps, and questions. The evidence requirements below are a plan; verify actual archive fields against
+the current implementation before designing new analysis.
 
 Intended use: after the current shared model is frozen
 Non-goal: changing training, evaluation, game rules, rewards, action selection, or model behavior
@@ -14,6 +17,16 @@ This document specifies a future analysis system for answering a question that w
 The intended system should reveal conditional preferences, spatial priorities, timing, interaction patterns, scoring plans, and multiplayer adaptations. It should support board heatmaps, ranked alternatives, conditional tables, complete-game studies, controlled probes, and counterfactual rollouts across the configurations represented by the engine.
 
 This is not an analysis of the current checkpoint. Every strategy named below is a question or hypothesis to test, not a claim that the model exhibits that behavior.
+
+The planned desktop analysis window pairs the actual game-map heatmap with
+an open-ended, plain-language question box. Optional filters select map, player
+count, mission cards, Favour tiles, and standard or promo markers where the
+archive can verify them. Questions may combine these dimensions with routes,
+players, upgrade timing, displacement counts, ending turns, scores and other
+recorded facts; the interface should not require SQL or a new hardcoded query
+for every question. Actual supported questions and missing-data limitations
+belong in the current Game Analysis guide. No AI provider or credentials are
+assumed by this roadmap.
 
 The design has four governing principles:
 
@@ -37,113 +50,19 @@ A frozen checkpoint permits analysis without contaminating learning:
 
 Massive training telemetry should therefore be explicitly avoided. The existing training CSV should not become the strategy database. A small aggregate that directly protects run health may still belong in training; a rich description of every strategic decision generally does not.
 
-## 3. Repository vocabulary and strategic surface
+## 3. Engine reference
 
-Future tooling should use engine terminology and stable identifiers rather than labels inferred from rendered board text.
-
-### 3.1 Core board and player concepts
-
-- The engine supports Map 1 (Hanseatic League/base), Map 2 (Eastern Hanseatic League), and Map 3 (Britannia) with 3, 4, or 5 players. Map 1 and Britannia have player-count-specific 3-player versus 4–5-player geometry; the Eastern map uses one supported layout.
-- A map contains `City`, `Route`, `Post`, `Office`, and `Upgrade` objects.
-- Route posts can require a Trader (`square`) or Merchant (`circle`) and can belong to a Map 3 region.
-- Offices have a printed piece shape and privilege color. The privilege progression is White, Orange, Pink, Black.
-- The upgrade tracks are `keys`, `privilege`, `book`, `actions`, and `bank`. The code calls the income-capacity track **Bank**; analyses may display “Bank (Bags)” for readers familiar with the board-game label, but persisted data should use `bank`.
-- The Book track governs normal Move capacity. Effective Move capacity can be lower than the nominal Book value when fewer pieces are legally movable.
-- Seats are ordered player indices. Relative positions should be expressed cyclically as previous player, next player, second previous, and second next, with the meaning changing naturally in 3-, 4-, and 5-player games.
-
-### 3.2 Actions and workflows
-
-The encoded action space has schema version 2 and 768 action indices. Raw indices should be decoded before analysis. The structured action families are:
-
-- `PostInteraction`
-- `RouteInteraction`
-- `IncomeInteraction`
-- `BonusMarkerInteraction`
-- `TileInteraction`
-- `CityInteraction`
-- `AbilityInteraction`
-- `SupplyInteraction`
-- `PlayerInteraction`
-- `ControlInteraction`
-
-Strategic analysis should normally operate on semantic actions or semantic families, not raw aliases. Important workflows include:
-
-- placing a piece on an open post;
-- displacing an opposing piece and resolving the displaced-piece workflow;
-- Income;
-- normal paid Move, including multi-piece pickup and placement;
-- completing a route and choosing among an office, an upgrade, points, or special endpoint outcomes when legal;
-- acquiring, selecting, using, exchanging, or replacing a bonus marker;
-- buying or resolving an Emperor's Favour tile;
-- permanent-bonus-marker workflows;
-- Map 3 regional placement workflows;
-- ending a turn and resolving immediate or pending game end.
-
-Internal phases include `ACTIONS`, `DISPLACEMENT`, `MOVE_PIECES`, `BONUS_MARKER_CHOICE`, `BUY_TILE_PAYMENT`, `INCOME_FAVOUR_RESPONSE`, `TRIBUTE_INCOME_RESPONSE`, `PLACE_ADJACENT_ROUTE`, `PERMANENT_ROUTE_PIECE_SELECTION`, `REPLACE_BONUS_MARKERS`, `TURN_COMPLETE`, and `GAME_OVER`. Decision records must retain the phase because identical-looking actions can have different strategic meaning in different workflows.
-
-### 3.3 Standard and promotional bonus markers
-
-The encoded marker vocabulary includes:
-
-- `SwapOffice`
-- `Move3`
-- `UpgradeAbility`
-- `3Actions`
-- `4Actions`
-- `ExchangeBonusMarker`
-- `Tribute4EstablishingTP`
-- `BlockTradeRoute`
-- `PlaceAdjacent` where the engine uses it as an additional-marker/payment workflow
-
-Analysis must distinguish marker acquisition, inventory, use, replacement, and denial. It must also distinguish the value of a marker from the value of the route on which it happened to appear.
-
-### 3.4 Permanent bonus markers and map-specific mechanics
-
-Map 2 contains permanent routes for:
-
-- `MoveAny2`
-- `+1Priv`
-- `ClaimGreenCity`
-- `Place2TradesmenFromRoute`
-
-Map 3 contains permanent routes for:
-
-- `MoveAny2`
-- `Place2ScotlandOrWales`
-
-Map 3 also has Wales and, for 4–5 players, Scotland regional play, with Isle of Man participating in regional end-game scoring. These mechanics should not be folded into generic route claims because permissions, strategic incentives, and scoring differ.
-
-### 3.5 Missions, tiles, and optional configuration
-
-- Mission cards are supported only on Map 1. Each current card identifies three cities; scoring is one point per listed city occupied plus five points for controlling all three.
-- Emperor's Favour is optional. Its current tile types are `DisplaceAnywhere`, `+1Action`, `+1IncomeIfOthersIncome`, `+1DisplacedPiece`, `+4PtsPerOwnedCity`, and `+7PtsPerCompletedAbility`.
-- Promotional marker supply is optional and can be random or manually selected.
-- Starting bonus-marker locations can be randomized.
-- Emperor's Favour tile selection can be random or manual.
-- Player controls expose Easy, Medium, Hard, and Magnus configurations, but model-strategy extraction should primarily use the frozen shared model under Tier-1 semantics rather than mixing difficulty sampling into preference claims.
-
-### 3.6 Scoring and game end
-
-The authoritative projected/final score breakdown currently contains:
-
-- Initial Points (the in-game score accumulated before final scoring);
-- Ability Points;
-- Bonus Marker Points;
-- Special Prestige Points;
-- City Control Points;
-- Largest Network Points;
-- Britannia Region Points on Map 3;
-- Mission City Points when Map 1 missions are enabled.
-
-Initial Points must be decomposed by future event logging if analyses need to distinguish office claims, route points, east–west connection awards, or other in-game scoring events. The final breakdown alone cannot reconstruct those sources.
-
-The implemented game-ending conditions are:
-
-- bonus-marker pool exhaustion during a claim;
-- any player reaching at least 20 in-game points;
-- the map's maximum number of full cities being reached.
-
-Tie-breaking uses final score, then the least-developed Actions track, then Largest Network Points. Analysis of deliberate game ending must use projected final scores and tie-break state, not only the visible in-game score.
+Use the current [action schema](action-schema-v2.md),
+[observation design](observation-schema-design.md),
+[rules compliance matrix](RULES_COMPLIANCE_MATRIX.md), and
+[New Game configuration](NEW_GAME_CONFIGURATION.md) for board identifiers,
+bonus-marker and workflow names, legal choices, optional modules, and scoring.
+Persist stable map/entity identifiers and structured semantic actions, not
+display labels or raw aliases. Relative seat ordering is cyclic and must work
+for 3–5 players. Preserve phase context, exact board layout and setup options,
+including marker routes and private mission-card information only when access
+is authorized. Keep ordinary raw action/observation contracts separate from
+analysis records.
 
 ## 4. Analysis methods and evidence classes
 
@@ -226,8 +145,6 @@ Each category below lists questions, preferred evidence, useful outputs, and the
 
 ### 7.1 Opening and early-game priorities
 
-Questions:
-
 - Which track—Actions, Book, Privilege, Bank, or Keys—does the model seek first, and second?
 - How does first-upgrade preference change by map, player count, seat, mission, tiles, marker supply, and opponents' first upgrades?
 - How many paid actions or turns elapse before the first upgrade, first office, first displacement, and first bonus marker?
@@ -247,8 +164,6 @@ Outputs: city/route/post heatmaps, upgrade matrices, opening sequence trees, sea
 Availability: `Requires richer post-training evaluation logging`; controlled comparisons are `Derivable from frozen-model probing`.
 
 ### 7.2 Upgrade strategy
-
-Questions:
 
 - What is the conditional value and selection rate of each upgrade track?
 - How do first and later steps differ? Where do returns appear to diminish?
@@ -273,8 +188,6 @@ Outputs: level-by-level value curves, conditional preference matrices, upgrade p
 Availability: `Derivable from frozen-model probing` and `Requires richer post-training evaluation logging`.
 
 ### 7.3 City and office strategy
-
-Questions:
 
 - Which cities and individual office slots are most desirable overall and by phase?
 - How do office shape, privilege color, points, occupancy, and slot position affect desirability?
@@ -310,8 +223,6 @@ Route value must be decomposed rather than represented by one popularity count:
 - displacement/bait value;
 - mission or east–west progress;
 - regional/permanent-marker value.
-
-Questions:
 
 - Which routes are most valuable to claim, occupy without claiming, complete quickly, delay, or leave open?
 - Which routes most often provide offices, upgrades, points, or bonus markers?
@@ -518,8 +429,6 @@ Availability: `Requires full event/trajectory capture`; bait analysis `Requires 
 
 Relative seats must be computed cyclically for every event. Absolute seat and relative role should both remain available.
 
-Questions:
-
 - How does the previous player's last action alter the actor's legal set, Q ranking, and chosen plan?
 - Which actor decisions most alter the next player's opportunities?
 - If the previous player blocks intended action X, does the actor redirect the freed future action toward denying Y from the next player?
@@ -573,8 +482,6 @@ Availability: `Requires full event/trajectory capture`; explicit threat attribut
 - bonus markers remaining in the pool;
 - proximity to each end-game condition;
 - projected-score certainty or leader margin.
-
-Questions:
 
 - When do upgrade, network, marker, office, defense, and immediate-point priorities cross over?
 - When does investment give way to points in hand?
@@ -718,158 +625,26 @@ The engine suggests several cross-mechanic questions worth preserving:
 - How do resource shape constraints—Trader versus Merchant—alter route, office, displacement, and Income priorities?
 - Are route blocks valuable because of permanent denial, timing delay, displacement cost, or redirection into another opponent?
 
-## 8. Configuration and filter dimensions
+## 8–9. Filters and reusable analysis records
 
-Future queries should compose dimensions on demand rather than precomputing their Cartesian product.
+Filter queryable versioned records on demand, not a precomputed cross-product.
+Use stable map entity/semantic action IDs and separately stored snapshots rather
+than duplicating full board state in every record. Record these dimensions:
 
-### 8.1 Game setup
+| Record | Required context and filter dimensions |
+| --- | --- |
+| Analysis run | ID/time; checkpoint path/hash, model/code/observation/action schema versions; Tier, epsilon, Top-K, scaffold and semantic aggregation settings; probe/evaluation/rollout protocol and seed/configuration sampling plan. |
+| Game metadata | ID; state/action/module/rollout seeds; map, 3–5 players, absolute and cyclic relative seat assignment and model per seat; optional missions, cards, Favour and owned tiles, promo mode, exact marker draw supply/start locations/randomization, permanent routes; source scenario/snapshot and initial scores, resources, development, and state hash. |
+| Decision event | Game/state/decision IDs, before-state hash and optional snapshot; turn/round, phase, paid-action and interaction number, remaining actions; actor and opponents' current/projected scores, placements, upgrades and resource counts by shape; marker use/inventory, mission progress only when private truth is authorized, regional permissions, held pieces, displacement/workflow and effective Move capacity. Retain every legal semantic family with raw aliases, aggregate Q scores/ranks and optional policy ranks/probabilities, chosen family/action/Tier/randomness provenance and immediate engine outcome references. |
+| Board context | Route/post occupancy/controller/piece shape and region, route length and required circles; office ownership/color/shape/points, city control, available claim outcomes, connected components and marginal network effects; marker/permanent-marker locations; full cities/limit, supply and score threshold proximity; East–West awards, special prestige and Wales/Scotland/Isle of Man standings. |
+| Board events | Atomic ordered placement/removal/movement, displacement/initiation/cost/target/recovery, route completion/claim, office/control change, upgrade before/after, score change and reason, marker acquisition/use/exchange/replacement, permanent effects, Income/resources, tile acquisition/use/response, regional permission and end-condition transitions. Identify actor, affected player, entity, before/after values and parent paid action/workflow. |
+| State snapshot | Snapshot ID and state hash/schema, exact validated serialization reference, game/decision/trigger, legal-mask and observation integrity hashes; optional recomputable feature cache. |
+| Final result | Final/pre-final score and score components, placement/tie group/winners and margin to every opponent; upgrades, completed abilities, offices/city control and connected components/network points; markers acquired/used/retained/exchanged, mission outcomes, East–West, special prestige and Britannia results; end condition and triggering action, actor and preceding projected standings; action/event totals. |
+| Counterfactual branch | Parent snapshot and baseline choice, alternate semantic/raw action, validation status, continuation policy and paired RNG group, outcomes/deltas, replication count, uncertainty and failures. |
 
-- checkpoint/model identifier and architecture/schema versions;
-- Map 1, 2, or 3;
-- 3, 4, or 5 players;
-- absolute seat and cyclic relative seat;
-- Tier/action-selection semantics;
-- state seed, action seed, and rollout seed;
-- missions enabled and exact private mission card;
-- Emperor's Favour enabled and tile ownership;
-- promotional marker module enabled;
-- marker supply mode and exact draw supply;
-- starting bonus-marker routes and whether locations were randomized;
-- permanent route set implied by map/player count.
-
-### 8.2 Decision context
-
-- engine phase and paid-action number within turn;
-- game turn, round-equivalent, total paid actions, and encoded interactions;
-- acting player's current placement and projected placement;
-- previous/next/second-relative player identity;
-- current and projected scores and differentials;
-- remaining actions;
-- supply/stock counts by piece shape;
-- upgrade indices/values for actor and opponents;
-- marker inventories and used markers;
-- mission progress where analysis is authorized to inspect private truth;
-- regional placement permissions;
-- held pieces, displacement state, and Move effective capacity;
-- legal semantic action families and raw alias groups.
-
-### 8.3 Board context
-
-- occupancy by route/post/piece shape/controller;
-- office ownership, color, shape, points, and city controller;
-- claimable routes and available endpoint outcomes;
-- connected components and marginal network effects;
-- marker and permanent-marker locations;
-- route length, required circles, and region;
-- full-city count and remaining room before the city end condition;
-- marker-pool state and proximity to exhaustion;
-- score-threshold proximity;
-- east–west completion state and awards remaining;
-- special prestige occupancy;
-- Wales/Scotland standings and Isle of Man effects.
-
-### 8.4 Outcome context
-
-- final placement including ties;
-- final score and margin to every opponent;
-- complete score breakdown;
-- end condition and actor who caused it;
-- final upgrades, offices, city control, largest network, markers, and mission result;
-- action/event totals and strategy-derived features.
-
-The dimensional space is enormous. The system should maintain queryable records and generate targeted slices. It should not materialize Map × player count × seat × phase × mission × tiles × marker supply × every board state.
-
-## 9. Suggested foundational data model
-
-This is a conceptual design, not a migration or implementation requirement. Stable IDs should reference map entities and semantic actions. Large board states may be normalized or stored as versioned snapshots rather than duplicated in every row.
-
-### 9.1 Analysis run
-
-- analysis-run ID and creation time;
-- checkpoint path/hash and model metadata;
-- observation and action schema versions;
-- code commit/version;
-- Tier, epsilon, Top-K, scaffold status, and semantic aggregation policy;
-- probe/evaluation/rollout protocol version;
-- seed plan and configuration sampling plan.
-
-### 9.2 Game metadata
-
-- game ID;
-- state seed, action seed, and any module/rollout RNG seeds;
-- map, player count, seat assignment, and model identity per seat;
-- mission configuration and cards;
-- Emperor's Favour configuration and tiles;
-- marker supply and starting marker routes;
-- source snapshot/scenario ID;
-- initial scores, development, resources, and board-state hash.
-
-### 9.3 Decision event
-
-- game/state/decision IDs;
-- before-state hash and optional snapshot reference;
-- turn, paid-action index, interaction index, phase, and action remaining;
-- acting player, absolute seat, and relative-seat mapping;
-- current/projected scores and placements;
-- actor and opponent upgrades/resources/markers;
-- compact board-derived context;
-- all legal semantic families and their raw action aliases;
-- per-family Q aggregation, Q rank, optional policy rank/probability;
-- chosen semantic family, raw action, Tier rule, and randomness provenance;
-- immediate engine outcome references, not a strategy interpretation.
-
-### 9.4 Board event
-
-Use atomic, ordered events that can be grouped into one paid action/workflow:
-
-- post placement/removal/movement;
-- displacement initiation, cost, target, and recovery placement;
-- route completion and claim choice;
-- office claim and city-controller transition;
-- upgrade track before/after;
-- immediate score change with reason;
-- bonus marker acquisition/use/exchange/replacement;
-- permanent marker activation and effect;
-- Income/resource change;
-- tile acquisition/use/response;
-- regional permission change;
-- end-condition transition.
-
-Each event should identify actor, affected player, route/city/post/office where applicable, before/after values, and causal parent workflow.
-
-### 9.5 State snapshot
-
-- snapshot ID, state hash, schema/version, and serialization reference;
-- exact engine state sufficient for validated reload;
-- source game/decision and trigger reason;
-- legal-mask hash and observation hash for integrity checking;
-- optional cached analysis-side features that can be recomputed.
-
-### 9.6 Final result
-
-- placement/tie group and winner set;
-- final and pre-final scores;
-- authoritative score-component breakdown;
-- final upgrade profile and completed abilities;
-- offices/city controls and connected components;
-- largest network size and multiplied points;
-- markers acquired, used, retained, and exchanged;
-- mission occupancy/control/result;
-- east–west, special prestige, and Britannia results;
-- end condition, triggering action, and projected standing immediately before it.
-
-### 9.7 Counterfactual branch
-
-- parent snapshot and baseline choice;
-- alternative semantic action and selected raw alias;
-- branch validation status;
-- rollout policy and RNG pairing group;
-- terminal outcomes and derived deltas;
-- number of replications, uncertainty, and branch failures.
-
-### 9.8 Derived feature tables
-
-Derived tables may contain route investment, strategic phase, threat scores, network centrality, action efficiency, archetype features, and heatmap values. They should be reproducible from foundational records and versioned transformation code rather than treated as source truth.
+Derive route investment/lifecycles, phase, threat scores, network centrality,
+action efficiency, archetypes, heatmaps and relative-seat relationships from
+versioned transformations, not as new source truth.
 
 ## 10. Visualization catalog
 
@@ -1049,54 +824,21 @@ Recommended principles:
 
 No storage format needs to be chosen now. The important decision is to avoid one bespoke CSV column per strategic question.
 
-## 15. Current-data availability audit
+## 15. Existing data and missing evidence
 
-### 15.1 Existing foundations
+See [Game Analysis](../notation/README.md#game-analysis) for currently supported
+completed HTN archive statistics and filters, and [the training guide](../training/README.md)
+for ordinary training CSV and replay outputs. Existing results describe scores,
+winners, completion and training aggregates; exact replays and snapshots may
+contain more evidence. Do not assume every historical archive contains every
+optional setup field or full strategic context. A transient training decision
+is not a durable analysis dataset.
 
-The repository currently provides useful building blocks:
-
-- ordinary results rows include map, player count, setup seeds, selected configuration metadata, seat tiers, final scores, winner, completion reason, action counts, paid-action counts, and extensive training/Move diagnostics;
-- `CompletedTrajectory` contains decisions, final scores, winner indices, seat tiers, and a raw action trace while the game is in memory;
-- `TrainingDecision` contains observation, original legal mask, selected action, reward fields, Tier/epsilon/Top-K data, rank, and Move-ranking semantic groups;
-- a deterministic replay facility records map, player count, seed, and raw action trace with action-schema metadata;
-- `.hansa` persistence can preserve exact engine states, including unusual in-progress workflows covered by persistence tests;
-- the engine can compute projected scores and authoritative final score components;
-- action decoding, legal masks, semantic aliases, observations, map geometry, and board state are available to future analysis code;
-- generated targeted states and evaluation suites can seed controlled studies.
-
-Important limitations:
-
-- ordinary results rows do not persist complete action traces or board events;
-- final score components are not currently written to the normal results CSV;
-- raw action traces do not by themselves explain strategic purpose;
-- the compact replay record does not currently contain every optional configuration field, so it is not a universal replay package for missions, tiles, promo supplies, randomized marker locations, or arbitrary saved starting states;
-- transient training decisions are not a durable post-training strategy dataset;
-- current Move telemetry is intentionally specialized and should not be generalized into broad strategy telemetry during training.
-
-### 15.2 Category matrix
-
-| Category | Current coarse availability | Minimum source for strong analysis |
-|---|---|---|
-| Opening priorities | Map/player/seat outcomes exist, but opening choices are not persisted | `Requires full event/trajectory capture`; paired choices are `Derivable from frozen-model probing` |
-| Upgrade strategy | Setup development and training context exist, not complete upgrade histories/final profiles | `Requires richer post-training evaluation logging`; marginal preferences are `Derivable from frozen-model probing` |
-| City/office strategy | Board definitions exist; ordinary results have no ownership history | `Requires richer post-training evaluation logging`; context-heavy cases `Require state snapshots` |
-| Route strategy | Map routes exist; Move conversion has narrow aggregates | `Requires full event/trajectory capture` |
-| Bonus markers | Setup supply/location metadata exists; acquisition/use histories do not | `Requires richer post-training evaluation logging` |
-| Missions | Enabled flag and source state can exist; ordinary results do not provide per-game mission behavior/results | `Requires richer post-training evaluation logging`; preference shifts are `Derivable from frozen-model probing` |
-| Tiles/modules/promos | Several setup fields are already persisted | Whole-game effects `Require richer post-training evaluation logging`; local effects are `Derivable from frozen-model probing` |
-| Scoring anatomy | Final total scores and winners are `Already derivable from current data` | Components `Require richer post-training evaluation logging`; Initial Points decomposition `Requires full event/trajectory capture` |
-| Action economy | Paid-action, interaction, Move, and selected training metrics are `Already derivable from current data` | Full allocation/purpose `Requires full event/trajectory capture` |
-| Offensive strategy | No general persisted sequence semantics | `Requires full event/trajectory capture` and probes |
-| Defensive strategy | No general threat/opportunity/event history | `Requires full event/trajectory capture`; causal estimates `Require state snapshots` |
-| Displacement | Engine workflows exist; ordinary results lack complete attacker/target chains | `Requires full event/trajectory capture` |
-| Turn-order dynamics | Seats are known, but ordered strategic events are not persisted | `Requires full event/trajectory capture` |
-| Threat selection | Opponent states are available in engine memory, not explicit durable threat records | `Requires full event/trajectory capture`; explicit model may `Require new engine exposure but not gameplay changes` |
-| Temporal strategy | Aggregate game length exists | `Requires richer post-training evaluation logging`, often full events |
-| Winner/loser | Final scores/winners and some aggregates are `Already derivable from current data` | Strategic explanation `Requires richer post-training evaluation logging` |
-| Placement analysis | Coarse placement can be reconstructed from scores/ties | Rich explanatory analysis `Requires richer post-training evaluation logging` |
-| Archetypes | Current aggregates support only narrow prototypes | `Requires richer post-training evaluation logging` |
-| Counterfactuals | State persistence and engine execution are foundations | `Requires state snapshots` and likely `Requires new engine exposure but not gameplay changes` for orchestration |
-| Heatmaps | Board geometry is available | Values need probes or `Requires richer post-training evaluation logging` |
+The question catalog's availability labels describe likely evidence requirements,
+not a live inventory. Verify actual archive provenance and fields before adding
+a metric. Preference comparisons require frozen-model probes; causal outcome
+comparisons need matched rollouts, even when observed behavior is already
+available from HTN. Avoid duplicating the current feature list here.
 
 ## 16. Future data requirements
 

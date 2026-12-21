@@ -46,6 +46,7 @@ from game.action_schema import (
     CITY,
     GREEN_CITY_SLOT_START,
     INCOME,
+    ROUTE_OUTCOME_SLOT_START,
     action_schema_metadata,
     green_city_catalogue,
     validate_action_schema_metadata,
@@ -98,12 +99,15 @@ ROUTE_BUILDING_PLACEMENT_REWARD = 5
 ROUTE_BUILDING_DISPLACEMENT_REWARD = 3
 INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
 FIRST_ACTIONS_UPGRADE_REWARD = 400
+KEYS_TRACK_ADVANCEMENT_REWARD = 25
 INTERMEDIATE_REWARDED_ABILITIES = ("privilege", "book", "actions", "bank")
 REPEATED_MOVE_LOCAL_TARGET = -1500
 CONSECUTIVE_HIGH_CAPACITY_MOVE_PENALTY = -200
 POINTLESS_MOVEMENT_LOCAL_TARGET = -1000
 POINTLESS_FINAL_PLACEMENT_RANK_WEIGHT = 0.25
 POINTLESS_FINAL_PLACEMENT_RANK_MARGIN = 1.0
+UNDO_INITIAL_PREFERENCE_WEIGHT = 0.25
+UNDO_INITIAL_PREFERENCE_MARGIN = 1.0
 MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS = (
     "worst_pickup_q_mean",
     "best_pickup_q_mean",
@@ -294,8 +298,11 @@ class TrainingConfig:
     tier_top_k: tuple[int | None, ...] = DEFAULT_TIER_TOP_K
     tier_epsilons: tuple[float, ...] = DEFAULT_TIER_EPSILONS
     tier_rosters: TierRosterConfig = field(default_factory=TierRosterConfig)
+    learn_avoidable_move_undos: bool = False
 
     def __post_init__(self):
+        if type(self.learn_avoidable_move_undos) is not bool:
+            raise ValueError("learn_avoidable_move_undos must be a boolean")
         if type(self.full_income_square_green_city) is not bool:
             raise ValueError("full_income_square_green_city must be a boolean")
         if self.full_income_square_green_city and self.opening_placement_preference:
@@ -416,6 +423,7 @@ class TrainingDecision:
     forced_map2_opening: bool = False
     opening_placement_groups: tuple[tuple[int, ...], ...] = ()
     opening_income_indices: tuple[int, ...] = ()
+    undo_initial_alternative_groups: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2230,6 +2238,11 @@ def loaded_normal_move_context(game, post_contexts):
     ):
         return None
 
+    # The pickup budget records that placement has begun, even if an earlier
+    # pickup was restored to the same post and left no board difference.
+    if player.book - player.pieces_to_pickup > len(player.holding_pieces):
+        return None
+
     origin_posts = []
     origin_pieces = []
     observed_routes = set()
@@ -2243,9 +2256,9 @@ def loaded_normal_move_context(game, post_contexts):
         snapshot_owners = tuple(owner for owner, _shape in route_snapshot)
         if all(owner is player for owner in snapshot_owners):
             completed_routes_before.add(route_index)
-        movable_pieces_at_start += sum(owner is player for owner in snapshot_owners)
         post_index = route.posts.index(post)
         owner, shape = route_snapshot[post_index]
+        movable_pieces_at_start += int(owner is player)
         if owner is player and not post.is_owned():
             origin_posts.append(post)
             origin_pieces.append((post, owner, shape))
@@ -2316,6 +2329,41 @@ def pointless_movement_penalty(origin_pieces, destination_posts, post_routes=Non
     if pointless_movement_type(origin_pieces, destination_posts, post_routes) is None:
         return 0.0
     return float(POINTLESS_MOVEMENT_LOCAL_TARGET)
+
+
+def undo_initial_direct_placement_groups(game, semantic_groups, post_contexts):
+    """Find already-legal placements that finish a route without lifting a piece."""
+    player = game.current_player
+    if game.turn_phase is not TurnPhase.ACTIONS or player.actions_remaining < 2:
+        return ()
+    vacancies = set()
+    for route in game.selected_map.routes:
+        if len(route.posts) < 2:
+            continue
+        missing = [post for post in route.posts if post.owner is not player]
+        if len(missing) == 1 and missing[0].owner is None:
+            vacancies.add(missing[0])
+    if not vacancies:
+        return ()
+    return tuple(
+        group
+        for group in semantic_groups
+        if group
+        and all(
+            isinstance(action := _ACTIONS_BY_INDEX[index], PostInteraction)
+            and post_contexts[action.post_slot][2] in vacancies
+            for index in group
+        )
+    )
+
+
+def undo_initial_preference_loss(q_values, sample):
+    """Lower the wasted initial pickup relative to a detached legal alternative."""
+    selected = sample.equivalent_action_indices or (sample.action_index,)
+    with torch.no_grad():
+        alternative = semantic_group_logits(q_values, sample.undo_initial_alternative_groups).max()
+    selected_q = semantic_group_logits(q_values, (selected,))[0]
+    return functional.relu(selected_q - alternative + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
 def pointless_final_placement_lesson_eligible(
@@ -2409,10 +2457,18 @@ def move_route_focus_reward(rewarded_routes, destination_counts):
     )
 
 
+def _is_paid_route_claim(action, phase):
+    """Identify paid Claims, including the free Additional Trading Post setup's follow-up."""
+    return isinstance(action, RouteInteraction) and phase in (
+        TurnPhase.ACTIONS,
+        TurnPhase.PLACE_ADJACENT_ROUTE,
+    )
+
+
 def clear_move_route_focus_after_claim(rewarded_routes, action, turn_phase):
     """Make a claimed route eligible for a later Move-focus reward."""
     rewarded = set(rewarded_routes)
-    if turn_phase is TurnPhase.ACTIONS and isinstance(action, RouteInteraction):
+    if _is_paid_route_claim(action, turn_phase):
         rewarded.discard(action.route_slot)
     return frozenset(rewarded)
 
@@ -2430,9 +2486,7 @@ def update_move_claim_combo(
         return frozenset(pending_routes), 0.0
     reward = (
         MOVE_CLAIM_COMBO_REWARD
-        if turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
-        and action.route_slot in pending_routes
+        if _is_paid_route_claim(action, turn_phase) and action.route_slot in pending_routes
         else 0.0
     )
     return frozenset(newly_completed_routes), float(reward)
@@ -2469,8 +2523,7 @@ def record_move_claim_reward_outcome(
     if reward:
         metrics.move_claim_reward_awarded += 1
     elif (
-        turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
+        _is_paid_route_claim(action, turn_phase)
         and action.route_slot in blocked_already_claimable_routes
     ):
         metrics.move_claim_reward_blocked_already_claimable += 1
@@ -2494,9 +2547,7 @@ def update_single_piece_move_claim_routes(
 ):
     """Track whether the next paid claim converts a route created by a one-piece Move."""
     converted = bool(
-        turn_phase is TurnPhase.ACTIONS
-        and isinstance(action, RouteInteraction)
-        and action.route_slot in pending_routes
+        _is_paid_route_claim(action, turn_phase) and action.route_slot in pending_routes
     )
     next_routes = (
         frozenset(newly_completed_routes)
@@ -2513,9 +2564,54 @@ def _office_count(game, player):
 
 
 def _office_count_before_claim(game, player, action, phase):
-    if phase is TurnPhase.ACTIONS and isinstance(action, RouteInteraction):
+    if _is_paid_route_claim(action, phase):
         return _office_count(game, player)
     return None
+
+
+def _isolated_additional_office(game, player, action):
+    """Check the new office's connectivity after an Additional Trading Post claim."""
+    route = game.selected_map.routes[action.route_slot]
+    city = route.cities[(action.interaction_slot - ROUTE_OUTCOME_SLOT_START) // 2]
+    if sum(office.controller is player for office in city.offices) > 1:
+        return False
+    return not any(
+        neighbor is not city and neighbor.has_office_owned_by(player)
+        for adjacent_route in city.routes
+        for neighbor in adjacent_route.cities
+    )
+
+
+def usable_permanent_claim_benefit(game, player, route, *, square_only_green_city):
+    """Whether a permanent claim offers a usable deferred benefit."""
+    marker = route.permanent_bonus_marker
+    if marker is None:
+        return False
+    # Preserve the prior exemption for a permanent claim that itself ends
+    # the game, including when its mandatory effects must still resolve.
+    if game.game_end or game.game_end_pending_immediate_resolution:
+        return True
+    if marker.type == "+1Priv":
+        # Any actual Privilege advancement is counted separately as an upgrade.
+        return False
+    if marker.type == "ClaimGreenCity":
+        return (
+            game.waiting_for_bm_green_city
+            and any(city.color == DARK_GREEN for city in game.selected_map.cities)
+            and (
+                player.has_personal_supply("square")
+                or not square_only_green_city
+                and player.has_personal_supply("circle")
+            )
+        )
+    if marker.type == "MoveAny2":
+        # Its initial pickup legality accepts any occupied post, including an
+        # opponent's. The claimed route itself has already been emptied.
+        return game.waiting_for_bm_move_any_2 and any(
+            route.has_tradesmen() for route in game.selected_map.routes
+        )
+    # Preserve the existing exemption for other permanent placement workflows.
+    return True
 
 
 def pointless_route_claim_penalty(
@@ -2530,11 +2626,7 @@ def pointless_route_claim_penalty(
     route_had_permanent_marker,
 ):
     """Penalize a paid route claim that gives its player no useful outcome."""
-    if (
-        turn_phase is not TurnPhase.ACTIONS
-        or not isinstance(action, RouteInteraction)
-        or not action_was_spent
-    ):
+    if not _is_paid_route_claim(action, turn_phase) or not action_was_spent:
         return 0.0
     gained_outcome = any(
         (
@@ -2582,7 +2674,7 @@ def apply_opponent_route_score_penalty(
     projected_reward_deltas,
 ):
     """Charge the acting player for opponents' net projected gains from a route claim."""
-    if turn_phase is not TurnPhase.ACTIONS or not isinstance(action, RouteInteraction):
+    if not _is_paid_route_claim(action, turn_phase):
         return tuple(reward_deltas)
     opponent_reward = sum(
         max(reward, 0)
@@ -2596,7 +2688,7 @@ def apply_opponent_route_score_penalty(
 
 def apply_route_completion_reward(reward_deltas, *, action, turn_phase, acting_player_index):
     """Give a small incentive for completing a route before opponent-point costs."""
-    if turn_phase is not TurnPhase.ACTIONS or not isinstance(action, RouteInteraction):
+    if not _is_paid_route_claim(action, turn_phase):
         return tuple(reward_deltas)
     adjusted = list(reward_deltas)
     adjusted[acting_player_index] += ROUTE_COMPLETION_REWARD
@@ -3983,6 +4075,12 @@ class SelfPlayTrainer:
             and game.turn_phase is TurnPhase.ACTIONS
             and not any(route.has_tradesmen() for route in game.selected_map.routes)
         )
+        learn_undo_initial = (
+            self.config.learn_avoidable_move_undos
+            and not evaluation
+            and not saved_practice
+            and map2_practice_first_action is None
+        )
         action_trace = []
         game_end_trigger_player = None
         pending_disruption = None
@@ -3999,8 +4097,7 @@ class SelfPlayTrainer:
         pending_terminal_move_workflows = []
         pending_terminal_completed_routes = set()
         turn_move_workflow_ids = []
-        move_destination_counts = {}
-        move_blocked_next_player = False
+        move_blocking_posts = set()
         move_completed_routes_before = set()
         move_tracking_active = False
         move_pieces_picked_up = 0
@@ -4018,6 +4115,8 @@ class SelfPlayTrainer:
         normal_move_legal_pickups_at_start = 0
         normal_move_effective_capacity = 0
         normal_move_initial_pickup_post_slot = None
+        undo_initial_decision_index = None
+        undo_initial_alternatives = ()
         normal_move_additional_pickup_post_slots = frozenset()
         previous_paid_move1 = None
         previous_paid_move1_workflow_id = None
@@ -4026,9 +4125,16 @@ class SelfPlayTrainer:
         pending_single_piece_move_claim_routes = frozenset()
         pending_blocked_move_claim_routes = frozenset()
         loaded_move = loaded_normal_move_context(game, post_contexts)
-        if loaded_move is not None:
+        # A save after placement began (or a legacy save without the snapshot)
+        # cannot establish all original pickups and destinations. Group its
+        # visible continuation, without inventing a complete Move history.
+        unknown_loaded_move = loaded_move is None and _is_normal_move_in_progress(
+            game.turn_phase, game.current_player
+        )
+        if loaded_move is not None or unknown_loaded_move:
             normal_move_workflow_id = next_movement_workflow_id
             next_movement_workflow_id += 1
+        if loaded_move is not None:
             move_tracking_active = True
             move_pieces_picked_up = len(game.current_player.holding_pieces)
             move_origin_posts = list(loaded_move.origin_posts)
@@ -4072,8 +4178,7 @@ class SelfPlayTrainer:
                     pending_terminal_move_workflows = []
                     pending_terminal_completed_routes = set()
                     turn_move_workflow_ids = []
-                    move_destination_counts = {}
-                    move_blocked_next_player = False
+                    move_blocking_posts = set()
                     move_completed_routes_before = set()
                     move_tracking_active = False
                     move_pieces_picked_up = 0
@@ -4082,6 +4187,7 @@ class SelfPlayTrainer:
                     move_destination_posts = []
                     permanent_move_tracking_active = False
                     normal_move_workflow_id = None
+                    unknown_loaded_move = False
                     permanent_move_workflow_id = None
                     normal_move_selections = []
                     normal_move_valuable_origin = False
@@ -4090,6 +4196,8 @@ class SelfPlayTrainer:
                     normal_move_legal_pickups_at_start = 0
                     normal_move_effective_capacity = 0
                     normal_move_initial_pickup_post_slot = None
+                    undo_initial_decision_index = None
+                    undo_initial_alternatives = ()
                     normal_move_additional_pickup_post_slots = frozenset()
                     previous_paid_move1 = None
                     previous_paid_move1_workflow_id = None
@@ -4296,7 +4404,7 @@ class SelfPlayTrainer:
                             ) = case_a_move_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                             )
@@ -4306,7 +4414,7 @@ class SelfPlayTrainer:
                             ) = move_continuation_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                             )
@@ -4320,7 +4428,7 @@ class SelfPlayTrainer:
                             ) = training_move_scaffold_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                                 evaluation=evaluation,
@@ -4422,6 +4530,8 @@ class SelfPlayTrainer:
                     normal_move_in_progress = _is_normal_move_in_progress(
                         action_phase, acting_player
                     )
+                    unknown_move_in_progress = normal_move_in_progress and unknown_loaded_move
+                    normal_move_in_progress = normal_move_in_progress and not unknown_loaded_move
                     permanent_move_in_progress = bool(
                         action_phase is TurnPhase.BONUS_MARKER_CHOICE
                         and game.waiting_for_bm_move_any_2
@@ -4467,12 +4577,17 @@ class SelfPlayTrainer:
                             normal_move_legal_pickups_at_start,
                         )
                         normal_move_initial_pickup_post_slot = action.post_slot
+                        if learn_undo_initial:
+                            undo_initial_decision_index = len(decisions)
+                            undo_initial_alternatives = undo_initial_direct_placement_groups(
+                                game, semantic_action_groups, post_contexts
+                            )
                     if permanent_move_in_progress and permanent_move_workflow_id is None:
                         permanent_move_workflow_id = next_movement_workflow_id
                         next_movement_workflow_id += 1
                     movement_workflow_id = (
                         normal_move_workflow_id
-                        if starts_normal_move or normal_move_in_progress
+                        if starts_normal_move or normal_move_in_progress or unknown_move_in_progress
                         else permanent_move_workflow_id
                         if permanent_move_in_progress
                         else None
@@ -4516,9 +4631,11 @@ class SelfPlayTrainer:
                         )
                     movement_capacity = acting_player.book
                     pieces_moved = move_pieces_picked_up
-                    actions_remaining_before = acting_player.actions_remaining
-                    move_placement_route = None
+                    paid_action_player = game.current_player
+                    paid_actions_before = paid_action_player.paid_actions_spent_this_turn
+                    keys_index_before = acting_player.keys_index
                     move_placement_post = None
+                    snapshot = None
                     movement_destination_routes = frozenset()
                     move_blocks_next_player = False
                     route_building_reward = 0.0
@@ -4545,14 +4662,19 @@ class SelfPlayTrainer:
                     ):
                         route_index, route, selected_post = context
                         if not selected_post.is_owned():
-                            move_placement_route = route_index
                             move_placement_post = selected_post
                             next_player = game.players[
                                 (observation.observer_index + 1) % len(game.players)
                             ]
-                            move_blocks_next_player = bool(route.posts) and all(
-                                post is selected_post or post.owner is next_player
-                                for post in route.posts
+                            snapshot = game.normal_move_pre_board_snapshot
+                            move_blocks_next_player = (
+                                snapshot is not None
+                                and snapshot[route_index][route.posts.index(selected_post)][0]
+                                is None
+                                and all(
+                                    post is selected_post or post.owner is next_player
+                                    for post in route.posts
+                                )
                             )
                         elif selected_post.owner is acting_player:
                             record_move_pickup_route_claimability(
@@ -4598,7 +4720,7 @@ class SelfPlayTrainer:
                         and context is not None
                         and context[2].owner is acting_player
                     ):
-                        move_destination_counts = {}
+                        move_blocking_posts = set()
                         move_completed_routes_before = {
                             route_index
                             for route_index, route in enumerate(game.selected_map.routes)
@@ -4644,10 +4766,6 @@ class SelfPlayTrainer:
                     bonus_marker_count_before = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
                     )
-                    route_had_permanent_marker = bool(
-                        office_count_before is not None
-                        and game.selected_map.routes[action.route_slot].permanent_bonus_marker
-                    )
                     abilities_before = tuple(
                         acting_player.actions_index
                         if ability == "actions"
@@ -4675,9 +4793,9 @@ class SelfPlayTrainer:
                         opening_upgrades[upgrade_attempt.seat] = (len(decisions), upgrade_attempt)
 
                     if move_tracking_active:
-                        move_pieces_picked_up = max(
-                            move_pieces_picked_up, len(acting_player.holding_pieces)
-                        )
+                        # Interleaved pickup/placement can reduce the held count
+                        # without reducing the number of pickups used by the Move.
+                        move_pieces_picked_up = len(move_origin_pieces)
                     if move_placement_post is not None and move_placement_post.is_owned():
                         move_destination_posts.append(move_placement_post)
                     if detailed_profiling:
@@ -4729,31 +4847,83 @@ class SelfPlayTrainer:
                     else getattr(acting_player, ability)
                     for ability in INTERMEDIATE_REWARDED_ABILITIES
                 )
-                intermediate_upgrade_reward = intermediate_ability_upgrade_reward(
+                # Each Keys track advance releases a square into personal supply.
+                # Network point gains already appear in score_reward_deltas.
+                ability_upgrade_reward = intermediate_ability_upgrade_reward(
                     abilities_before, abilities_after
+                ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
+                    0, acting_player.keys_index - keys_index_before
                 )
-                if intermediate_upgrade_reward:
+                if ability_upgrade_reward:
                     adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += intermediate_upgrade_reward
+                    adjusted[observation.observer_index] += ability_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                if office_count_before is not None and (
-                    acting_player.actions_remaining < actions_remaining_before
-                ):
+                # The original turn owner's paid counter survives a handoff. Unlike
+                # remaining actions, it also distinguishes a free terminal response
+                # that forfeits actions from a paid action or Actions upgrade.
+                action_was_spent = (
+                    paid_action_player.paid_actions_spent_this_turn == paid_actions_before + 1
+                )
+                route_claim_penalty = 0.0
+                isolated_office_without_benefit = False
+                inert_permanent_claim_without_benefit = False
+                if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
+                    )
+                    gained_upgrade = (
+                        abilities_after != abilities_before
+                        or acting_player.keys_index > keys_index_before
+                    )
+                    gained_marker = bonus_marker_count_after > bonus_marker_count_before
+                    gained_points = (
+                        acting_player.score > score_before
+                        or score_reward_deltas[observation.observer_index] > 0
+                    )
+                    claimed_route = game.selected_map.routes[action.route_slot]
+                    gained_office = _office_count(game, acting_player) > office_count_before
+                    route_had_permanent_marker = claimed_route.permanent_bonus_marker is not None
+                    gained_permanent_marker_benefit = usable_permanent_claim_benefit(
+                        game,
+                        acting_player,
+                        claimed_route,
+                        square_only_green_city=use_income_green_policy,
+                    )
+                    gained_shared_claim_benefit = (
+                        gained_upgrade
+                        or gained_marker
+                        or gained_points
+                        or gained_permanent_marker_benefit
+                        or game.game_end
+                        or game.game_end_pending_immediate_resolution
+                        or any(
+                            delta < 0
+                            for index, delta in enumerate(score_reward_deltas)
+                            if index != observation.observer_index
+                        )
+                    )
+                    # Recovering stock or triggering a permanent route can still
+                    # be a rational claim. An inert effect alone, however, does
+                    # not qualify for the extra immediate Move-claim reward.
+                    inert_permanent_claim_without_benefit = (
+                        route_had_permanent_marker
+                        and not gained_office
+                        and not gained_shared_claim_benefit
                     )
                     route_claim_penalty = pointless_route_claim_penalty(
                         action=action,
                         turn_phase=action_phase,
                         action_was_spent=True,
-                        gained_office=_office_count(game, acting_player) > office_count_before,
-                        gained_upgrade=abilities_after != abilities_before,
-                        gained_marker=bonus_marker_count_after > bonus_marker_count_before,
-                        gained_points=(
-                            acting_player.score > score_before
-                            or score_reward_deltas[observation.observer_index] > 0
-                        ),
+                        gained_office=gained_office,
+                        gained_upgrade=gained_upgrade,
+                        gained_marker=gained_marker,
+                        gained_points=gained_points,
                         route_had_permanent_marker=route_had_permanent_marker,
+                    )
+                    isolated_office_without_benefit = (
+                        action_phase is TurnPhase.PLACE_ADJACENT_ROUTE
+                        and not gained_shared_claim_benefit
+                        and _isolated_additional_office(game, acting_player, action)
                     )
                     if route_claim_penalty:
                         adjusted = list(player_reward_deltas)
@@ -4764,12 +4934,14 @@ class SelfPlayTrainer:
                     adjusted[observation.observer_index] += route_building_reward
                     player_reward_deltas = tuple(adjusted)
                 normal_move_completed = normal_move_in_progress and not acting_player.holding_pieces
+                unknown_move_completed = (
+                    unknown_move_in_progress and not acting_player.holding_pieces
+                )
                 permanent_move_completed = bool(
                     permanent_move_in_progress
                     and not game.waiting_for_bm_move_any_2
                     and not acting_player.holding_pieces
                 )
-                action_was_spent = acting_player.actions_remaining < actions_remaining_before
                 repeated_move_penalty = 0.0
                 no_change_penalty = 0.0
                 no_change_type = None
@@ -4794,11 +4966,30 @@ class SelfPlayTrainer:
                         no_change_penalty,
                         normal_move_selections,
                     )
-                    single_piece_utilization_role = single_piece_move_utilization_target(
-                        pieces_moved,
-                        immediate_q_undo=immediate_q_undo,
-                        legal_pickups_at_start=normal_move_legal_pickups_at_start,
-                    )
+                    # A loaded Move may only contain the placement suffix: its
+                    # original pickup is not a decision in this trajectory.
+                    if (
+                        normal_move_selections
+                        and normal_move_selections[0].role == "initial_pickup"
+                    ):
+                        single_piece_utilization_role = single_piece_move_utilization_target(
+                            pieces_moved,
+                            immediate_q_undo=immediate_q_undo,
+                            legal_pickups_at_start=normal_move_legal_pickups_at_start,
+                        )
+                    if (
+                        no_change_type == "exact_restoration"
+                        and undo_initial_decision_index is not None
+                        and undo_initial_alternatives
+                    ):
+                        initial = decisions[undo_initial_decision_index]
+                        if initial.movement_workflow_id != movement_workflow_id:
+                            raise TrainingRunError("Undo preference lost its initial Move decision")
+                        decisions[undo_initial_decision_index] = replace(
+                            initial, undo_initial_alternative_groups=undo_initial_alternatives
+                        )
+                    undo_initial_decision_index = None
+                    undo_initial_alternatives = ()
                     if next_consecutive_move >= 3:
                         movement_local_target = repeated_move_penalty
                     else:
@@ -4831,14 +5022,12 @@ class SelfPlayTrainer:
                     permanent_move_any2_completed=permanent_move_completed,
                 )
                 movement_metrics.repeated_move_penalties += int(bool(repeated_move_penalty))
-                if move_placement_route is not None:
-                    move_destination_counts[move_placement_route] = (
-                        move_destination_counts.get(move_placement_route, 0) + 1
-                    )
-                    if move_blocks_next_player:
-                        move_blocked_next_player = True
+                if move_blocks_next_player:
+                    move_blocking_posts.add(move_placement_post)
                 if action_was_spent:
                     movement_metrics.spent_action_count += 1
+                    # Count the paid action, not an inferred full-Move classification.
+                    movement_metrics.move_action_count += int(unknown_move_completed)
                     newly_completed_routes = frozenset()
                     move_claim_routes = frozenset()
                     blocked_move_claim_routes = frozenset()
@@ -4892,8 +5081,19 @@ class SelfPlayTrainer:
                             movement_workflow_id if previous_paid_move1 is not None else None
                         )
                         turn_move_workflow_ids.append(movement_workflow_id)
+                        retained_destination_posts = {
+                            post for post in move_destination_posts if post.owner is acting_player
+                        }
+                        # Terminal attribution tracks a changed destination still
+                        # present at completion, not a transient visit or restoration.
                         movement_destination_routes = frozenset(
-                            post_route_indices[post] for post in move_destination_posts
+                            post_route_indices[post]
+                            for post in retained_destination_posts
+                            if snapshot is not None
+                            and snapshot[post_route_indices[post]][
+                                post_routes[post].posts.index(post)
+                            ]
+                            != (post.owner, post.owner_piece_shape)
                         )
                         completed_routes_after = (
                             {
@@ -4921,14 +5121,16 @@ class SelfPlayTrainer:
                         )
                         adjusted = list(player_reward_deltas)
                         if movement_local_target is None and not no_change_type:
-                            if move_blocked_next_player:
+                            if any(post.owner is acting_player for post in move_blocking_posts):
                                 adjusted[observation.observer_index] += MOVE_BLOCK_REWARD
                             (
                                 acting_player.rewarded_move_focus_route_slots,
                                 route_focus_reward,
                             ) = move_route_focus_reward(
                                 acting_player.rewarded_move_focus_route_slots,
-                                move_destination_counts,
+                                Counter(
+                                    post_route_indices[post] for post in retained_destination_posts
+                                ),
                             )
                             adjusted[observation.observer_index] += route_focus_reward
                             if move_tracking_active:
@@ -4937,8 +5139,7 @@ class SelfPlayTrainer:
                                     completed_routes_after,
                                 )
                         player_reward_deltas = tuple(adjusted)
-                        move_destination_counts = {}
-                        move_blocked_next_player = False
+                        move_blocking_posts = set()
                         move_completed_routes_before = set()
                         move_tracking_active = False
                         move_pieces_picked_up = 0
@@ -4958,21 +5159,29 @@ class SelfPlayTrainer:
                     else:
                         previous_paid_move1 = None
                         previous_paid_move1_workflow_id = None
-                    acting_player.rewarded_move_focus_route_slots = (
+                    paid_action_player.rewarded_move_focus_route_slots = (
                         clear_move_route_focus_after_claim(
-                            acting_player.rewarded_move_focus_route_slots,
+                            paid_action_player.rewarded_move_focus_route_slots,
                             action,
                             action_phase,
                         )
                     )
                     pending_routes, combo_reward = update_move_claim_combo(
-                        acting_player.pending_move_claim_route_slots,
+                        # A completed Move does not by itself make a pointless,
+                        # inert-permanent, or isolated additional office claim useful.
+                        ()
+                        if (
+                            route_claim_penalty
+                            or isolated_office_without_benefit
+                            or inert_permanent_claim_without_benefit
+                        )
+                        else paid_action_player.pending_move_claim_route_slots,
                         action=action,
                         turn_phase=action_phase,
                         action_was_spent=True,
                         newly_completed_routes=move_claim_routes,
                     )
-                    acting_player.pending_move_claim_route_slots = pending_routes
+                    paid_action_player.pending_move_claim_route_slots = pending_routes
                     (
                         pending_single_piece_move_claim_routes,
                         single_piece_claim_conversion,
@@ -5010,8 +5219,7 @@ class SelfPlayTrainer:
                     else:
                         claimed_route = (
                             action.route_slot
-                            if action_phase is TurnPhase.ACTIONS
-                            and isinstance(action, RouteInteraction)
+                            if _is_paid_route_claim(action, action_phase)
                             else None
                         )
                         for workflow_id in credited_movement_workflows(
@@ -5075,7 +5283,9 @@ class SelfPlayTrainer:
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=not (
-                            starts_normal_move or normal_move_in_progress
+                            starts_normal_move
+                            or normal_move_in_progress
+                            or unknown_move_in_progress
                         ),
                         case_a_pickup_action_groups=case_a_pickup_action_groups,
                         case_a_placement_action_groups=case_a_placement_action_groups,
@@ -5135,8 +5345,9 @@ class SelfPlayTrainer:
                         MOVE1_UTILIZATION_LOCAL_TARGET,
                         target_role=single_piece_utilization_role,
                     )
-                if normal_move_completed:
+                if normal_move_completed or unknown_move_completed:
                     normal_move_workflow_id = None
+                    unknown_loaded_move = False
                 if permanent_move_completed:
                     permanent_move_workflow_id = None
                 if detailed_profiling:
@@ -5504,7 +5715,9 @@ class SelfPlayTrainer:
             return self.config.fresh_max_training_decisions
         return self.config.normal_max_training_decisions
 
-    def _decision_batch_loss_components(self, batch, *, base_q_effective_sample_count=None):
+    def _decision_batch_loss_components(
+        self, batch, *, base_q_effective_sample_count=None, undo_effective_sample_count=None
+    ):
         observations = torch.stack([sample.observation for sample in batch]).float().to(device)
         targets = torch.tensor(
             [sample.reward_to_go for sample in batch], dtype=torch.float32, device=device
@@ -5555,6 +5768,24 @@ class SelfPlayTrainer:
             if penalties:
                 base_q_loss = (
                     base_q_loss + 0.1 * torch.stack(penalties).sum() / base_q_effective_sample_count
+                )
+        if self.config.learn_avoidable_move_undos:
+            undo_losses = [
+                undo_initial_preference_loss(values, sample)
+                for values, sample in zip(model_outputs.q_values, batch, strict=True)
+                if sample.undo_initial_alternative_groups
+            ]
+            if undo_losses:
+                if undo_effective_sample_count is None:
+                    undo_effective_sample_count = len(undo_losses)
+                if undo_effective_sample_count < len(undo_losses):
+                    raise ValueError(
+                        "Undo preference samples exceed the effective-batch denominator"
+                    )
+                base_q_loss = base_q_loss + (
+                    UNDO_INITIAL_PREFERENCE_WEIGHT
+                    * torch.stack(undo_losses).sum()
+                    / undo_effective_sample_count
                 )
         case_a_result = case_a_family_ranking_loss(model_outputs.q_values, batch)
         continuation_result = move_continuation_family_ranking_loss(
@@ -5621,6 +5852,11 @@ class SelfPlayTrainer:
             )
             for sample in batch
         )
+        undo_effective_sample_count = (
+            sum(bool(sample.undo_initial_alternative_groups) for sample in batch)
+            if self.config.learn_avoidable_move_undos
+            else 0
+        )
         detached_losses = torch.zeros(3, dtype=torch.float32, device=device)
         detached_case_a = torch.zeros(26, dtype=torch.float32, device=device)
         detached_continuation = torch.zeros(11, dtype=torch.float32, device=device)
@@ -5642,6 +5878,7 @@ class SelfPlayTrainer:
             ) = self._decision_batch_loss_components(
                 microbatch,
                 base_q_effective_sample_count=effective_size,
+                undo_effective_sample_count=undo_effective_sample_count,
             )
             move_pickup_ranking_result = combined_move_pickup_ranking_loss(
                 case_a_result,

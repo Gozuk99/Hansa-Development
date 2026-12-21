@@ -147,7 +147,7 @@ or aborted game supplies no training decisions or updates. Failed attempts are
 diagnostic only. If no attempt finishes within the retry budget, the run stops
 without counting that slot as completed. Training uses one 256-decision update per sampled
 block: mid, late, and end games use at most four blocks (1,024 decisions),
-while generated early games use at most 4,096 decisions. CSV coverage columns record the
+while fresh and generated early games use at most 4,096 decisions. CSV coverage columns record the
 trajectory and sampled decision counts. Early
 samples are spread across eight chronological sections, targeting 512 decisions
 from each section. Unused section capacity is redistributed without splitting movement
@@ -155,9 +155,10 @@ workflows or exceeding 4,096 decisions. The final decision and the strongest
 immediate rewards or workflow-local penalties are retained across those samples.
 Normal
 Move and permanent Move Any 2
-pickups and placements are sampled together. An exact no-change workflow and the
-equivalent rearrangement within one non-maritime route receive a local negative
-target, as does the third consecutive normal Move. A turn that spends at least
+pickups and placements are sampled together. A paid normal Move undo is recorded,
+not automatically penalized as a whole workflow; a separate final-placement
+preference can teach a different finish. A permanent Move Any 2 no-change workflow
+and the third or subsequent consecutive normal Move still receive local negative targets. A turn that spends at least
 two paid actions entirely on normal Move gives each of those Move workflows a
 local negative target. The small same-route concentration reward can be earned
 only once per player and route until that route is claimed. Paid normal-Move
@@ -197,6 +198,18 @@ cannot take Income or start a Move. Only the last seat can start a
 displacement. Displacement responses and legal route claims still work.
 The extra restriction ends in round two. It does not change game rules,
 desktop AI, fixed evaluation, or practice from saved positions.
+
+Ordinary curriculum does not block Move merely because General Stock is high.
+The older standalone training setting can filter Move initiation at a
+configured stock threshold (default three pieces), falling back if otherwise
+no action would remain. This is separate from the intentional normal-Move
+training restriction: after a pickup and before any placement, training
+hides placements whenever another legal pickup remains and the effective
+Move capacity (the lesser of Book and the legal pickup count at the start)
+has not been reached. It applies at every such pickup depth, including in
+saved-position practice, not just the first. Once there are no legal
+additional pickups, placement can proceed. Fixed curriculum evaluation and
+desktop play do not apply this training-only pickup restriction.
 
 Fresh positions use canonical new-game setup, including seeded optional modules,
 marker supplies, and randomized legal locations for the three fixed starter-marker
@@ -310,24 +323,82 @@ no legal square is available. A forced skip is replayable but is not a move
 the model trains on. The separate checkpoint remembers this choice. Existing
 runs, fixed evaluation, and other bonus markers keep their original rules.
 
+For the opt-in lesson, see [Optional learning from avoidable Move undos](../docs/TRAINING_EXPERIMENTS.md#optional-learning-from-avoidable-move-undos).
+
+## Focused training: 250 regular + 250 focused games
+
+The optional focused curriculum generates 250 ordinary games and 250 targeted
+positions per batch, with the same shared model and fixed evaluation after each
+batch. Targeted positions cover early upgrades, useful Move→Claim decisions,
+network/Keys decisions at varied network sizes and Britannia regional moves.
+All nine map/player combinations are represented. Positions are generated on
+demand and checked for an available useful choice under the actual training
+mask. The witness is not a forced model move. Only completed games train; this
+does not automatically select manually saved or close-call practice positions.
+
+Begin from a verified **completed ordinary** training backup, not a fresh
+model. Pick the newest `batch_NNNN` folder inside your ordinary run's
+`training_checkpoint.pth.run/backups/` (or `training_output/backups/` for
+the default run). Substitute its actual path below. Do not use a rolling
+`game_NNNN` or legacy backup.
+
+```powershell
+$source = "training_output/model-v6-YOUR-RUN/training_checkpoint.pth.run/backups/batch_NNNN"
+python -c "from training.curriculum import verify_completed_backup; import sys; print(verify_completed_backup(sys.argv[1])['batch_number'])" "$source"
+if ($LASTEXITCODE -ne 0) { throw "Backup verification failed" }
+$run = "training_output/focused-v2-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+Copy-Item "$source/training_checkpoint.pth","$source/results.csv","$source/hansa_nn_model.pth" -Destination $run -ErrorAction Stop
+python tools/run_curriculum_training.py --checkpoint "$run/training_checkpoint.pth" --csv "$run/results.csv" --playable-model "$run/hansa_nn_model.pth" --focused-curriculum --focused-backup "$source" --iterations 500 --batch 100 --full-income-square-green-city --disable-evaluation-sleep
+```
+
+This preserves your original model and history. Keep the copied run's model
+policy: omit `--full-income-square-green-city` if your original ordinary
+run did not use that opt-in policy. For a resumed v2 run, use its exact same
+paths and settings, and omit `--focused-backup` after the first completed
+batch. Resume only completed batches. Focused v1 checkpoints cannot resume
+under v2; preserve them and start a separate v2 copy from a verified ordinary
+backup instead. Do not combine this profile with the mixed, opening-preference,
+opening-upgrade or avoidable-Move-undo experiments. Change `--batch` to adjust
+the number of 500-game learning and evaluation cycles.
+
 ## Practice from saved positions
 
 See [Save Game and Load Saved Game](../README.md#run-the-interactive-game)
-for the normal save locations. During your turn, click **Use for training**
+for the normal save locations. During your human player’s normal-action phase (not during a pending workflow or after game end), click **Use for training**
 and choose fresh, early, mid, late, or end to make a separate practice copy.
 This does not start training.
 
-New local positions live under `training_data/generated/training/`:
+Managed practice positions live under `training_data/generated/training/`.
+Choose a source folder, then `map1`–`map3`, then `3p`–`5p`. The save
+filename starts with its selected stage (fresh, early, mid, late or end).
 
-- `manual/map2/4p/early-….hansa`: a position you chose.
-- `close_calls/map2/4p/late-….hansa`: a position the model flagged.
-- `retired/`: positions you take out of practice without deleting them.
+| Source folder | What is stored |
+| --- | --- |
+| `manual/` | Positions you saved for training |
+| `close_calls/` | AI-found practice positions |
+| `upgrade_claims/` | Generated positions one claim away from an ability upgrade |
+| `move_claims/` | Generated Move→Claim practice positions |
+| `near_term_wins/` | Explicitly selected endgame witnesses |
+| `retired/` | Inactive practice saves, preserved but not selected |
+| `played_games/` | Completed HTN + JSON archives, not practice starts |
 
-The filename starts with the stage. Tiles, promo markers, and mission cards are
-stored with the position, not split into more folders. Unknown settings do not
-count as on or off. The existing `training_data/generated/evaluation/` folder
-stays separate, and its files and benchmark do not move. The main model,
-checkpoint, and results CSV stay where they are too.
+For example, `manual/map2/4p/early-….hansa` is a Map 2, four-player early
+practice position. The stage is a saved label, not an inferred maturity.
+Tiles, promo markers and mission cards are stored with the position rather
+than nested folders. Select known flags with `--setting tiles=true`,
+`--setting promo_markers=false` or `--setting mission_cards=false`; unknown
+settings do not count as on or off. The existing `--pool all` selects only
+manual and close-call positions. Upgrade and Move→Claim each have their own
+pool; near-term witnesses require exact saved paths.
+
+Keep fixed evaluation under `training_data/generated/evaluation/`, review-only
+captures under `training_output/review_only_close_calls/`, and paired Map 2
+opening fixtures under `training_data/generated/map2-opening-practice/`.
+These are not managed practice pools. Temporary curriculum states are cleaned
+up after each batch. The main model, checkpoint and results CSV stay separate.
+See [Training experiments](../docs/TRAINING_EXPERIMENTS.md) for the mixed
+training plan and optional practice commands.
 
 ### Archive games you played
 
@@ -429,8 +500,11 @@ python tools/retire_resolved_close_calls.py PATH_TO_POSITION.hansa --models MODE
 
 Use a positive raw Q-score margin for `MARGIN`. Both model files must have
 different hashes, agree on the best legal action group, and exceed or meet
-that margin over the next-ranked group. Add `--apply` only when you want to
-move the eligible positions to the retired folder without deleting them.
+that margin over the next-ranked group. Raw Q is not a probability. Agreement
+between two supplied frozen models does not establish shared training-run
+provenance or prove training caused it. Add `--apply` only to move eligible
+positions to the retired folder, without deleting them. The tool does not alter
+models, manual saves, archived evaluation positions or review-only captures.
 
 You can also explicitly retire one managed practice position yourself:
 
@@ -463,7 +537,7 @@ incomplete checkpoint or a mismatched CSV, keep the originals and copy all
 three files from the newest verified completed snapshot to new paths. Pass
 those paths as `--checkpoint`, `--csv`, and `--playable-model` with the same
 curriculum settings. For mixed-position experiments, follow the recovery steps
-in [Try 250 fresh games and 250 games from saved positions](../docs/MIXED_TRAINING.md#resume-or-recover)
+in [Try 250 fresh games and 250 games from saved positions](../docs/TRAINING_EXPERIMENTS.md#resume-or-recover-mixed-training)
 instead; that mode does not accept `--csv` or `--playable-model`.
 The error identifies a compatible snapshot when one is available. You can also
 verify a trusted directory without restoring it:
@@ -537,6 +611,9 @@ are saved in the checkpoint.
 
 Each interaction records `100 ×` the acting player's change in authoritative projected final prestige. After the game, winners receive another `100 ×` their final score, and a player who both triggers game end and wins receives `+150`.
 
+Each actual Keys track advance earns `+25`, independently of the existing
+projected network scoring. See [reward details and examples](../docs/rl/reward_structure.md#worked-route-example).
+
 A normal Income action also receives a proportional negative reward when the
 player lacks enough pieces in General Stock to use their full finite Bank
 capacity. Full-capacity Income and Bank `C/all` receive no penalty. The default
@@ -549,70 +626,5 @@ Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than
 by seat.
 
-### Compare an opening-upgrade experiment
-
-Normal training already gives +250 for an intermediate step on most upgrade
-tracks and +400 for the first Actions upgrade. It does not need this experiment
-to learn upgrades. To see what the current model already prefers, run:
-
-```powershell
-python tools/review_opening_upgrades.py --model hansa_nn_model.pth --map 2 --players 4 --seed 124
-python tools/review_opening_upgrades.py --model hansa_nn_model.pth --position "PATH_TO_MANAGED_UPGRADE_CLAIM_SAVE.hansa"
-```
-
-These read-only commands show the legal Income or upgrade choices and where
-they rank by raw Q. The policy logit is a second model output, not a win
-probability. The review shows what ranks first without playing a move. It does
-not predict which move HARD will sample; training can also apply its opening
-rules and exploration.
-
-Start both runs from the same verified completed-batch backup. Each needs its
-own copy of all three matching files, as shown below. Choose a new experiment
-folder and leave the source untouched. Use the same game budget, seed, and
-evaluation suite. Keep the checkpoint's original curriculum settings if they
-were customized; the commands below show the default settings.
-
-```powershell
-$source = "path/to/verified-completed-batch-backup"
-New-Item -ItemType Directory -Path experiments -ErrorAction Stop
-foreach ($arm in "control", "upgrade") {
-    $run = "experiments/$arm.pth.run"
-    New-Item -ItemType Directory -Path $run -ErrorAction Stop
-    Copy-Item "$source/training_checkpoint.pth" "experiments/$arm.pth"
-    Copy-Item "$source/results.csv", "$source/hansa_nn_model.pth" $run
-}
-```
-
-Then run the two comparisons:
-
-```powershell
-python tools/run_curriculum_training.py --checkpoint experiments/control.pth --iterations 500 --batch 1 --seed 124 --disable-evaluation-sleep
-python tools/run_curriculum_training.py --checkpoint experiments/upgrade.pth --iterations 500 --batch 1 --seed 124 --disable-evaluation-sleep --opening-upgrade-bonus 25
-```
-
-Only an actual, non-capping ability upgrade from claiming a route on a seat's
-first three turns can qualify. Each seat can qualify once per fresh training
-game. The extra credit goes to official winners only, after a game finishes,
-and follows the existing sequence discount. An Income, placement, office,
-marker or unsuccessful upgrade alone earns no experimental credit. Pass the
-same flag again if you resume the experimental copy.
-
-For the comparison, use a [separate holdout](../docs/rl/prepare-evaluation-holdout.md)
-with fresh and midgame starts that neither run was trained on. Use the fresh
-starts to judge the opening and the midgame starts to check for regressions.
-The existing evaluator compares the two models with mirrored seats. Put the
-control playable model in its own subfolder of an otherwise empty archive:
-
-```powershell
-New-Item -ItemType Directory experiments/control-archive/control
-Copy-Item experiments/control.pth.run/hansa_nn_model.pth experiments/control-archive/control/
-python tools/evaluate_model_lineage.py --archive experiments/control-archive --current-model experiments/upgrade.pth.run/hansa_nn_model.pth --evaluation-suite "PATH_TO_PRIVATE_HOLDOUT_FOLDER" --output experiments/paired-results
-```
-
-Replace the quoted placeholders with your actual paths. For the paired report,
-follow [the holdout reporting instructions](../docs/rl/prepare-evaluation-holdout.md#3-use-the-same-files-for-evaluation).
-
-Compare official win rates on complete mirrored pairs. Also check how many
-pairs finished; report incomplete pairs rather than treating them as losses.
-Earlier upgrades alone do not make the candidate better. This workflow does
-not replace or promote your main model.
+For the optional paired opening-upgrade comparison and read-only preference
+checks, see [Training experiments](../docs/TRAINING_EXPERIMENTS.md#compare-an-opening-upgrade-experiment).
