@@ -103,6 +103,19 @@ def parse_args(argv=None):
         help="Original completed backup folder for verifying a new opening experiment copy",
     )
     parser.add_argument(
+        "--learn-avoidable-move-undos",
+        action="store_true",
+        help=(
+            "On an isolated checkpoint copy, teach against an exact undo "
+            "when a legal Place completes a route"
+        ),
+    )
+    parser.add_argument(
+        "--undo-backup",
+        type=Path,
+        help="Original completed backup for verifying a new undo-learning experiment copy",
+    )
+    parser.add_argument(
         "--mixed-positions",
         type=Path,
         help="JSON list of 125 managed practice files for an isolated 250/250 run",
@@ -194,7 +207,7 @@ def _require_opening_output_copies(paths):
         raise SystemExit(str(error)) from error
 
 
-def _verify_opening_backup_copy(backup, files):
+def _verify_opening_backup_copy(backup, files, *, experiment="opening"):
     """Verify isolated experiment copies against an immutable completed backup."""
     labels = (
         ("training_checkpoint.pth", "training_checkpoint_sha256"),
@@ -217,7 +230,7 @@ def _verify_opening_backup_copy(backup, files):
                 if hashlib.file_digest(source, "sha256").hexdigest() != metadata[digest_key]:
                     raise ValueError(f"{name} does not match the completed backup; copy it again")
     except (OSError, RuntimeError, ValueError) as error:
-        raise SystemExit(f"Cannot start opening experiment: {error}") from error
+        raise SystemExit(f"Cannot start {experiment} experiment: {error}") from error
 
 
 def _curriculum_config(args):
@@ -263,6 +276,8 @@ def _mixed_experiment(args):
         (
             args.learn_opening_placement,
             args.opening_backup,
+            args.learn_avoidable_move_undos,
+            args.undo_backup,
             args.opening_upgrade_bonus,
             args.shadow_filter_audit,
             args.full_income_square_green_city,
@@ -285,7 +300,10 @@ def _mixed_experiment(args):
         write_evaluation_records=not args.no_evaluation_records,
         stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
     )
-    if runner.trainer.config.full_income_square_green_city:
+    if (
+        runner.trainer.config.full_income_square_green_city
+        or runner.trainer.config.learn_avoidable_move_undos
+    ):
         raise ValueError("Mixed training requires its original action-selection policy")
     runner.trainer.config = replace(
         runner.trainer.config, detailed_profiling=args.detailed_profiling
@@ -328,6 +346,12 @@ def main(argv=None):
         _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()) or not checkpoint.is_file()
     ):
         raise SystemExit("Opening placement learning requires a separate existing checkpoint copy.")
+    if args.learn_avoidable_move_undos and (
+        _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()) or not checkpoint.is_file()
+    ):
+        raise SystemExit("Undo learning requires a separate existing checkpoint copy.")
+    if args.undo_backup is not None and not args.learn_avoidable_move_undos:
+        raise SystemExit("--undo-backup requires --learn-avoidable-move-undos.")
     model_path_omitted = args.playable_model is None
     if default_run:
         args.playable_model = args.playable_model or DEFAULT_PLAYABLE_MODEL
@@ -373,7 +397,7 @@ def main(argv=None):
         backup_directory,
         evaluation_records,
     )
-    if args.learn_opening_placement:
+    if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
@@ -386,8 +410,26 @@ def main(argv=None):
         _verify_opening_backup_copy(
             args.opening_backup, (args.checkpoint, args.playable_model, args.csv)
         )
+    if args.undo_backup is not None:
+        _verify_opening_backup_copy(
+            args.undo_backup, (args.checkpoint, args.playable_model, args.csv), experiment="undo"
+        )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
+        learn_undo = args.learn_avoidable_move_undos or trainer.config.learn_avoidable_move_undos
+        if learn_undo:
+            if default_run:
+                raise SystemExit("Undo learning requires a separate checkpoint copy.")
+            if not args.learn_avoidable_move_undos:
+                _require_opening_output_copies(opening_outputs)
+            if not args.playable_model.is_file() or not args.csv.is_file():
+                raise SystemExit(
+                    "Undo learning requires the experiment's playable model and results."
+                )
+            if not trainer.config.learn_avoidable_move_undos and args.undo_backup is None:
+                raise SystemExit(
+                    "Pass --undo-backup pointing to the original completed backup folder."
+                )
         learn_opening = args.learn_opening_placement or trainer.config.opening_placement_preference
         if learn_opening:
             if _same_output(checkpoint, DEFAULT_CHECKPOINT.resolve()):
@@ -412,6 +454,7 @@ def main(argv=None):
             trainer.config,
             full_income_square_green_city=income_green_policy,
             opening_placement_preference=learn_opening,
+            learn_avoidable_move_undos=learn_undo,
             detailed_profiling=args.detailed_profiling,
             shadow_filter_audit_enabled=args.shadow_filter_audit,
         )
