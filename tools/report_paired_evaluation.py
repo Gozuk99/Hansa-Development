@@ -37,6 +37,7 @@ from tools.evaluation_suite import (  # noqa: E402
     matches_lineage_mirrors,
     suite_fingerprint,
 )
+from tools.evaluation_turns import TurnRecords  # noqa: E402
 
 
 def _suite_identity(manifest):
@@ -114,7 +115,23 @@ def _incomplete_reasons(pair):
     return tuple(sorted(reasons))
 
 
-def report(rows, archive, mode, *, expected=None):
+def _turn_summary(turns, *, show_statistics=True):
+    handoffs = [end - start for start, end, _ in turns]
+    terminal_inclusive = [end - start + terminal for start, end, terminal in turns]
+    visible = bool(turns) and show_statistics
+    return {
+        "games_with_recorded_turns": len(turns),
+        "mean_completed_handoffs": mean(handoffs) if visible else None,
+        "median_completed_handoffs": median(handoffs) if visible else None,
+        "max_completed_handoffs": max(handoffs) if visible else None,
+        "terminal_turns": sum(terminal for _, _, terminal in turns) if visible else None,
+        "mean_turns_including_terminal": mean(terminal_inclusive) if visible else None,
+        "median_turns_including_terminal": median(terminal_inclusive) if visible else None,
+        "max_turns_including_terminal": max(terminal_inclusive) if visible else None,
+    }
+
+
+def report(rows, archive, mode, *, expected=None, turn_records=None):
     """Summarize paired observations, weighting each starting position equally."""
     by_state = {}
     current_models = set()
@@ -136,6 +153,7 @@ def report(rows, archive, mode, *, expected=None):
     missing = sorted(expected.keys() - by_state.keys()) if expected is not None else []
     margins, ranks, incomplete = [], [], []
     completed_lengths, timeout_lengths, win_shares = [], [], []
+    completed_turns, timeout_turns = [], []
     groups = {}
     seat_samples = {}
     by_reason = {("not_recorded",): missing} if missing else {}
@@ -182,12 +200,21 @@ def report(rows, archive, mode, *, expected=None):
             or any(first == second for first, second in zip(*ownership, strict=True))
         ):
             raise ValueError(f"{state}: expected swapped model ownership for every seat")
+        turns = turn_records.read_pair(pair) if turn_records is not None else None
+        if turns is not None:
+            timeout_turns.extend(
+                receipt
+                for row, receipt in zip(pair, turns, strict=True)
+                if row["completion_reason"] == "action_limit"
+            )
         reasons = _incomplete_reasons(pair)
         if reasons:
             incomplete.append(state)
             by_reason.setdefault(reasons, []).append(state)
             continue
 
+        if turns is not None:
+            completed_turns.extend(turns)
         lengths = [_interaction_count(row) for row in pair]
         # Count both mirrors or neither; older reports may not have a length.
         if all(length is not None for length in lengths):
@@ -292,6 +319,12 @@ def report(rows, archive, mode, *, expected=None):
             and (expected is None or len(completed_lengths) == 2 * len(margins)),
         ),
         "recorded_timeout_length": _length_summary(timeout_lengths),
+        "completed_pair_turns": _turn_summary(
+            completed_turns,
+            show_statistics=eligible
+            and (expected is None or len(completed_turns) == 2 * len(margins)),
+        ),
+        "recorded_timeout_turns": _turn_summary(timeout_turns),
     }
     if expected is not None:
         result.update(
@@ -344,8 +377,19 @@ def main(argv=None):
             if args.holdout_manifest is not None
             else None
         )
+        turn_records = (
+            TurnRecords.from_run(args.details.parent)
+            if args.details.with_name("turn_records").exists()
+            else None
+        )
         with args.details.open(newline="", encoding="utf-8") as source:
-            result = report(csv.DictReader(source), args.archive, args.mode, expected=expected)
+            result = report(
+                csv.DictReader(source),
+                args.archive,
+                args.mode,
+                expected=expected,
+                turn_records=turn_records,
+            )
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(2, f"Cannot report paired evaluation: {error}\n")
     print(json.dumps(result, indent=2))
