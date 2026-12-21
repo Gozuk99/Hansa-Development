@@ -2,7 +2,7 @@
 
 ## Decision
 
-Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions, capped at four non-overlapping representative updates and 1,024 sampled decisions per game. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
+Training uses score-derived rewards after every selected interaction and winner-only rewards after final scoring. The shared model remains frozen while a game is active. Training performs one update per started block of 256 trajectory decisions. The default sampled-decision cap is 1,024 for mid/late/end games and 4,096 for fresh or generated early games. Unfinished no-replacement-route and action-limit trajectories do not train; retained diagnostics do not authorize an optimizer update or terminal winner credit. Evaluation games never update the model.
 
 Representative sampling keeps every pickup and placement from a selected normal
 Move or permanent Move Any 2 workflow together. Grouping keeps every interaction
@@ -32,35 +32,6 @@ winner. If those tie-breakers still leave shared winners, every remaining winner
 receives the winner terminal reward. Reward constants are identical in three-,
 four-, and five-player games; player count changes the competitive environment,
 not the value of a prestige point.
-
-## Previous Reward Mutation Inventory
-
-Before this design, `Player.reward` was changed in the following places.
-
-### `game/game_actions.py`
-
-- `claim_post_action()` rewarded placing near a normal bonus marker, permanent marker, upgrade city, or ordinary route.
-- `displace_action()` applied the same location rewards with arbitrary displacement deductions.
-- `move_action()` removed and restored location rewards as pieces moved, with an extra early-finish penalty.
-- `score_route()` added 100 when the acting player received a route point and subtracted 100 when an opponent received one. The opponent's own reward was not increased.
-- `claim_route_for_office()` gave a fixed office reward.
-- `claim_route_for_office()` and `claim_route_for_additional_office()` gave a fixed Additional Trading Post reward.
-- `claim_route_for_upgrade()` gave fixed rewards for ability upgrades or a prestige-space claim.
-- `handle_bonus_marker()` gave fixed rewards for collecting a normal or permanent marker and an arbitrary penalty when Claim Green City could not be resolved.
-
-### `player_info/reward_options.py`
-
-- `Rewards.get_end_game_placement_RL_rewards()` added fixed placement rewards of `+2000`, `+500`, `0`, `-500`, and `-2000`.
-- The same method added `+150` to the active player for triggering game end, even if that player did not win.
-- Numerous configured values were never connected to gameplay, including completed-ability, East-West, city-control, displacement, and most bonus-marker-use rewards.
-
-### `training/self_play.py`
-
-- Training called terminal rewards indirectly through `game.players[0].reward_structure`.
-- It subtracted the loaded state's starting `Player.reward` total from the final total.
-- It assigned that same whole-game player return to every decision made by that player.
-
-These paths mixed rules, training policy, and credit assignment. They also rewarded strategically neutral actions, omitted several scoring sources, and could not identify which decision produced a reward.
 
 ## Authoritative Projected Prestige
 
@@ -119,8 +90,9 @@ They still receive a reward when their completed interaction changes the acting 
 ### Income efficiency
 
 Income has no positive reward merely for being performed. During training, a
-normal Income decision receives a configurable penalty when a finite Bank is not
-fully used because General Stock contains too few pieces:
+normal Income decision receives a configurable penalty for any unused finite
+Bank capacity, whether the player chooses a smaller legal mix or General Stock
+contains too few pieces:
 
 ```text
 -income_penalty_scale × (Bank capacity - pieces received) / Bank capacity
@@ -250,9 +222,11 @@ Red completes a route without taking an office, upgrade, marker, or immediate
 prestige. Blue controls an endpoint city and therefore gains one prestige point.
 The choice also blocks Green's longer-term plan. Red later wins the game.
 
-For that decision, Red receives the `+50` route-completion signal, pays `-100`
-for the point awarded to Blue, and receives no separate reward merely for
-blocking Green. Blue's `+100` projected-score change belongs to Blue's reward
+If the route has no permanent marker or other qualifying benefit for Red,
+Red receives the `+50` route-completion signal, pays `-100` for the point
+awarded to Blue and `-250` for the otherwise pointless claim: `-300` total
+before later rewards. Blocking Green earns no separate reward merely for
+being a denial. Blue's `+100` projected-score change belongs to Blue's reward
 stream; it is never credited to Red. Red's eventual winner reward flows back to
 Red's earlier decisions through reward-to-go, so this initially negative decision
 can still receive positive long-term credit when it contributes to the win.
