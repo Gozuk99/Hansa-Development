@@ -419,11 +419,10 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             self.assertEqual({row["retry_count"] for row in details}, {1})
             self.assertEqual({row["action_seed"] for row in details}, {100 + 1_000_000_007 + 1})
             self.assertEqual({row["selection_mode"] for row in details}, {T0_SELECTION_MODE})
-            self.assertTrue(
-                any(
-                    "engine_dead_end: dead end; retrying both mirrors" in message
-                    for message in progress_messages
-                )
+            self.assertIn(
+                "Head-to-head T0 v1, state: engine_dead_end: Pair discarded after mirror 2/2 failed "
+                '(seats ["v1", "current", "v1"]): dead end; retrying both mirrors',
+                progress_messages,
             )
 
             callback = mock.Mock()
