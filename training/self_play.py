@@ -46,6 +46,7 @@ from game.action_schema import (
     CITY,
     GREEN_CITY_SLOT_START,
     INCOME,
+    ROUTE_OUTCOME_SLOT_START,
     action_schema_metadata,
     green_city_catalogue,
     validate_action_schema_metadata,
@@ -98,6 +99,7 @@ ROUTE_BUILDING_PLACEMENT_REWARD = 5
 ROUTE_BUILDING_DISPLACEMENT_REWARD = 3
 INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
 FIRST_ACTIONS_UPGRADE_REWARD = 400
+KEYS_TRACK_ADVANCEMENT_REWARD = 25
 INTERMEDIATE_REWARDED_ABILITIES = ("privilege", "book", "actions", "bank")
 REPEATED_MOVE_LOCAL_TARGET = -1500
 CONSECUTIVE_HIGH_CAPACITY_MOVE_PENALTY = -200
@@ -2236,6 +2238,11 @@ def loaded_normal_move_context(game, post_contexts):
     ):
         return None
 
+    # The pickup budget records that placement has begun, even if an earlier
+    # pickup was restored to the same post and left no board difference.
+    if player.book - player.pieces_to_pickup > len(player.holding_pieces):
+        return None
+
     origin_posts = []
     origin_pieces = []
     observed_routes = set()
@@ -2562,6 +2569,51 @@ def _office_count_before_claim(game, player, action, phase):
     return None
 
 
+def _isolated_additional_office(game, player, action):
+    """Check the new office's connectivity after an Additional Trading Post claim."""
+    route = game.selected_map.routes[action.route_slot]
+    city = route.cities[(action.interaction_slot - ROUTE_OUTCOME_SLOT_START) // 2]
+    if sum(office.controller is player for office in city.offices) > 1:
+        return False
+    return not any(
+        neighbor is not city and neighbor.has_office_owned_by(player)
+        for adjacent_route in city.routes
+        for neighbor in adjacent_route.cities
+    )
+
+
+def usable_permanent_claim_benefit(game, player, route, *, square_only_green_city):
+    """Whether a permanent claim offers a usable deferred benefit."""
+    marker = route.permanent_bonus_marker
+    if marker is None:
+        return False
+    # Preserve the prior exemption for a permanent claim that itself ends
+    # the game, including when its mandatory effects must still resolve.
+    if game.game_end or game.game_end_pending_immediate_resolution:
+        return True
+    if marker.type == "+1Priv":
+        # Any actual Privilege advancement is counted separately as an upgrade.
+        return False
+    if marker.type == "ClaimGreenCity":
+        return (
+            game.waiting_for_bm_green_city
+            and any(city.color == DARK_GREEN for city in game.selected_map.cities)
+            and (
+                player.has_personal_supply("square")
+                or not square_only_green_city
+                and player.has_personal_supply("circle")
+            )
+        )
+    if marker.type == "MoveAny2":
+        # Its initial pickup legality accepts any occupied post, including an
+        # opponent's. The claimed route itself has already been emptied.
+        return game.waiting_for_bm_move_any_2 and any(
+            route.has_tradesmen() for route in game.selected_map.routes
+        )
+    # Preserve the existing exemption for other permanent placement workflows.
+    return True
+
+
 def pointless_route_claim_penalty(
     *,
     action,
@@ -2571,7 +2623,7 @@ def pointless_route_claim_penalty(
     gained_upgrade,
     gained_marker,
     gained_points,
-    route_had_permanent_marker,
+    gained_permanent_marker_benefit,
 ):
     """Penalize a paid route claim that gives its player no useful outcome."""
     if not _is_paid_route_claim(action, turn_phase) or not action_was_spent:
@@ -2582,7 +2634,7 @@ def pointless_route_claim_penalty(
             gained_upgrade,
             gained_marker,
             gained_points,
-            route_had_permanent_marker,
+            gained_permanent_marker_benefit,
         )
     )
     return 0.0 if gained_outcome else float(POINTLESS_ROUTE_CLAIM_PENALTY)
@@ -4073,9 +4125,16 @@ class SelfPlayTrainer:
         pending_single_piece_move_claim_routes = frozenset()
         pending_blocked_move_claim_routes = frozenset()
         loaded_move = loaded_normal_move_context(game, post_contexts)
-        if loaded_move is not None:
+        # A save after placement began (or a legacy save without the snapshot)
+        # cannot establish all original pickups and destinations. Group its
+        # visible continuation, without inventing a complete Move history.
+        unknown_loaded_move = loaded_move is None and _is_normal_move_in_progress(
+            game.turn_phase, game.current_player
+        )
+        if loaded_move is not None or unknown_loaded_move:
             normal_move_workflow_id = next_movement_workflow_id
             next_movement_workflow_id += 1
+        if loaded_move is not None:
             move_tracking_active = True
             move_pieces_picked_up = len(game.current_player.holding_pieces)
             move_origin_posts = list(loaded_move.origin_posts)
@@ -4128,6 +4187,7 @@ class SelfPlayTrainer:
                     move_destination_posts = []
                     permanent_move_tracking_active = False
                     normal_move_workflow_id = None
+                    unknown_loaded_move = False
                     permanent_move_workflow_id = None
                     normal_move_selections = []
                     normal_move_valuable_origin = False
@@ -4344,7 +4404,7 @@ class SelfPlayTrainer:
                             ) = case_a_move_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                             )
@@ -4354,7 +4414,7 @@ class SelfPlayTrainer:
                             ) = move_continuation_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                             )
@@ -4368,7 +4428,7 @@ class SelfPlayTrainer:
                             ) = training_move_scaffold_action_families(
                                 normal_move_workflow_id,
                                 len(game.current_player.holding_pieces),
-                                bool(move_destination_posts),
+                                bool(move_destination_posts) or unknown_loaded_move,
                                 normal_move_effective_capacity,
                                 exploration_categories,
                                 evaluation=evaluation,
@@ -4470,6 +4530,8 @@ class SelfPlayTrainer:
                     normal_move_in_progress = _is_normal_move_in_progress(
                         action_phase, acting_player
                     )
+                    unknown_move_in_progress = normal_move_in_progress and unknown_loaded_move
+                    normal_move_in_progress = normal_move_in_progress and not unknown_loaded_move
                     permanent_move_in_progress = bool(
                         action_phase is TurnPhase.BONUS_MARKER_CHOICE
                         and game.waiting_for_bm_move_any_2
@@ -4525,7 +4587,7 @@ class SelfPlayTrainer:
                         next_movement_workflow_id += 1
                     movement_workflow_id = (
                         normal_move_workflow_id
-                        if starts_normal_move or normal_move_in_progress
+                        if starts_normal_move or normal_move_in_progress or unknown_move_in_progress
                         else permanent_move_workflow_id
                         if permanent_move_in_progress
                         else None
@@ -4569,7 +4631,6 @@ class SelfPlayTrainer:
                         )
                     movement_capacity = acting_player.book
                     pieces_moved = move_pieces_picked_up
-                    actions_remaining_before = acting_player.actions_remaining
                     paid_action_player = game.current_player
                     paid_actions_before = paid_action_player.paid_actions_spent_this_turn
                     keys_index_before = acting_player.keys_index
@@ -4705,10 +4766,6 @@ class SelfPlayTrainer:
                     bonus_marker_count_before = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
                     )
-                    route_had_permanent_marker = bool(
-                        office_count_before is not None
-                        and game.selected_map.routes[action.route_slot].permanent_bonus_marker
-                    )
                     abilities_before = tuple(
                         acting_player.actions_index
                         if ability == "actions"
@@ -4790,39 +4847,70 @@ class SelfPlayTrainer:
                     else getattr(acting_player, ability)
                     for ability in INTERMEDIATE_REWARDED_ABILITIES
                 )
-                intermediate_upgrade_reward = intermediate_ability_upgrade_reward(
+                # Each Keys track advance releases a square into personal supply.
+                # Network point gains already appear in score_reward_deltas.
+                ability_upgrade_reward = intermediate_ability_upgrade_reward(
                     abilities_before, abilities_after
+                ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
+                    0, acting_player.keys_index - keys_index_before
                 )
-                if intermediate_upgrade_reward:
+                if ability_upgrade_reward:
                     adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += intermediate_upgrade_reward
+                    adjusted[observation.observer_index] += ability_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                # Actions upgrades can grant an action as they spend one. A completed
-                # displacement charges the turn owner, not the responding opponent.
-                action_was_spent = acting_player.actions_remaining < actions_remaining_before or (
-                    (office_count_before is not None or action_phase is TurnPhase.DISPLACEMENT)
-                    and paid_action_player.paid_actions_spent_this_turn == paid_actions_before + 1
+                # The original turn owner's paid counter survives a handoff. Unlike
+                # remaining actions, it also distinguishes a free terminal response
+                # that forfeits actions from a paid action or Actions upgrade.
+                action_was_spent = (
+                    paid_action_player.paid_actions_spent_this_turn == paid_actions_before + 1
                 )
                 route_claim_penalty = 0.0
+                isolated_office_without_benefit = False
                 if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
+                    )
+                    gained_upgrade = (
+                        abilities_after != abilities_before
+                        or acting_player.keys_index > keys_index_before
+                    )
+                    gained_marker = bonus_marker_count_after > bonus_marker_count_before
+                    gained_points = (
+                        acting_player.score > score_before
+                        or score_reward_deltas[observation.observer_index] > 0
+                    )
+                    gained_permanent_marker_benefit = usable_permanent_claim_benefit(
+                        game,
+                        acting_player,
+                        game.selected_map.routes[action.route_slot],
+                        square_only_green_city=use_income_green_policy,
                     )
                     route_claim_penalty = pointless_route_claim_penalty(
                         action=action,
                         turn_phase=action_phase,
                         action_was_spent=True,
                         gained_office=_office_count(game, acting_player) > office_count_before,
-                        gained_upgrade=(
-                            abilities_after != abilities_before
-                            or acting_player.keys_index > keys_index_before
-                        ),
-                        gained_marker=bonus_marker_count_after > bonus_marker_count_before,
-                        gained_points=(
-                            acting_player.score > score_before
-                            or score_reward_deltas[observation.observer_index] > 0
-                        ),
-                        route_had_permanent_marker=route_had_permanent_marker,
+                        gained_upgrade=gained_upgrade,
+                        gained_marker=gained_marker,
+                        gained_points=gained_points,
+                        gained_permanent_marker_benefit=gained_permanent_marker_benefit,
+                    )
+                    isolated_office_without_benefit = (
+                        action_phase is TurnPhase.PLACE_ADJACENT_ROUTE
+                        and not (
+                            gained_upgrade
+                            or gained_marker
+                            or gained_points
+                            or gained_permanent_marker_benefit
+                            or game.game_end
+                            or game.game_end_pending_immediate_resolution
+                            or any(
+                                delta < 0
+                                for index, delta in enumerate(score_reward_deltas)
+                                if index != observation.observer_index
+                            )
+                        )
+                        and _isolated_additional_office(game, acting_player, action)
                     )
                     if route_claim_penalty:
                         adjusted = list(player_reward_deltas)
@@ -4833,6 +4921,9 @@ class SelfPlayTrainer:
                     adjusted[observation.observer_index] += route_building_reward
                     player_reward_deltas = tuple(adjusted)
                 normal_move_completed = normal_move_in_progress and not acting_player.holding_pieces
+                unknown_move_completed = (
+                    unknown_move_in_progress and not acting_player.holding_pieces
+                )
                 permanent_move_completed = bool(
                     permanent_move_in_progress
                     and not game.waiting_for_bm_move_any_2
@@ -4922,6 +5013,8 @@ class SelfPlayTrainer:
                     move_blocking_posts.add(move_placement_post)
                 if action_was_spent:
                     movement_metrics.spent_action_count += 1
+                    # Count the paid action, not an inferred full-Move classification.
+                    movement_metrics.move_action_count += int(unknown_move_completed)
                     newly_completed_routes = frozenset()
                     move_claim_routes = frozenset()
                     blocked_move_claim_routes = frozenset()
@@ -5061,10 +5154,10 @@ class SelfPlayTrainer:
                         )
                     )
                     pending_routes, combo_reward = update_move_claim_combo(
-                        # Do not cancel the existing no-outcome claim penalty
-                        # merely because a Move filled the route first.
+                        # A completed Move does not make a pointless claim or
+                        # an isolated additional office strategically useful.
                         ()
-                        if route_claim_penalty
+                        if route_claim_penalty or isolated_office_without_benefit
                         else paid_action_player.pending_move_claim_route_slots,
                         action=action,
                         turn_phase=action_phase,
@@ -5173,7 +5266,9 @@ class SelfPlayTrainer:
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=not (
-                            starts_normal_move or normal_move_in_progress
+                            starts_normal_move
+                            or normal_move_in_progress
+                            or unknown_move_in_progress
                         ),
                         case_a_pickup_action_groups=case_a_pickup_action_groups,
                         case_a_placement_action_groups=case_a_placement_action_groups,
@@ -5233,8 +5328,9 @@ class SelfPlayTrainer:
                         MOVE1_UTILIZATION_LOCAL_TARGET,
                         target_role=single_piece_utilization_role,
                     )
-                if normal_move_completed:
+                if normal_move_completed or unknown_move_completed:
                     normal_move_workflow_id = None
+                    unknown_loaded_move = False
                 if permanent_move_completed:
                     permanent_move_workflow_id = None
                 if detailed_profiling:
