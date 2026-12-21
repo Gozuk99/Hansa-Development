@@ -104,6 +104,8 @@ CONSECUTIVE_HIGH_CAPACITY_MOVE_PENALTY = -200
 POINTLESS_MOVEMENT_LOCAL_TARGET = -1000
 POINTLESS_FINAL_PLACEMENT_RANK_WEIGHT = 0.25
 POINTLESS_FINAL_PLACEMENT_RANK_MARGIN = 1.0
+UNDO_INITIAL_PREFERENCE_WEIGHT = 0.25
+UNDO_INITIAL_PREFERENCE_MARGIN = 1.0
 MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS = (
     "worst_pickup_q_mean",
     "best_pickup_q_mean",
@@ -294,8 +296,11 @@ class TrainingConfig:
     tier_top_k: tuple[int | None, ...] = DEFAULT_TIER_TOP_K
     tier_epsilons: tuple[float, ...] = DEFAULT_TIER_EPSILONS
     tier_rosters: TierRosterConfig = field(default_factory=TierRosterConfig)
+    learn_avoidable_move_undos: bool = False
 
     def __post_init__(self):
+        if type(self.learn_avoidable_move_undos) is not bool:
+            raise ValueError("learn_avoidable_move_undos must be a boolean")
         if type(self.full_income_square_green_city) is not bool:
             raise ValueError("full_income_square_green_city must be a boolean")
         if self.full_income_square_green_city and self.opening_placement_preference:
@@ -416,6 +421,7 @@ class TrainingDecision:
     forced_map2_opening: bool = False
     opening_placement_groups: tuple[tuple[int, ...], ...] = ()
     opening_income_indices: tuple[int, ...] = ()
+    undo_initial_alternative_groups: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2318,6 +2324,41 @@ def pointless_movement_penalty(origin_pieces, destination_posts, post_routes=Non
     return float(POINTLESS_MOVEMENT_LOCAL_TARGET)
 
 
+def undo_initial_direct_placement_groups(game, semantic_groups, post_contexts):
+    """Find already-legal placements that finish a route without lifting a piece."""
+    player = game.current_player
+    if game.turn_phase is not TurnPhase.ACTIONS or player.actions_remaining < 2:
+        return ()
+    vacancies = set()
+    for route in game.selected_map.routes:
+        if len(route.posts) < 2:
+            continue
+        missing = [post for post in route.posts if post.owner is not player]
+        if len(missing) == 1 and missing[0].owner is None:
+            vacancies.add(missing[0])
+    if not vacancies:
+        return ()
+    return tuple(
+        group
+        for group in semantic_groups
+        if group
+        and all(
+            isinstance(action := _ACTIONS_BY_INDEX[index], PostInteraction)
+            and post_contexts[action.post_slot][2] in vacancies
+            for index in group
+        )
+    )
+
+
+def undo_initial_preference_loss(q_values, sample):
+    """Lower the wasted initial pickup relative to a detached legal alternative."""
+    selected = sample.equivalent_action_indices or (sample.action_index,)
+    with torch.no_grad():
+        alternative = semantic_group_logits(q_values, sample.undo_initial_alternative_groups).max()
+    selected_q = semantic_group_logits(q_values, (selected,))[0]
+    return functional.relu(selected_q - alternative + UNDO_INITIAL_PREFERENCE_MARGIN)
+
+
 def pointless_final_placement_lesson_eligible(
     *,
     evaluation,
@@ -3983,6 +4024,12 @@ class SelfPlayTrainer:
             and game.turn_phase is TurnPhase.ACTIONS
             and not any(route.has_tradesmen() for route in game.selected_map.routes)
         )
+        learn_undo_initial = (
+            self.config.learn_avoidable_move_undos
+            and not evaluation
+            and not saved_practice
+            and map2_practice_first_action is None
+        )
         action_trace = []
         game_end_trigger_player = None
         pending_disruption = None
@@ -4018,6 +4065,8 @@ class SelfPlayTrainer:
         normal_move_legal_pickups_at_start = 0
         normal_move_effective_capacity = 0
         normal_move_initial_pickup_post_slot = None
+        undo_initial_decision_index = None
+        undo_initial_alternatives = ()
         normal_move_additional_pickup_post_slots = frozenset()
         previous_paid_move1 = None
         previous_paid_move1_workflow_id = None
@@ -4090,6 +4139,8 @@ class SelfPlayTrainer:
                     normal_move_legal_pickups_at_start = 0
                     normal_move_effective_capacity = 0
                     normal_move_initial_pickup_post_slot = None
+                    undo_initial_decision_index = None
+                    undo_initial_alternatives = ()
                     normal_move_additional_pickup_post_slots = frozenset()
                     previous_paid_move1 = None
                     previous_paid_move1_workflow_id = None
@@ -4467,6 +4518,11 @@ class SelfPlayTrainer:
                             normal_move_legal_pickups_at_start,
                         )
                         normal_move_initial_pickup_post_slot = action.post_slot
+                        if learn_undo_initial:
+                            undo_initial_decision_index = len(decisions)
+                            undo_initial_alternatives = undo_initial_direct_placement_groups(
+                                game, semantic_action_groups, post_contexts
+                            )
                     if permanent_move_in_progress and permanent_move_workflow_id is None:
                         permanent_move_workflow_id = next_movement_workflow_id
                         next_movement_workflow_id += 1
@@ -4799,6 +4855,19 @@ class SelfPlayTrainer:
                         immediate_q_undo=immediate_q_undo,
                         legal_pickups_at_start=normal_move_legal_pickups_at_start,
                     )
+                    if (
+                        no_change_type == "exact_restoration"
+                        and undo_initial_decision_index is not None
+                        and undo_initial_alternatives
+                    ):
+                        initial = decisions[undo_initial_decision_index]
+                        if initial.movement_workflow_id != movement_workflow_id:
+                            raise TrainingRunError("Undo preference lost its initial Move decision")
+                        decisions[undo_initial_decision_index] = replace(
+                            initial, undo_initial_alternative_groups=undo_initial_alternatives
+                        )
+                    undo_initial_decision_index = None
+                    undo_initial_alternatives = ()
                     if next_consecutive_move >= 3:
                         movement_local_target = repeated_move_penalty
                     else:
@@ -5504,7 +5573,9 @@ class SelfPlayTrainer:
             return self.config.fresh_max_training_decisions
         return self.config.normal_max_training_decisions
 
-    def _decision_batch_loss_components(self, batch, *, base_q_effective_sample_count=None):
+    def _decision_batch_loss_components(
+        self, batch, *, base_q_effective_sample_count=None, undo_effective_sample_count=None
+    ):
         observations = torch.stack([sample.observation for sample in batch]).float().to(device)
         targets = torch.tensor(
             [sample.reward_to_go for sample in batch], dtype=torch.float32, device=device
@@ -5555,6 +5626,24 @@ class SelfPlayTrainer:
             if penalties:
                 base_q_loss = (
                     base_q_loss + 0.1 * torch.stack(penalties).sum() / base_q_effective_sample_count
+                )
+        if self.config.learn_avoidable_move_undos:
+            undo_losses = [
+                undo_initial_preference_loss(values, sample)
+                for values, sample in zip(model_outputs.q_values, batch, strict=True)
+                if sample.undo_initial_alternative_groups
+            ]
+            if undo_losses:
+                if undo_effective_sample_count is None:
+                    undo_effective_sample_count = len(undo_losses)
+                if undo_effective_sample_count < len(undo_losses):
+                    raise ValueError(
+                        "Undo preference samples exceed the effective-batch denominator"
+                    )
+                base_q_loss = base_q_loss + (
+                    UNDO_INITIAL_PREFERENCE_WEIGHT
+                    * torch.stack(undo_losses).sum()
+                    / undo_effective_sample_count
                 )
         case_a_result = case_a_family_ranking_loss(model_outputs.q_values, batch)
         continuation_result = move_continuation_family_ranking_loss(
@@ -5621,6 +5710,11 @@ class SelfPlayTrainer:
             )
             for sample in batch
         )
+        undo_effective_sample_count = (
+            sum(bool(sample.undo_initial_alternative_groups) for sample in batch)
+            if self.config.learn_avoidable_move_undos
+            else 0
+        )
         detached_losses = torch.zeros(3, dtype=torch.float32, device=device)
         detached_case_a = torch.zeros(26, dtype=torch.float32, device=device)
         detached_continuation = torch.zeros(11, dtype=torch.float32, device=device)
@@ -5642,6 +5736,7 @@ class SelfPlayTrainer:
             ) = self._decision_batch_loss_components(
                 microbatch,
                 base_q_effective_sample_count=effective_size,
+                undo_effective_sample_count=undo_effective_sample_count,
             )
             move_pickup_ranking_result = combined_move_pickup_ranking_loss(
                 case_a_result,
