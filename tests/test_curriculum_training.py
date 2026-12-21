@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest import mock
+from weakref import ref
 
 import torch
 
@@ -33,6 +34,7 @@ from training.curriculum import (
     _pointless_move_attribution_lines,
     csv_fields,
 )
+from training.evaluation_records import save_evaluation_record
 from training.self_play import (
     ActionLimitExceeded,
     IncompleteGameError,
@@ -623,6 +625,68 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertIs(trainer.config, original_config)
             self.assertEqual(trainer.progress, original_progress)
             self.assertEqual(trainer.rng.getstate(), original_rng_state)
+
+    def test_evaluation_releases_prior_decisions_after_loss_metrics_and_archive(self):
+        class Decision:
+            policy_tier = 1
+
+        test = self
+        references = []
+        expected = []
+
+        class TrackingTrainer(FakeTrainer):
+            def collect_game(self, path, *, evaluation=False, **kwargs):
+                test.assertTrue(all(reference() is None for reference in references))
+                trajectory = super().collect_game(path, evaluation=evaluation, **kwargs)
+                if self.collect_calls == 1:
+                    trajectory = deadlocked_trajectory()
+                else:
+                    trajectory.explicit_bonus_end_turn = True
+                    trajectory.britannia_rules_version = 1
+                decision = Decision()
+                trajectory.decisions = (decision,)
+                references.append(ref(decision))
+                if trajectory.completed:
+                    expected.append({**vars(trajectory), "decisions": ()})
+                return trajectory
+
+            def trajectory_loss(self, trajectory):
+                test.assertEqual(len(trajectory.decisions), 1)
+                test.assertIs(references[-1](), trajectory.decisions[0])
+                return super().trajectory_loss(trajectory)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = TrackingTrainer()
+            runner = self.runner(root, trainer, evaluation_games_per_batch=3)
+            runner.batch_number = 1
+            runner.evaluation_record_directory = root / "records"
+
+            rows, summaries, incomplete = runner._collect_evaluation(
+                runner.config.stages[0], root / "evaluation-run"
+            )
+            self.assertEqual(incomplete, 1)
+            self.assertEqual(trainer.collect_calls, 4)
+            self.assertEqual(trainer.measured_losses, 3)
+            self.assertEqual(trainer.update_calls, 0)
+            self.assertEqual([vars(summary) for summary in summaries], expected)
+            self.assertTrue(all(reference() is None for reference in references))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[0]["retry_count"], 1)
+            self.assertEqual([row["action_count"] for row in rows], [1, 1, 1])
+            for row, summary in zip(rows, summaries):
+                duplicate = save_evaluation_record(
+                    root / "comparison", VALIDATION_STATE, summary, row
+                )
+                original = runner.evaluation_record_directory / duplicate.relative_to(
+                    root / "comparison"
+                )
+                self.assertEqual(original.read_bytes(), duplicate.read_bytes())
+            expected_summaries = tuple(SimpleNamespace(**values) for values in expected)
+            self.assertEqual(
+                runner._should_promote([], rows, summaries, 0),
+                runner._should_promote([], rows, expected_summaries, 0),
+            )
 
     def test_fresh_fixed_evaluation_is_distinct_and_never_updates_model(self):
         with tempfile.TemporaryDirectory() as directory:

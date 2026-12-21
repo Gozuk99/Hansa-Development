@@ -131,12 +131,11 @@ does not establish that all games completed without errors. These retries and
 counts are monitoring behavior, not evidence that the proposed promotion
 protocol above was satisfied.
 
-[#11](https://github.com/Gozuk99/Hansa-Development/issues/11)
-still needs a registered holdout run and independent baseline, rules-based
-placement, richer regression views,
-meaningful-progress/repetition telemetry, comprehensive provenance,
-and an owner-approved champion process. The interaction cap and evaluator
-diagnostics are not proof that all of those requirements are implemented.
+[#11](https://github.com/Gozuk99/Hansa-Development/issues/11) is closed.
+The existing lineage and paired reports support manual model comparison;
+choosing or replacing the preferred model remains the owner's decision.
+The stricter promotion protocol above is optional guidance, not automatic
+promotion or evidence that a registered holdout has been run.
 
 Acceptance for the first implementation: compare identical frozen weights
 under distinct IDs on a small mirrored fixture subset. Verify equal aggregate
