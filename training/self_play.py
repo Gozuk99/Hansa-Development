@@ -4045,8 +4045,7 @@ class SelfPlayTrainer:
         pending_terminal_move_workflows = []
         pending_terminal_completed_routes = set()
         turn_move_workflow_ids = []
-        move_destination_counts = {}
-        move_blocked_next_player = False
+        move_blocking_posts = set()
         move_completed_routes_before = set()
         move_tracking_active = False
         move_pieces_picked_up = 0
@@ -4120,8 +4119,7 @@ class SelfPlayTrainer:
                     pending_terminal_move_workflows = []
                     pending_terminal_completed_routes = set()
                     turn_move_workflow_ids = []
-                    move_destination_counts = {}
-                    move_blocked_next_player = False
+                    move_blocking_posts = set()
                     move_completed_routes_before = set()
                     move_tracking_active = False
                     move_pieces_picked_up = 0
@@ -4572,10 +4570,11 @@ class SelfPlayTrainer:
                     movement_capacity = acting_player.book
                     pieces_moved = move_pieces_picked_up
                     actions_remaining_before = acting_player.actions_remaining
-                    paid_actions_before = acting_player.paid_actions_spent_this_turn
+                    paid_action_player = game.current_player
+                    paid_actions_before = paid_action_player.paid_actions_spent_this_turn
                     keys_index_before = acting_player.keys_index
-                    move_placement_route = None
                     move_placement_post = None
+                    snapshot = None
                     movement_destination_routes = frozenset()
                     move_blocks_next_player = False
                     route_building_reward = 0.0
@@ -4602,14 +4601,19 @@ class SelfPlayTrainer:
                     ):
                         route_index, route, selected_post = context
                         if not selected_post.is_owned():
-                            move_placement_route = route_index
                             move_placement_post = selected_post
                             next_player = game.players[
                                 (observation.observer_index + 1) % len(game.players)
                             ]
-                            move_blocks_next_player = bool(route.posts) and all(
-                                post is selected_post or post.owner is next_player
-                                for post in route.posts
+                            snapshot = game.normal_move_pre_board_snapshot
+                            move_blocks_next_player = (
+                                snapshot is not None
+                                and snapshot[route_index][route.posts.index(selected_post)][0]
+                                is None
+                                and all(
+                                    post is selected_post or post.owner is next_player
+                                    for post in route.posts
+                                )
                             )
                         elif selected_post.owner is acting_player:
                             record_move_pickup_route_claimability(
@@ -4655,7 +4659,7 @@ class SelfPlayTrainer:
                         and context is not None
                         and context[2].owner is acting_player
                     ):
-                        move_destination_counts = {}
+                        move_blocking_posts = set()
                         move_completed_routes_before = {
                             route_index
                             for route_index, route in enumerate(game.selected_map.routes)
@@ -4793,13 +4797,13 @@ class SelfPlayTrainer:
                     adjusted = list(player_reward_deltas)
                     adjusted[observation.observer_index] += intermediate_upgrade_reward
                     player_reward_deltas = tuple(adjusted)
-                # A paid Actions upgrade can grant a new action immediately, leaving
-                # the remaining count unchanged. Only a normal route claim can use
-                # its authoritative paid counter here; other workflow rules stay unchanged.
+                # Actions upgrades can grant an action as they spend one. A completed
+                # displacement charges the turn owner, not the responding opponent.
                 action_was_spent = acting_player.actions_remaining < actions_remaining_before or (
-                    office_count_before is not None
-                    and acting_player.paid_actions_spent_this_turn == paid_actions_before + 1
+                    (office_count_before is not None or action_phase is TurnPhase.DISPLACEMENT)
+                    and paid_action_player.paid_actions_spent_this_turn == paid_actions_before + 1
                 )
+                route_claim_penalty = 0.0
                 if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
@@ -4914,12 +4918,8 @@ class SelfPlayTrainer:
                     permanent_move_any2_completed=permanent_move_completed,
                 )
                 movement_metrics.repeated_move_penalties += int(bool(repeated_move_penalty))
-                if move_placement_route is not None:
-                    move_destination_counts[move_placement_route] = (
-                        move_destination_counts.get(move_placement_route, 0) + 1
-                    )
-                    if move_blocks_next_player:
-                        move_blocked_next_player = True
+                if move_blocks_next_player:
+                    move_blocking_posts.add(move_placement_post)
                 if action_was_spent:
                     movement_metrics.spent_action_count += 1
                     newly_completed_routes = frozenset()
@@ -4975,8 +4975,19 @@ class SelfPlayTrainer:
                             movement_workflow_id if previous_paid_move1 is not None else None
                         )
                         turn_move_workflow_ids.append(movement_workflow_id)
+                        retained_destination_posts = {
+                            post for post in move_destination_posts if post.owner is acting_player
+                        }
+                        # Terminal attribution tracks a changed destination still
+                        # present at completion, not a transient visit or restoration.
                         movement_destination_routes = frozenset(
-                            post_route_indices[post] for post in move_destination_posts
+                            post_route_indices[post]
+                            for post in retained_destination_posts
+                            if snapshot is not None
+                            and snapshot[post_route_indices[post]][
+                                post_routes[post].posts.index(post)
+                            ]
+                            != (post.owner, post.owner_piece_shape)
                         )
                         completed_routes_after = (
                             {
@@ -5004,14 +5015,16 @@ class SelfPlayTrainer:
                         )
                         adjusted = list(player_reward_deltas)
                         if movement_local_target is None and not no_change_type:
-                            if move_blocked_next_player:
+                            if any(post.owner is acting_player for post in move_blocking_posts):
                                 adjusted[observation.observer_index] += MOVE_BLOCK_REWARD
                             (
                                 acting_player.rewarded_move_focus_route_slots,
                                 route_focus_reward,
                             ) = move_route_focus_reward(
                                 acting_player.rewarded_move_focus_route_slots,
-                                move_destination_counts,
+                                Counter(
+                                    post_route_indices[post] for post in retained_destination_posts
+                                ),
                             )
                             adjusted[observation.observer_index] += route_focus_reward
                             if move_tracking_active:
@@ -5020,8 +5033,7 @@ class SelfPlayTrainer:
                                     completed_routes_after,
                                 )
                         player_reward_deltas = tuple(adjusted)
-                        move_destination_counts = {}
-                        move_blocked_next_player = False
+                        move_blocking_posts = set()
                         move_completed_routes_before = set()
                         move_tracking_active = False
                         move_pieces_picked_up = 0
@@ -5041,21 +5053,25 @@ class SelfPlayTrainer:
                     else:
                         previous_paid_move1 = None
                         previous_paid_move1_workflow_id = None
-                    acting_player.rewarded_move_focus_route_slots = (
+                    paid_action_player.rewarded_move_focus_route_slots = (
                         clear_move_route_focus_after_claim(
-                            acting_player.rewarded_move_focus_route_slots,
+                            paid_action_player.rewarded_move_focus_route_slots,
                             action,
                             action_phase,
                         )
                     )
                     pending_routes, combo_reward = update_move_claim_combo(
-                        acting_player.pending_move_claim_route_slots,
+                        # Do not cancel the existing no-outcome claim penalty
+                        # merely because a Move filled the route first.
+                        ()
+                        if route_claim_penalty
+                        else paid_action_player.pending_move_claim_route_slots,
                         action=action,
                         turn_phase=action_phase,
                         action_was_spent=True,
                         newly_completed_routes=move_claim_routes,
                     )
-                    acting_player.pending_move_claim_route_slots = pending_routes
+                    paid_action_player.pending_move_claim_route_slots = pending_routes
                     (
                         pending_single_piece_move_claim_routes,
                         single_piece_claim_conversion,
