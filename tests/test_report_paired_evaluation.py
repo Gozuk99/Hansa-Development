@@ -793,9 +793,6 @@ class PairedEvaluationReportTests(unittest.TestCase):
                 holdout_plan(manifest, monitoring, config)
 
     def test_verified_report_checks_actual_lineage_retry_and_seat_protocol(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
         import torch
 
         from tools import evaluate_model_lineage as lineage
