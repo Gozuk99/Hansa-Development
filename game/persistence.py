@@ -156,6 +156,8 @@ def _metadata(game: Game, payload_hash: str) -> dict[str, object]:
         "current_player_index": game.current_player_index,
         "turn_phase": game.turn_phase.value,
         "game_end": game.game_end,
+        "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
+        "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
         "payload_sha256": payload_hash,
     }
 
@@ -172,6 +174,8 @@ def save_game(
         validate_loaded_game(game)
     except Exception as error:
         raise SaveGameError(f"Cannot save invalid game state: {error}") from error
+    if game.map_num == 3 and game.game_end and getattr(game, "britannia_rules_version", 0) == 0:
+        raise SaveGameError("Historical Britannia results are read-only")
     target = Path(filename)
     if target.suffix.lower() != SAVE_EXTENSION:
         target = target.with_suffix(SAVE_EXTENSION)
@@ -213,6 +217,7 @@ def load_game(
     restore_ai_model: bool = True,
     restore_desktop_htn: bool = False,
     expected_payload_sha256: str | None = None,
+    allow_legacy_terminal_review: bool = False,
 ) -> Game:
     """Load an exact game snapshot created by :func:`save_game`.
 
@@ -262,6 +267,12 @@ def load_game(
     if not isinstance(restored, dict) or not isinstance(restored.get("game"), Game):
         raise SaveGameError("Saved payload does not contain a Hansa game")
     game = restored["game"]
+    game.explicit_bonus_end_turn = getattr(game, "explicit_bonus_end_turn", False)
+    game.britannia_rules_version = getattr(game, "britannia_rules_version", 0)
+    if type(game.britannia_rules_version) is not int or game.britannia_rules_version not in (0, 1):
+        raise SaveGameError("Saved game contains an invalid Britannia rules version")
+    if type(game.explicit_bonus_end_turn) is not bool:
+        raise SaveGameError("Saved game contains an invalid bonus end-turn mode")
     _remove_legacy_player_state(game)
     _restore_office_printed_privileges(game)
     if not hasattr(game, "normal_move_pre_board_snapshot"):
@@ -283,12 +294,28 @@ def load_game(
         "current_player_index": game.current_player_index,
         "turn_phase": game.turn_phase.value,
         "game_end": game.game_end,
+        "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
+        "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
     }
+    if "explicit_bonus_end_turn" not in metadata:
+        expected.pop("explicit_bonus_end_turn")
+    elif type(metadata["explicit_bonus_end_turn"]) is not bool:
+        raise SaveGameError("Saved game contains an invalid bonus end-turn summary")
+    if "britannia_rules_version" not in metadata:
+        expected.pop("britannia_rules_version")
+    elif type(metadata["britannia_rules_version"]) is not int:
+        raise SaveGameError("Saved game contains an invalid Britannia rules summary")
     mismatches = [key for key, value in expected.items() if metadata.get(key) != value]
     if mismatches:
         raise SaveGameError(
             "Saved-game summary does not match its engine state: " + ", ".join(mismatches)
         )
+    if game.map_num == 3 and game.game_end and game.britannia_rules_version == 0:
+        if not allow_legacy_terminal_review:
+            raise SaveGameError("Historical Britannia results require read-only review")
+        vars(game).pop("_saved_desktop_htn", None)
+        game.ai_model = None
+        return game
     configuration = getattr(game, "configuration", None)
     if configuration is not None and restore_ai_model:
         try:

@@ -184,7 +184,7 @@ def get_legal_actions(game, *, pre_replacement_marker=False):
 
     actions = [action for builder in PHASE_BUILDERS.get(phase, ()) for action in builder(game)]
     if (
-        pre_replacement_marker
+        (pre_replacement_marker or getattr(game, "explicit_bonus_end_turn", False))
         and phase == TurnPhase.REPLACE_BONUS_MARKERS
         and not game.current_player.ending_turn
     ):

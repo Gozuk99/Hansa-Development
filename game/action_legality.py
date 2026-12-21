@@ -482,6 +482,17 @@ def mask_bm(game):
                         for player in game.players
                     ):
                         bm_tensor[bm_index] = 1
+                elif (
+                    bm.type == "Move3"
+                    and getattr(game, "explicit_bonus_end_turn", False)
+                    and game.current_player.actions_remaining == 0
+                ):
+                    if any(
+                        post.owner is not None and post.owner is not game.current_player
+                        for route in game.selected_map.routes
+                        for post in route.posts
+                    ):
+                        bm_tensor[bm_index] = 1
                 elif bm.type == "UpgradeAbility":
                     if any(
                         getattr(game.current_player, ability) != maximum
@@ -495,6 +506,11 @@ def mask_bm(game):
                     bm_tensor[bm_index] = 1
 
     return bm_tensor
+
+
+def has_usable_turn_end_marker(game):
+    """Whether any unused marker is legally available without a paid action."""
+    return any(mask_bm(game))
 
 
 def mask_buy_tile(game):
@@ -603,7 +619,12 @@ def mask_end_turn(game):
     ):
         return end_turn_tensor
 
-    if (_has_usable_bonus_marker(game) and game.current_player.actions_remaining == 0) or (
+    usable_marker = (
+        has_usable_turn_end_marker(game)
+        if getattr(game, "explicit_bonus_end_turn", False)
+        else _has_usable_bonus_marker(game)
+    )
+    if (usable_marker and game.current_player.actions_remaining == 0) or (
         game.replace_bonus_marker > 0 and game.current_player.actions_remaining == 0
     ):
         end_turn_tensor[0] = 1
