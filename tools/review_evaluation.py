@@ -1,6 +1,7 @@
 """Review a trusted local evaluation record without playing or learning new moves."""
 
 import argparse
+from collections import Counter
 from contextlib import redirect_stdout
 from itertools import groupby
 import json
@@ -15,10 +16,19 @@ from drawing.action_ui import action_label  # noqa: E402
 from game.game_info import apply_replay_action, is_recorded_green_city_skip  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import ROUTE_OFFICE_SLOT_START, ROUTE_OUTCOME_SLOT_START  # noqa: E402
+from game.game_actions import InvalidActionError  # noqa: E402
+from game.persistence import load_game  # noqa: E402
 from game.score_details import score_details  # noqa: E402
-from game.structured_actions import ControlInteraction, PostInteraction, RouteInteraction  # noqa: E402
+from game.structured_actions import (  # noqa: E402
+    ControlInteraction,
+    IncomeInteraction,
+    PostInteraction,
+    RouteInteraction,
+)
 from game.turn_state import TurnPhase  # noqa: E402
+from notation.export_base import _public_outcome  # noqa: E402
 from notation.review import suggestions  # noqa: E402
+from tools.generate_move_claim_early import board_fingerprint  # noqa: E402
 from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
@@ -153,9 +163,128 @@ def _turn_summary(interactions):
     }
 
 
+_PROGRESS_KINDS = (
+    "prestige_changed",
+    "office_established",
+    "ability_advanced",
+    "marker_inventory_changed",
+    "route_occupancy_increased",
+    "route_claimed",
+    "end_condition_advanced",
+)
+
+
+def _progress_snapshot(game):
+    return {
+        "prestige": tuple(player.score for player in game.players),
+        "offices": sum(
+            office.controller is not None
+            for city in game.selected_map.cities
+            for office in city.offices
+        ),
+        "abilities": tuple(
+            (player.keys_index, player.actions_index, player.privilege, player.book, player.bank)
+            for player in game.players
+        ),
+        "markers": tuple(
+            (
+                tuple(sorted(marker.type for marker in player.bonus_markers)),
+                tuple(sorted(marker.type for marker in player.used_bonus_markers)),
+            )
+            for player in game.players
+        ),
+        "occupancy": Counter(
+            (route_index, post.owner.order)
+            for route_index, route in enumerate(game.selected_map.routes)
+            for post in route.posts
+            if post.owner is not None
+        ),
+        "full_cities": game.current_full_cities_count,
+        "pool": len(game.selected_map.bonus_marker_pool),
+    }
+
+
+def _is_route_claim(game, index):
+    return game.turn_phase in (TurnPhase.ACTIONS, TurnPhase.PLACE_ADJACENT_ROUTE) and isinstance(
+        DEFAULT_ACTION_CODEC.decode(index), RouteInteraction
+    )
+
+
+def _progress_events(before, after, claimed):
+    return {
+        "prestige_changed": before["prestige"] != after["prestige"],
+        "office_established": before["offices"] < after["offices"],
+        "ability_advanced": before["abilities"] != after["abilities"],
+        "marker_inventory_changed": before["markers"] != after["markers"],
+        "route_occupancy_increased": bool(after["occupancy"] - before["occupancy"]),
+        "route_claimed": claimed,
+        "end_condition_advanced": (
+            max(after["prestige"]) > max(before["prestige"])
+            or before["full_cities"] < after["full_cities"]
+            or before["pool"] > after["pool"]
+        ),
+    }
+
+
+class _ReplayProgress:
+    """Compare interior turn boundaries; omit the potentially partial first and last."""
+
+    def __init__(self):
+        self.turn = None
+        self.start = None
+        self.claimed = False
+        self.past_first = False
+        self.by_kind = dict.fromkeys(_PROGRESS_KINDS, 0)
+        self.without_progress = 0
+        self.run = 0
+        self.longest = 0
+        self.layouts = {}
+        self.repeated_layouts = 0
+
+    def observe(self, game, index):
+        turn = game.turn_number, game.current_player_index
+        if turn != self.turn:
+            snapshot = _progress_snapshot(game)
+            if self.past_first:
+                events = _progress_events(self.start, snapshot, self.claimed)
+                for kind, happened in events.items():
+                    self.by_kind[kind] += happened
+                if any(events.values()):
+                    self.run = 0
+                else:
+                    self.without_progress += 1
+                    self.run += 1
+                    self.longest = max(self.longest, self.run)
+            if self.turn is not None:
+                layout = board_fingerprint(game)
+                seat = game.current_player_index
+                self.repeated_layouts += self.layouts.get(seat) == layout
+                self.layouts[seat] = layout
+                self.past_first = True
+            self.turn = turn
+            self.start = snapshot
+            self.claimed = False
+        claimed = _is_route_claim(game, index)
+        self.claimed |= claimed
+        return claimed
+
+    def summary(self):
+        return {
+            "fully_observed_turns_with_progress_by_kind": self.by_kind,
+            "fully_observed_turns_without_progress": self.without_progress,
+            "longest_run_without_progress": self.longest,
+            "repeated_route_layouts_on_next_same_seat_turn": self.repeated_layouts,
+            "progress_interpretation": (
+                "Net changes in interior observed turns and recorded claims, not a stall judgment. "
+                "Income or repositioning may still be useful. A repeated layout is not a repeated state."
+            ),
+        }
+
+
 def summarize(path):
     """Measure observed turns without changing the archive or claiming a stall."""
     interactions = []
+    progress = _ReplayProgress()
 
     def observe(step, game):
         interactions.append(
@@ -167,6 +296,7 @@ def summarize(path):
                 record["action_trace"][step],
             )
         )
+        progress.observe(game, record["action_trace"][step])
 
     with redirect_stdout(sys.stderr):
         record, game = load_evaluation_record(path, restore_ai_model=False)
@@ -175,7 +305,116 @@ def summarize(path):
         "completion_reason": record["completion_reason"],
         "interactions": len(interactions),
         **_turn_summary(interactions),
+        **progress.summary(),
     }
+
+
+def summarize_failure(directory):
+    """Review one trusted interaction-limit failure, without a model or writes."""
+    with redirect_stdout(sys.stderr):
+        directory = Path(directory)
+        details = json.loads((directory / "diagnostics.json").read_text(encoding="utf-8"))
+        trace = json.loads((directory / "action_trace.json").read_text(encoding="utf-8"))
+        if not isinstance(details, dict) or details.get("failure_kind") != "interaction_limit":
+            raise ValueError("Choose an interaction-limit failure directory.")
+        if (
+            not isinstance(trace, list)
+            or not trace
+            or any(type(index) is not int for index in trace)
+            or len(trace) != details.get("recorded_interactions")
+        ):
+            raise ValueError("Failure trace does not match the recorded interaction count.")
+        game = load_game(directory / "source_state.hansa", restore_ai_model=False)
+        latest = load_game(directory / "latest_state.hansa", restore_ai_model=False)
+        expected = (details.get("map"), details.get("player_count"))
+        if (
+            (game.map_num, len(game.players)) != expected
+            or (latest.map_num, len(latest.players)) != expected
+            or latest.turn_number != details.get("turn_number")
+            or game.game_end
+            or latest.game_end
+        ):
+            raise ValueError("Failure saves do not match the diagnostics.")
+        # Use the same legal replay path as evaluation review, including recorded green skips.
+        game.set_interactive_errors(False)
+        interactions = []
+        ordinary_actions = Counter()
+        phases = Counter()
+        last_claim_turn = None
+        progress = _ReplayProgress()
+        start_scores = [player.score for player in game.players]
+
+        def observe(step, position):
+            nonlocal last_claim_turn
+            index = trace[step]
+            turn = position.turn_number
+            seat = position.current_player_index
+            phase = position.turn_phase
+            interactions.append((turn, seat, position.active_player, phase.value, index))
+            phases[phase.value] += 1
+            claimed = progress.observe(position, index)
+            if claimed:
+                ordinary_actions["claim route"] += 1
+                last_claim_turn = turn
+            elif phase is TurnPhase.ACTIONS:
+                action = DEFAULT_ACTION_CODEC.decode(index)
+                if isinstance(action, IncomeInteraction):
+                    ordinary_actions["income"] += 1
+                elif isinstance(action, PostInteraction):
+                    _, post = position.post_context(action.post_slot)
+                    kind = (
+                        "start move"
+                        if post.owner is position.current_player
+                        else "displace"
+                        if post.owner is not None
+                        else "place"
+                    )
+                    ordinary_actions[kind] += 1
+
+        # These values come directly from the verified saved board and diagnostics.
+        record = {
+            "action_trace": trace,
+            "completion_reason": "action_limit",
+            "scores": list(latest.projected_scores()),
+            "winner_seats": [],
+        }
+        replay_record(record, game, emit=None, before_interaction=observe)
+        if (
+            _public_outcome(game) != _public_outcome(latest)
+            or game.rng.getstate() != latest.rng.getstate()
+            or tuple(game.selected_map.bonus_marker_pool)
+            != tuple(latest.selected_map.bonus_marker_pool)
+            or _held_pieces(game) != _held_pieces(latest)
+        ):
+            raise ValueError(
+                "Replay does not match the saved observable board; use its original engine version."
+            )
+
+    return {
+        "failure_kind": "interaction_limit",
+        "map": game.map_num,
+        "player_count": len(game.players),
+        "interactions": len(interactions),
+        **_turn_summary(interactions),
+        **progress.summary(),
+        "ordinary_actions": dict(sorted(ordinary_actions.items())),
+        "interactions_by_phase": dict(sorted(phases.items())),
+        "last_claim_turn": last_claim_turn,
+        "starting_prestige": start_scores,
+        "ending_prestige": [player.score for player in game.players],
+        "projected_scores": list(record["scores"]),
+        "end_phase": game.turn_phase.value,
+        "legal_engine_choices_at_limit": len(game.get_legal_actions()),
+        "observable_board_match": True,
+        "interpretation": "Observed events and core board agreement, not proof of the cause.",
+    }
+
+
+def _held_pieces(game):
+    return tuple(
+        tuple((shape, owner.order, region) for shape, owner, region in player.holding_pieces)
+        for player in game.players
+    )
 
 
 def _claim_kind(route, slot):
@@ -240,23 +479,39 @@ def summarize_claim_choices(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("record", type=Path, help="Trusted local game-*.json.gz")
+    parser.add_argument(
+        "record", type=Path, help="Trusted local game-*.json.gz or failure directory"
+    )
     parser.add_argument("--step", type=int, help="Stop after N interactions (0 = start)")
     parser.add_argument(
         "--summary",
         action="store_true",
-        help="Count observed turns and exact repeats, rather than listing every interaction",
+        help="Count observed turn progress and exact repeats instead of every interaction",
     )
     parser.add_argument(
         "--claim-summary",
         action="store_true",
         help="Count office-versus-upgrade choices on claimed routes in a completed game",
     )
+    parser.add_argument(
+        "--failure-summary",
+        action="store_true",
+        help="Review an interaction-limit failure directory without loading a model",
+    )
     parser.add_argument("--top", type=int, default=0, help="Show N legal next choices")
     parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top must be nonnegative")
+    if args.failure_summary:
+        if args.summary or args.claim_summary or args.step is not None or args.top:
+            parser.error("--failure-summary cannot be combined with other review options")
+        try:
+            result = summarize_failure(args.record)
+        except (OSError, ValueError, InvalidActionError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, indent=2))
+        return
     if args.claim_summary:
         if args.summary or args.step is not None or args.top:
             parser.error("--claim-summary cannot be combined with --summary, --step or --top")

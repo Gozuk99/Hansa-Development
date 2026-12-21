@@ -16,6 +16,7 @@ from game.persistence import load_game
 from tests.action_helpers import evaluation_state
 from tools.evaluate_model_lineage import (
     DISCOVERY_FIELDS,
+    EVALUATION_ACTION_LIMIT,
     GAME_DETAIL_FIELDS,
     HEAD_TO_HEAD_FIELDS,
     HEAD_TO_HEAD_SELECTION_CONFIGURATIONS,
@@ -418,11 +419,10 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             self.assertEqual({row["retry_count"] for row in details}, {1})
             self.assertEqual({row["action_seed"] for row in details}, {100 + 1_000_000_007 + 1})
             self.assertEqual({row["selection_mode"] for row in details}, {T0_SELECTION_MODE})
-            self.assertTrue(
-                any(
-                    "engine_dead_end: dead end; retrying both mirrors" in message
-                    for message in progress_messages
-                )
+            self.assertIn(
+                "Head-to-head T0 v1, state: engine_dead_end: Pair discarded after mirror 2/2 failed "
+                '(seats ["v1", "current", "v1"]): dead end; retrying both mirrors',
+                progress_messages,
             )
 
             callback = mock.Mock()
@@ -589,8 +589,78 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             self.assertEqual(collect_game.call_count, 3)
             self.assertEqual(len(details), 2)
             self.assertEqual({row["completion_reason"] for row in details}, {"engine_dead_end"})
-            self.assertEqual({row["failure_detail"] for row in details}, {"dead end"})
+            self.assertEqual(
+                {row["failure_detail"] for row in details},
+                {
+                    'Pair discarded after mirror 1/2 failed (seats ["current", "v1", "current"]): dead end'
+                },
+            )
             self.assertEqual({row["retry_count"] for row in details}, {2})
+
+    def test_discarded_pair_reports_actual_failed_mirror_and_trace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "state.hansa").touch()
+            (root / "manifest.json").write_text(
+                """[{"name":"state","save_file":"state.hansa","evaluation_set":"fresh",
+                "scenario":"fresh_game","map_num":1,"player_count":3,"seed":100}]""",
+                encoding="utf-8",
+            )
+            current = ModelArtifact("current", root / "current.pth", "current-hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "archive-hash")
+            completed = SimpleNamespace(completion_reason="20_points")
+            failed = SimpleNamespace(completion_reason="no_replacement_route", action_trace=(1, 2))
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage._load_frozen_model",
+                    side_effect=(_unused_model(), _unused_model()),
+                ),
+                mock.patch.object(
+                    GreedyHeadToHeadTrainer, "collect_game", side_effect=[completed, failed] * 3
+                ),
+            ):
+                details = evaluate_head_to_head_pair(current, archive, root)
+            self.assertEqual(len(details), 2)
+            self.assertEqual(
+                {row["completion_reason"] for row in details}, {"no_replacement_route"}
+            )
+            self.assertEqual({row["action_count"] for row in details}, {""})
+            self.assertEqual(
+                {row["failure_detail"] for row in details},
+                {
+                    'Pair discarded after mirror 2/2 failed (seats ["v1", "current", "v1"]): '
+                    f"No legal replacement route remained; 2 interactions; action trace SHA-256 {sha256(b'[1,2]').hexdigest()}"
+                },
+            )
+
+    def test_timeout_detail_identifies_the_recorded_trace_without_changing_row_schema(self):
+        current = ModelArtifact("current", Path("current.pth"), "hash")
+        archive = ModelArtifact("v1", Path("v1.pth"), "other")
+        entry = {"name": "state", "seed": 42, "map_num": 1, "player_count": 3}
+        timeout = SimpleNamespace(
+            completion_reason="action_limit",
+            action_trace=(1, 2),
+            seat_tiers=(0, 0, 0),
+            final_scores=(1, 2, 3),
+        )
+        row = _head_to_head_detail(
+            current,
+            archive,
+            entry,
+            ("current", "v1", "current"),
+            42,
+            0,
+            T0_SELECTION_MODE,
+            trajectory=timeout,
+        )
+        self.assertEqual(row["action_count"], 2)
+        self.assertEqual(row["winner_models"], "[]")
+        self.assertEqual(row["completion_reason"], "action_limit")
+        self.assertEqual(
+            row["failure_detail"],
+            f"Interaction cap {EVALUATION_ACTION_LIMIT}; 2 interactions; action trace SHA-256 {sha256(b'[1,2]').hexdigest()}",
+        )
+        self.assertEqual(set(row), set(GAME_DETAIL_FIELDS))
 
     def test_head_to_head_details_are_labeled_t0(self):
         with tempfile.TemporaryDirectory() as temporary:
