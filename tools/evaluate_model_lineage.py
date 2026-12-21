@@ -27,7 +27,9 @@ if str(ROOT) not in sys.path:
 
 from ai.ai_model import SHARED_MODEL_FILE, HansaNN  # noqa: E402
 from game.persistence import save_game  # noqa: E402
-from tools.evaluation_suite import (  # noqa: E402
+from tools.evaluation_suite import (
+    CURRENT_EVALUATION_RULES_PROTOCOL,
+    evaluation_rules_protocol,  # noqa: E402
     ACTION_SEED_OFFSET as ACTION_SEED_OFFSET,
     EVALUATION_RETRY_LIMIT,
     active_evaluation_entries,
@@ -117,6 +119,7 @@ GAME_DETAIL_FIELDS = (
     "action_count",
     "retry_count",
     "failure_detail",
+    "evaluation_rules_protocol",
 )
 
 
@@ -387,6 +390,7 @@ def standard_game_details(artifact, rows, entries):
                 "action_count": row["action_count"],
                 "retry_count": row["retry_count"],
                 "failure_detail": "",
+                "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
             }
         )
     return tuple(details)
@@ -732,6 +736,7 @@ def _head_to_head_detail(
         "action_count": len(trajectory.action_trace) if trajectory is not None else "",
         "retry_count": retry_count,
         "failure_detail": failure_detail,
+        "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
     }
 
 
@@ -857,6 +862,7 @@ def _lineage_run_config(
     return {
         "summary_metrics_version": 2,
         "evaluation_suite_sha256": fingerprint,
+        "evaluation_rules_protocol": CURRENT_EVALUATION_RULES_PROTOCOL,
         "evaluation_rotation": evaluation_rotation,
         "standard_limit": standard_limit,
         "head_to_head_limit": head_to_head_limit,
@@ -875,6 +881,17 @@ def _validate_resume_config(path, current_config):
         raise RuntimeError(f"Cannot resume: invalid {path.name}") from error
     if not isinstance(saved_config, dict):
         raise RuntimeError(f"Cannot resume: invalid {path.name}")
+    try:
+        same_protocol = evaluation_rules_protocol(saved_config) == evaluation_rules_protocol(
+            current_config
+        )
+    except ValueError as error:
+        raise RuntimeError("Cannot resume: invalid evaluation rules protocol") from error
+    if not same_protocol:
+        raise RuntimeError(
+            "Cannot resume: evaluation rules changed. Start a new evaluation run "
+            "with the same models and suite; historical results remain intact."
+        )
     if saved_config.get("evaluation_suite_sha256") != current_config["evaluation_suite_sha256"]:
         raise RuntimeError(
             "Cannot resume: evaluation suite changed since the run started. "
@@ -985,7 +1002,6 @@ def run_lineage_evaluation(
         saved_discovery_rows = _read_csv(run_directory / "model_discovery.csv", DISCOVERY_FIELDS)
         _validate_resume_discovery(saved_discovery_rows, discovery_rows)
         summary_rows = _read_csv(run_directory / "model_summary.csv", SUMMARY_FIELDS)
-        game_details = _read_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS)
     current = next((artifact for artifact in artifacts if artifact.name == "current"), None)
     if current is None:
         raise RuntimeError(
@@ -1006,6 +1022,14 @@ def run_lineage_evaluation(
         run_config_path.write_text(json.dumps(run_config, indent=2) + "\n", encoding="utf-8")
     else:
         _validate_resume_config(run_config_path, run_config)
+        game_details = _read_csv(run_directory / "game_details.csv", GAME_DETAIL_FIELDS)
+        if any(
+            evaluation_rules_protocol(row) != CURRENT_EVALUATION_RULES_PROTOCOL
+            for row in game_details
+        ):
+            raise RuntimeError(
+                "Cannot resume: game details contain a different evaluation rules protocol"
+            )
         archived_names = {artifact.name for artifact in artifacts if artifact.name != "current"}
         for row in game_details:
             if (

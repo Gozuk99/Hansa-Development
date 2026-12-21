@@ -78,9 +78,21 @@ def _read_archive(path, root):
         or humans != sorted(set(humans))
     ):
         raise ValueError("Invalid board, action trace or human seat provenance")
-    identity = sha256(
-        json.dumps([digest, seed, trace], separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    explicit_end = data.get("explicit_bonus_end_turn", False)
+    britannia_version = data.get("britannia_rules_version", 0)
+    if type(britannia_version) is not int or britannia_version not in (0, 1):
+        raise ValueError("Invalid recorded Britannia rules version")
+    if type(explicit_end) is not bool:
+        raise ValueError("Invalid recorded bonus end-turn mode")
+    identity_parts = [digest, seed, trace]
+    if explicit_end or britannia_version:
+        identity_parts.append(
+            {
+                "explicit_bonus_end_turn": explicit_end,
+                "britannia_rules_version": britannia_version,
+            }
+        )
+    identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
     if (
         data["htn_sha256"] != digest
         or data["archive_id"] != identity
@@ -108,7 +120,15 @@ def _read_archive(path, root):
         tiles = tuple(tiles)
     elif tiles is not None:
         raise ValueError("A standard game without Emperor's Favour cannot have a Favour display")
-    record = ReplayRecord(board, count, seed, tuple(trace), use_emperors_favour=module == "EF")
+    record = ReplayRecord(
+        board,
+        count,
+        seed,
+        tuple(trace),
+        use_emperors_favour=module == "EF",
+        explicit_bonus_end_turn=explicit_end,
+        britannia_rules_version=britannia_version,
+    )
     return identity, text, parsed, record, set(humans), tiles
 
 
@@ -116,12 +136,18 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
     # Re-encoding binds the actual transcript, not just an accidentally matching final score.
     if export_base_game(record, initial_favours=tiles) != text:
         raise ValueError("The exact action trace does not reproduce this HTN export")
-    portable = replay(parsed)
+    portable = replay(
+        parsed,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
+    )
     game = create_headless_game(
         record.map_num,
         record.num_players,
         record.seed,
         use_emperors_favour=record.use_emperors_favour,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
     )
     if tiles is not None:
         set_initial_favours(game, tiles)

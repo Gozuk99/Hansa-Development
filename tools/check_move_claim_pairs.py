@@ -143,9 +143,15 @@ def _verify_regional_pair(game, case):
     }
 
 
-def _verify_pair(case):
+def _verify_pair(case, *, explicit_bonus_end_turn=True, britannia_rules_version=1):
     board, seats, seed, phase, prefix, suffix = case
-    game = start_board(board, seats, seed)
+    game = start_board(
+        board,
+        seats,
+        seed,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
+    )
     for index in prefix:
         game.apply_ai_action(index)
     leader = max(player.score for player in game.players)
@@ -221,7 +227,7 @@ def _verify_pair(case):
 
 
 def verify_pair(case):
-    return _verify_pair(case)[1]
+    return _verify_pair(case, explicit_bonus_end_turn=False, britannia_rules_version=0)[1]
 
 
 def _regional_discovery(game, pair, origin, target):
@@ -333,6 +339,8 @@ def save_practice_pairs(
                 continue
             seen.add(fingerprint)
             pair["board_fingerprint"] = fingerprint
+            pair["explicit_bonus_end_turn"] = game.explicit_bonus_end_turn
+            pair["britannia_rules_version"] = game.britannia_rules_version
             positions.append((game, pair))
             found += 1
             if found == count:

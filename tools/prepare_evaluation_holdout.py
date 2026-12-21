@@ -81,7 +81,13 @@ def validate_plan(plan, monitoring_seeds, *, synthetic_endgame=False):
 
 def planned_position(record, target_round):
     """Use setup or the first legal entry into a previously specified round."""
-    game = create_headless_game(record.map_num, record.num_players, record.seed)
+    game = create_headless_game(
+        record.map_num,
+        record.num_players,
+        record.seed,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
+    )
     if target_round is None:
         return 0, game
     for step, action in enumerate(record.action_trace, start=1):

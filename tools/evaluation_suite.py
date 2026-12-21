@@ -7,6 +7,18 @@ from pathlib import Path
 
 ACTIVE_EVALUATION_SETS = frozenset(("mid_late_end", "fresh"))
 EVALUATION_STRATA = tuple((board, seats) for board in (1, 2, 3) for seats in (3, 4, 5))
+HISTORICAL_EVALUATION_RULES_PROTOCOL = "legacy-v0"
+CURRENT_EVALUATION_RULES_PROTOCOL = "explicit-bonus-end-turn+britannia-v1"
+
+
+def evaluation_rules_protocol(record):
+    """Missing provenance identifies only the historical protocol."""
+    if not isinstance(record, dict):
+        raise ValueError("Invalid evaluation rules protocol record")
+    protocol = record.get("evaluation_rules_protocol", HISTORICAL_EVALUATION_RULES_PROTOCOL)
+    if protocol not in (HISTORICAL_EVALUATION_RULES_PROTOCOL, CURRENT_EVALUATION_RULES_PROTOCOL):
+        raise ValueError("Unknown evaluation rules protocol")
+    return protocol
 
 
 def active_evaluation_entries(entries):

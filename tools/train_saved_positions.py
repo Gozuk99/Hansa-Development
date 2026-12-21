@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from game.game_runner import configure_simulation_rules  # noqa: E402
 from game.persistence import SaveGameError  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
@@ -127,6 +128,14 @@ def main(argv=None):
         for path, game in selected:
             if game.game_end or game.turn_phase is not TurnPhase.ACTIONS:
                 raise ValueError(f"{path.name}: choose a normal-action position before game over")
+            # Loaded snapshots are private in-memory copies. Refuse an unknown
+            # legacy mid-turn permission history before opening the checkpoint.
+            try:
+                configure_simulation_rules(
+                    game, explicit_bonus_end_turn=True, britannia_rules_version=1
+                )
+            except ValueError as error:
+                raise ValueError(f"{path.name}: {error}") from error
             if not args.pool:
                 key = message_neutral_position_key(game)
                 if key in positions:
