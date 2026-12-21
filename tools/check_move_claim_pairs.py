@@ -17,14 +17,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
-from game.structured_actions import PostInteraction, RouteInteraction  # noqa: E402
+from game.structured_actions import PieceShape, PostInteraction, RouteInteraction  # noqa: E402
 from game.turn_state import TurnPhase  # noqa: E402
 from tools.generate_move_claim_early import (  # noqa: E402
     MAX_INTERACTIONS,
+    MAX_REGIONAL_INTERACTIONS,
+    MAX_REGIONAL_ROUND,
     MAX_ROUND,
     board_fingerprint,
     claimable_routes,
     generate_case,
+    generate_regional_case,
+    regional_transitions,
     start_board,
 )
 from training.practice_overlap import verify_practice_disjoint  # noqa: E402
@@ -72,6 +76,80 @@ CASES = (
 SCORE_BANDS = {"early": (0, 4), "mid": (5, 10), "late": (13, 17)}
 
 
+def _verify_regional_pair(game, case):
+    """Verify two complete pickups and drops before the next paid claim."""
+    board, seats, seed, phase, prefix, suffix = case
+    productive, alternative = suffix
+    if (
+        len(productive) != 5
+        or len(alternative) != 4
+        or productive[:2] != alternative[:2]
+    ):
+        raise ValueError("Regional practice requires two shared pickups and two placements.")
+    p1, p2, fill, restore, claim = map(DEFAULT_ACTION_CODEC.decode, productive)
+    other, return_piece = map(DEFAULT_ACTION_CODEC.decode, alternative[2:])
+    if (
+        not all(
+            isinstance(a, PostInteraction) for a in (p1, p2, fill, restore, other, return_piece)
+        )
+        or not isinstance(claim, RouteInteraction)
+    ):
+        raise ValueError("Regional practice requires piece interactions and a route claim.")
+    target = game.selected_map.routes[claim.route_slot]
+    actor = game.current_player
+    spent = actor.paid_actions_spent_this_turn
+    before = claimable_routes(game)
+    if (
+        actor.book != 2
+        or actor.general_stock_squares + actor.general_stock_circles
+        or claim.route_slot in before
+        or game.post_context(p1.post_slot)[0] is target
+        or game.post_context(p2.post_slot)[0] is not target
+        or game.post_context(fill.post_slot)[0] is not target
+        or game.post_context(restore.post_slot)[0] is not target
+        or game.post_context(other.post_slot)[0] is target
+        or game.post_context(return_piece.post_slot)[0] is not target
+        or any(game.post_context(p.post_slot)[1].owner is not actor for p in (p1, p2))
+    ):
+        raise ValueError("Regional practice is not a stock-ready Book2 Move into the target.")
+    for trace, new in ((productive[:-1], {claim.route_slot}), (alternative, set())):
+        branch = deepcopy(game)
+        owner = branch.current_player
+        for index in trace:
+            branch.apply_ai_action(index)
+        if (
+            branch.current_player is not owner
+            or branch.turn_number != game.turn_number
+            or owner.paid_actions_spent_this_turn != spent + 1
+            or claimable_routes(branch) != before | new
+        ):
+            raise ValueError("Regional Move did not produce the expected claim choices.")
+        if new:
+            branch.apply_structured_action(claim)
+            if owner.paid_actions_spent_this_turn != spent + 2 or any(
+                post.owner is not None
+                for post in branch.selected_map.routes[claim.route_slot].posts
+            ):
+                raise ValueError("Next paid action did not claim the regional target.")
+
+    trace_id = hashlib.sha256(json.dumps((board, seats, seed, prefix)).encode()).hexdigest()
+    return game, {
+        "trace_id": trace_id,
+        "map": board,
+        "players": seats,
+        "setup_seed": seed,
+        "phase": phase,
+        "leader_points": max(player.score for player in game.players),
+        "turn": game.turn_number,
+        "seat": actor.order,
+        "target_route": claim.route_slot,
+        "prefix": prefix,
+        "move_and_claim": productive,
+        "other_move": alternative,
+        "control": "other_route",
+    }
+
+
 def _verify_pair(case):
     board, seats, seed, phase, prefix, suffix = case
     game = start_board(board, seats, seed)
@@ -83,6 +161,8 @@ def _verify_pair(case):
         raise ValueError("Prefix did not reach the expected phase and score band.")
     if game.current_player.actions_remaining < 2:
         raise ValueError("Expected at least two actions left.")
+    if len(suffix) == 2:
+        return _verify_regional_pair(game, case)
     pickup, fill, claim, other = map(DEFAULT_ACTION_CODEC.decode, suffix)
     if (
         not all(isinstance(action, PostInteraction) for action in (pickup, fill, other))
@@ -151,14 +231,64 @@ def verify_pair(case):
     return _verify_pair(case)[1]
 
 
+def _regional_discovery(game, pair, origin, target):
+    """Record country-granted access and any genuinely incompatible legal pickups."""
+    pickup = DEFAULT_ACTION_CODEC.decode(pair["move_and_claim"][0])
+    origin_post = game.post_context(pickup.post_slot)[1]
+    target_route = game.selected_map.routes[pair["target_route"]]
+    target_index, target_post = next(
+        (i, post)
+        for i, (route, post) in enumerate(game._post_catalogue)
+        if route is target_route and not post.is_owned()
+    )
+    if (origin_post.region, target_post.region) != (origin, target):
+        raise ValueError("Generated Move does not match the requested regional transition.")
+    permission_city = {"Wales": "Cardiff", "Scotland": "Carlisle"}[origin]
+    city = next(city for city in game.selected_map.cities if city.name == permission_city)
+    if city.determine_controller() is not game.current_player:
+        raise ValueError("The regional practice actor did not earn the required office.")
+    incompatible = []
+    for action in game.get_legal_actions():
+        if not isinstance(action, PostInteraction):
+            continue
+        route, post = game.post_context(action.post_slot)
+        shape = PieceShape.TRADER if post.owner_piece_shape == "square" else PieceShape.MERCHANT
+        if (
+            post.owner is not game.current_player
+            or route is game.selected_map.routes[pair["target_route"]]
+            or game.current_player.is_valid_region_transition(post.region, target)
+            or action.shape is not shape
+            or target_post.required_shape not in (None, post.owner_piece_shape)
+        ):
+            continue
+        branch = deepcopy(game)
+        branch.apply_structured_action(action)
+        if PostInteraction(target_index, action.shape) in branch.get_legal_actions():
+            raise ValueError("An incompatible regional destination was allowed.")
+        incompatible.append(DEFAULT_ACTION_CODEC.encode(action))
+    return {
+        "setup_kind": "regional_permission",
+        "round_number": game.round_number,
+        "origin_region": origin or "England",
+        "target_region": target or "England",
+        "permission_city": permission_city,
+        "incompatible_target_post": target_index,
+        "incompatible_pickups": incompatible,
+        "movement_witness": "book2_full_capacity_zero_general_stock",
+    }
+
+
 DEFAULT_PRACTICE_SEED = 921800
+DEFAULT_REGIONAL_PRACTICE_SEED = 922800
 MAX_PER_COMBINATION = 12
 ATTEMPTS_PER_POSITION = 4
 MAX_EXISTING = 1000
 
 
-def save_practice_pairs(*, seed=DEFAULT_PRACTICE_SEED, count=1, root=None, held_out_suites=()):
-    """Generate up to count distinct early positions per map and player count."""
+def save_practice_pairs(
+    *, seed=DEFAULT_PRACTICE_SEED, count=1, root=None, held_out_suites=(), britannia_regional=False
+):
+    """Generate distinct opt-in early or region-permission positions."""
     if not 1 <= count <= MAX_PER_COMBINATION or seed < 0:
         raise ValueError(f"Choose a nonnegative seed and a count from 1 to {MAX_PER_COMBINATION}.")
     prior = select_practice_positions(pool="move_claims", root=root, limit=MAX_EXISTING)
@@ -169,41 +299,74 @@ def save_practice_pairs(*, seed=DEFAULT_PRACTICE_SEED, count=1, root=None, held_
     seen = set()
     positions = []
     missing = []
-    for board in (1, 2, 3):
-        for seats in (3, 4, 5):
-            found = 0
-            for candidate_seed in range(seed, seed + count * ATTEMPTS_PER_POSITION):
-                if candidate_seed in reserved:
-                    continue
-                case = generate_case(board, seats, candidate_seed)
-                if case is None:
-                    continue
-                game, pair = _verify_pair(case)
-                if (
-                    game.round_number > MAX_ROUND
-                    or len(pair["prefix"]) > MAX_INTERACTIONS
-                    or any(player.score or player.actions_index for player in game.players)
-                ):
-                    raise ValueError(
-                        "Generated opening exceeds its score, action, or round limits."
-                    )
-                fingerprint = board_fingerprint(game)
-                if (
-                    fingerprint in seen
-                    or existing.get(fingerprint, candidate_seed) != candidate_seed
-                ):
-                    continue
-                seen.add(fingerprint)
-                pair["board_fingerprint"] = fingerprint
-                positions.append((game, pair))
-                found += 1
-                if found == count:
-                    break
-            if found < count:
-                missing.append({"map": board, "players": seats, "found": found, "requested": count})
+    combinations = (
+        [
+            (3, seats, variant, transition)
+            for seats in (3, 4, 5)
+            for variant, transition in enumerate(regional_transitions(seats))
+        ]
+        if britannia_regional
+        else [(board, seats, 0, None) for board in (1, 2, 3) for seats in (3, 4, 5)]
+    )
+    for board, seats, variant, transition in combinations:
+        found = 0
+        # Separate seed windows by transition, independent of the requested count.
+        first_seed = seed + variant * MAX_PER_COMBINATION * ATTEMPTS_PER_POSITION
+        for candidate_seed in range(first_seed, first_seed + count * ATTEMPTS_PER_POSITION):
+            if candidate_seed in reserved:
+                continue
+            case = (
+                generate_regional_case(seats, candidate_seed, *transition)
+                if transition is not None
+                else generate_case(board, seats, candidate_seed)
+            )
+            if case is None:
+                continue
+            game, pair = _verify_pair(case)
+            max_round = MAX_REGIONAL_ROUND if transition is not None else MAX_ROUND
+            max_interactions = (
+                MAX_REGIONAL_INTERACTIONS if transition is not None else MAX_INTERACTIONS
+            )
+            if (
+                game.round_number > max_round
+                or len(pair["prefix"]) > max_interactions
+                or any(player.score or player.actions_index for player in game.players)
+            ):
+                raise ValueError("Generated position exceeds its score, action, or round limits.")
+            if transition is not None:
+                pair.update(_regional_discovery(game, pair, *transition))
+            fingerprint = board_fingerprint(game)
+            if (
+                fingerprint in seen
+                or existing.get(fingerprint, candidate_seed) != candidate_seed
+            ):
+                continue
+            seen.add(fingerprint)
+            pair["board_fingerprint"] = fingerprint
+            positions.append((game, pair))
+            found += 1
+            if found == count:
+                break
+        if found < count:
+            cell = {"map": board, "players": seats, "found": found, "requested": count}
+            if transition is not None:
+                cell.update(
+                    origin_region=transition[0] or "England",
+                    target_region=transition[1] or "England",
+                )
+            missing.append(cell)
     verify_practice_disjoint((game for game, _pair in positions), held_out_suites)
     return {
         "purpose": "move_claim_practice",
+        **(
+            {
+                "setup_kind": "regional_permission",
+                "training_readiness": "not_verified",
+                "movement_witness": "book2_full_capacity_zero_general_stock",
+            }
+            if britannia_regional
+            else {}
+        ),
         "saved": [
             str(
                 save_move_claim_practice_position(
@@ -220,24 +383,35 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, help="Diagnostic seed, or first practice seed")
     parser.add_argument(
-        "--count", type=int, help="Maximum practice boards per map and player count"
+        "--count",
+        type=int,
+        help="Max boards per map/player, or per seat count/transition for Britannia",
     )
     parser.add_argument("--held-out-suite", type=Path, action="append", default=[])
     parser.add_argument("--save-practice", action="store_true")
+    parser.add_argument(
+        "--britannia-regional",
+        action="store_true",
+        help="Save low-score regional-permission practice (up to round 8)",
+    )
     args = parser.parse_args(argv)
     if args.save_practice:
+        default_seed = (
+            DEFAULT_REGIONAL_PRACTICE_SEED if args.britannia_regional else DEFAULT_PRACTICE_SEED
+        )
         try:
             result = save_practice_pairs(
-                seed=DEFAULT_PRACTICE_SEED if args.seed is None else args.seed,
+                seed=default_seed if args.seed is None else args.seed,
                 count=1 if args.count is None else args.count,
                 held_out_suites=args.held_out_suite,
+                britannia_regional=args.britannia_regional,
             )
         except ValueError as error:
             parser.error(str(error))
         print(json.dumps(result, indent=2))
         return
-    if args.count is not None or args.held_out_suite:
-        parser.error("--count and --held-out-suite require --save-practice")
+    if args.count is not None or args.held_out_suite or args.britannia_regional:
+        parser.error("--count, --held-out-suite and --britannia-regional require --save-practice")
     if args.seed is not None and args.seed not in {case[2] for case in CASES}:
         parser.error("Choose a known diagnostic seed, or add --save-practice to generate boards")
     cases = [case for case in CASES if args.seed is None or case[2] == args.seed]
