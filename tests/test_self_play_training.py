@@ -23,9 +23,11 @@ from ai.observation_schema import (
 )
 from game import action_legality
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import post_contexts_by_slot
 from game.action_schema import ACTION_SCHEMA_VERSION, ACTION_SPACE_SIZE
 from game.game_info import Game
 from game.game_actions import InvalidActionError
+from game.invariants import validate_game
 from game.persistence import load_game
 from game.turn_state import TurnPhase
 from map_data.constants import MAX_POSTS
@@ -116,6 +118,8 @@ from training.self_play import (
     update_move_claim_combo,
     update_consecutive_move1_telemetry,
     update_single_piece_move_claim_routes,
+    undo_initial_direct_placement_groups,
+    undo_initial_preference_loss,
     valuable_completed_route_slots,
 )
 from game.structured_actions import (
@@ -942,6 +946,106 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertGreater(q_values.grad[0, 1].item(), 0)
         self.assertEqual(q_values.grad[0, 2].item(), 0)
         self.assertEqual(q_values.grad[0, 3].item(), 0)
+
+    def test_undo_initial_preference_marks_only_completed_paid_restore_start(self):
+        game = Game(3, 5, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        route = game.selected_map.routes[14]
+        other = game.selected_map.routes[15]
+        player.perform_upgrade("actions")
+        office = route.cities[0].offices[0]
+        office.controller = player
+        office.owner_piece_shape = "square"
+        office.color = player.color
+        player.personal_supply_squares -= 1
+        player.score = 19
+        for post in (*route.posts[:2], *other.posts[:2]):
+            post.claim(player, "square")
+            player.personal_supply_squares -= 1
+        validate_game(game)
+
+        contexts = post_contexts_by_slot(game)
+        indices = tuple(index for index, allowed in enumerate(game.ai_action_mask()) if allowed)
+        groups = action_phase_selection_groups(game, indices, contexts)
+        alternatives = undo_initial_direct_placement_groups(game, groups, contexts)
+        self.assertEqual(set(alternatives), {(40,), (161,)})
+        game.current_player.actions_remaining = 1
+        self.assertEqual(undo_initial_direct_placement_groups(game, groups, contexts), ())
+        game.current_player.actions_remaining = 3
+
+        script = (41, 42, 41, 42, 40, 270)
+        trajectories = []
+        for enabled, evaluation in ((False, False), (True, False), (True, True)):
+            with self.subTest(enabled=enabled, evaluation=evaluation):
+                trainer = SelfPlayTrainer(
+                    model=TinyDualHead(),
+                    config=TrainingConfig(
+                        max_actions=len(script),
+                        disable_move_action=False,
+                        learn_avoidable_move_undos=enabled,
+                    ),
+                )
+                choices = iter(script)
+
+                def select(_scores, legal_indices, *_args):
+                    index = next(choices)
+                    self.assertIn(index, legal_indices)
+                    return ActionSelection(index, False, 1, len(legal_indices))
+
+                scores = torch.zeros((1, ACTION_SPACE_SIZE))
+                with (
+                    mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
+                    mock.patch.object(
+                        trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
+                    ),
+                    mock.patch.object(trainer, "_select_action", side_effect=select),
+                    mock.patch.object(trainer, "_select_workflow_action", side_effect=select),
+                    mock.patch("training.self_play.record_shadow_policy_metrics"),
+                ):
+                    trajectory = trainer.collect_game(STATE, evaluation=evaluation)
+                self.assertTrue(trajectory.completed)
+                self.assertEqual(trajectory.action_trace, script)
+                self.assertEqual(trajectory.winner_indices, (0,))
+                recorded = [
+                    (index, set(decision.undo_initial_alternative_groups))
+                    for index, decision in enumerate(trajectory.decisions)
+                    if decision.undo_initial_alternative_groups
+                ]
+                self.assertEqual(
+                    recorded, [(0, set(alternatives))] if enabled and not evaluation else []
+                )
+                trajectories.append(trajectory)
+
+        unchanged, learned, _evaluation = trajectories
+        self.assertEqual(learned.final_scores, unchanged.final_scores)
+        self.assertEqual(learned.terminal_rewards, unchanged.terminal_rewards)
+        self.assertEqual(
+            [
+                (decision.reward_to_go, decision.local_training_target)
+                for decision in learned.decisions
+            ],
+            [
+                (decision.reward_to_go, decision.local_training_target)
+                for decision in unchanged.decisions
+            ],
+        )
+
+    def test_undo_initial_preference_has_gradient_only_on_selected_pickup_group(self):
+        sample = replace(
+            training_decision(1, 0, (0,), 0, equivalent_action_indices=(1, 2)),
+            undo_initial_alternative_groups=((3, 4), (5,)),
+        )
+        q_values = torch.tensor([9.0, 4.0, 6.0, 3.0, 1.0, 4.0], requires_grad=True)
+        loss = undo_initial_preference_loss(q_values, sample)
+        self.assertEqual(loss.item(), 2.0)
+        loss.backward()
+        self.assertEqual(q_values.grad.tolist(), [0.0, 0.5, 0.5, 0.0, 0.0, 0.0])
+        satisfied = torch.tensor([9.0, 1.0, 1.0, 3.0, 1.0, 4.0], requires_grad=True)
+        zero = undo_initial_preference_loss(satisfied, sample)
+        self.assertEqual(zero.item(), 0.0)
+        zero.backward()
+        self.assertEqual(satisfied.grad.tolist(), [0.0] * 6)
 
     def test_pointless_final_placement_loss_uses_best_nonpointless_semantic_finish(self):
         sample = replace(
