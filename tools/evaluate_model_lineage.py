@@ -506,6 +506,11 @@ def captured_failed_attempts(directory):
     return dict(sorted(counts.items())), skipped
 
 
+def _trace_identity(action_trace):
+    encoded = json.dumps(action_trace, separators=(",", ":")).encode("ascii")
+    return f"{len(action_trace)} interactions; action trace SHA-256 {hashlib.sha256(encoded).hexdigest()}"
+
+
 def evaluate_head_to_head_pair(
     current_artifact,
     archived_artifact,
@@ -591,7 +596,10 @@ def evaluate_head_to_head_pair(
                 except IncompleteGameError as error:
                     record_failure(None, None, (), error)
                     failure_reason = "engine_dead_end"
-                    failure_detail = str(error)
+                    failure_detail = (
+                        f"Pair discarded after mirror {mirror_index}/2 failed "
+                        f"(seats {json.dumps(ownership)}): {error}"
+                    )
                     pair = []
                     break
                 except Exception as error:
@@ -599,7 +607,11 @@ def evaluate_head_to_head_pair(
                     raise
                 if trajectory.completion_reason == "no_replacement_route":
                     failure_reason = "no_replacement_route"
-                    failure_detail = "No legal replacement route remained"
+                    failure_detail = (
+                        f"Pair discarded after mirror {mirror_index}/2 failed "
+                        f"(seats {json.dumps(ownership)}): No legal replacement route remained; "
+                        f"{_trace_identity(trajectory.action_trace)}"
+                    )
                     pair = []
                     break
                 pair.append((ownership, trajectory))
@@ -686,6 +698,10 @@ def _head_to_head_detail(
     failure_reason="",
     failure_detail="",
 ):
+    if trajectory is not None and trajectory.completion_reason == "action_limit":
+        failure_detail = (
+            f"Interaction cap {EVALUATION_ACTION_LIMIT}; {_trace_identity(trajectory.action_trace)}"
+        )
     return {
         "comparison": "head_to_head",
         "selection_mode": selection_mode,
