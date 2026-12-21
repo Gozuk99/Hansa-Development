@@ -1,5 +1,6 @@
 import contextlib
 from copy import deepcopy
+from functools import cache
 from io import StringIO
 import json
 from tempfile import TemporaryDirectory
@@ -43,6 +44,8 @@ from training.practice_selection import select_practice_positions
 # covers every regional transition and incompatible pickup destinations.
 REGIONAL_COVERAGE_SEED = 922803
 REGIONAL_HELD_OUT_SEED = 922806
+# Cache only the immutable trace tuple; each test still replays its own game.
+cached_regional_case = cache(generate_regional_case)
 
 
 class MoveClaimPairsTests(unittest.TestCase):
@@ -191,6 +194,7 @@ class MoveClaimPairsTests(unittest.TestCase):
 
         with (
             patch.object(cli, "select_practice_positions", return_value=[]),
+            patch.object(cli, "generate_regional_case", side_effect=cached_regional_case),
             patch.object(cli, "save_move_claim_practice_position", side_effect=capture),
         ):
             report = cli.save_practice_pairs(seed=REGIONAL_COVERAGE_SEED, britannia_regional=True)
@@ -248,6 +252,7 @@ class MoveClaimPairsTests(unittest.TestCase):
     def test_regional_save_rejects_heldout_before_any_write(self):
         with (
             patch.object(cli, "select_practice_positions", return_value=[]),
+            patch.object(cli, "generate_regional_case", side_effect=cached_regional_case),
             patch(
                 "training.practice_overlap.verified_holdout",
                 return_value=(frozenset({(3, 3, REGIONAL_HELD_OUT_SEED)}), None),
