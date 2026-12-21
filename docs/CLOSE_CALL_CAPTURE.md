@@ -1,11 +1,11 @@
-# Close-call capture pilot (#13)
+# Close-call capture and review
 
 Run the collector on already-saved, trusted `.hansa` positions from a clean
 checkout. Saved-position scoring never plays a choice or modifies training or
 the fixed evaluation suite. Supply **only your own trusted model and trusted saves**:
 their loaders are not sandboxed. Keep the model file unchanged while the
 collector runs. Passing `--trusted-mature-model` is your
-explicit approval of the checkpoint's maturity; the pilot does not infer
+explicit approval of the checkpoint's maturity; the collector does not infer
 maturity from uncalibrated predictions or an arbitrary model number.
 
 ```text
@@ -22,7 +22,7 @@ each alias retains its structured action and its own `raw_q` from that same
 inference pass. The group mean determines the rank and top gap. Previously
 saved captures may have group means only; repeats do not rewrite discovery.
 
-The pilot only inspects nonterminal normal action phases. A position must be
+The collector only inspects nonterminal normal action phases. A position must be
 within the configured gap of the engine's score goal (`--score-gap`, default 4),
 the actual map's full-city limit (`--city-gap`, default 1), or marker-pool
 exhaustion (`--markers-remaining`, default 2). A low pool is an indicator, not a
@@ -142,11 +142,13 @@ It takes completed evaluation archives, not HTN files.
 By default, captures are saved in archive and replay order, so an early archive
 can fill the review folder before a closer decision in a later archive. Add
 `--prefer-closest` to save by the smallest gap between the model's top two
-raw scores across the archives in the same run. See [how closest-first sorts
-and filters](CLOSEST_REPLAY_DECISIONS.md). With that flag, `--max-inputs`
-limits scoring to the latest eligible positions in each archive. It does not
-rescore positions or replace existing captures. If the review folder is
-already full, no new positions are saved.
+raw scores across the archives in the same run, breaking ties toward the later
+replay step. With that flag, `--max-inputs` limits scoring to the latest
+eligible positions in each archive. `--top` and `--max-q-gap` still determine
+qualification: `--top 3` filters first versus third, while save priority uses
+first versus second. Qualifying snapshots are temporarily staged, not scored
+twice. Existing captures are not replaced; when the folder is full, repeats
+still count but no new positions are saved.
 
 Use `--max-new-per-archive 3` with `--save-close-steps` to retain at most
 three new captures from each exact source archive (identified by its SHA-256)
@@ -178,4 +180,4 @@ Keep this review directory separate from holdout inputs and training datasets.
 
 No in-training capture, automatic maturity estimation, optional-module
 counterfactuals, replay branching, HTN corpus ingestion, or rollout evaluation
-is included in this pilot.
+is part of this workflow.

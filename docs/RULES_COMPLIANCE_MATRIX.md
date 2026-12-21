@@ -69,7 +69,7 @@ inside a trace.
 
 | Rule | Rule source | Engine implementation | Legal action/execution | Tests | Status | Audit notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| A) Income up to current Bank capacity | Game Play A | `Player.income_action` | `IncomeInteraction` `576–580`; `resolve_income_interaction` | Every Bank value, mixed shapes, insufficient stock, over-capacity rejection, and conservation | **Implemented** | `C` means all and is represented internally by `50`. The AI index chooses a merchant count and fills available Bank capacity with traders. Desktop players can also choose a smaller valid mix. Exact choices preserve the remaining stock in saves and HTN. |
+| A) Income up to current Bank capacity | Game Play A | `Player.income_action` | `IncomeInteraction` `576–580`; `resolve_income_interaction` | Every Bank value, mixed shapes, insufficient stock, over-capacity rejection, conservation, desktop filtering, optional training policy and exact replay | **Implemented** | `C` means all and is represented internally by `50`. The AI index chooses a merchant count and fills available Bank capacity with traders. The engine also supports exact smaller choices for historical replays. Live desktop play takes the full available Bank amount; the optional `--full-income-square-green-city` training policy mirrors that restriction without affecting Tribute or other contextual Income choices. See [drawing architecture](DRAWING_ARCHITECTURE.md). |
 | B) Place one tradesman from personal supply on a free point | Game Play B | `claim_post_action` | `PostInteraction` `0–241`; `resolve_post_interaction` | Action/supply cost, required merchant point, conservation, and Britannia permissions | **Implemented** | Only an empty compatible point is exposed; one personal-supply piece and one action are consumed. |
 | C) Displace an opposing trader for one extra piece | Game Play C | `displace_action`, `displace_claim`, `displace_to` | Post mask and displacement phase | Exact actor cost and two-piece opponent relocation | **Implemented** | The replacing piece comes from personal supply and one additional payment returns to general stock. |
 | C) Displace an opposing merchant for two extra pieces | Game Play C | Same as above | Same as above | Exact three-piece cost and relocation count | **Implemented** | Merchant displacement requires the replacing piece plus two additional personal-supply pieces. |
@@ -95,7 +95,7 @@ inside a trace.
 | Completing a city advances the Completed Cities count | Game Play E.3a | `Game.check_for_game_end` recalculates the public count | Route completion | First completion and tenth-city terminal timing | **Implemented** | The derived counter is updated during the route action; completing the terminal city ends only after the action is fully resolved. |
 | 3b) Develop an adjacent ability | Game Play E.3b | `claim_route_for_upgrade`; `Player.perform_upgrade` | Upgrade route actions and maximum-aware mask | Route return, released piece, immediate Action benefit, and max rejection | **Implemented** | A maxed ability is not exposed as an alternative. |
 | 3c) Place a merchant for special prestige | Game Play E.3c | `Upgrade.claim_prestige`; route upgrade path | Four per-route prestige-value choices | Merchant and privilege requirements, choosing any eligible 7/8/9/11 space, ownership, and stock exclusion | **Implemented** | The four existing per-route upgrade slots represent the four printed prestige spaces, preserving the player’s strategic choice. |
-| Route pieces return to general stock except an office/special-prestige piece | Game Play E | `update_stock_and_reset`; global invariants | Every route alternative | Per-alternative stock assertions and 27-trader/4-merchant invariants after every simulated action | **Implemented** | Physical piece totals are checked continuously, including held and displaced pieces. |
+| Route pieces return to general stock except an office/special-prestige piece | Game Play E | `update_stock_and_reset`; global invariants | Every route alternative | Per-alternative stock assertions and 27-trader/4-merchant invariants after every simulated action | **Implemented** | Headless replay and complete-game smoke tests check physical totals after every interaction, including held and displaced pieces. Training validates periodically and on completed turns, workflows and games. |
 
 ## East–West Connection
 
@@ -151,7 +151,7 @@ inside a trace.
 | Permanent marker resolves immediately and is not collected | Persistent `Route.permanent_bonus_marker`; deferred terminal resolution | Route completion enters the marker’s contextual workflow before game finalization | All four effects; marker persists; player collections unchanged | **Implemented** | The marker is reusable whenever its maritime route is created and never contributes to collected-marker scoring. |
 | Move any 2 tradesmen | `waiting_for_bm_move_any_2`; shared move engine | Own/opponent post interactions, Finish Move control, then destinations | Own piece, opponent preservation, early finish, swap-capable vacated destinations | **Implemented** | Up to two pieces of either ownership may be moved without displacement or action cost. |
 | Develop Privilege | `perform_upgrade("Privilege")` | Immediate permanent-marker resolution | Privilege progression, released trader, no collected marker | **Implemented** | At maximum, the effect safely produces no further upgrade. |
-| Establish office in green/yellow city | Shape-aware `City.claim_green_city` | Contextual city-and-shape choices | Trader and merchant choices; personal-supply source; placement right of all occupied offices | **Implemented** | Any special city may be selected; the office is added immediately to the right and can complete that city. |
+| Establish office in green/yellow city | Shape-aware `City.claim_green_city` | Contextual city-and-shape choices | Trader/merchant engine choices; personal-supply source; placement right of all occupied offices; desktop and optional training policy | **Implemented** | Any special city may be selected; the office is added immediately to the right and can complete that city. The engine and older recordings support both shapes. Live desktop play permits square offices or a recorded skip; the optional training policy filters circles and skips automatically only if no square choice exists. The 768-action schema remains unchanged. |
 | Place 2 tradesmen from route | `pending_route_piece_choices`; `waiting_for_place2_from_route` | Contextual 0/1/2-merchant composition, then two destination posts | Integrated maritime-route completion; exact composition; exactly two placements; conservation | **Implemented** | The chosen two pieces never enter general stock; all unchosen route pieces do. |
 
 ## Britannia
@@ -173,7 +173,7 @@ inside a trace.
 
 | Rule | Engine implementation | Legal action/execution | Tests | Status | Audit notes |
 | --- | --- | --- | --- | --- | --- |
-| Optionally use exactly 15 total markers with a player-chosen promo mix | `bonus_marker_supply`; `Map.configure_bonus_marker_supply` | Setup API and repeatable `--bonus-marker` CLI option | Default excludes promos; explicit seeded mix; exactly 12 supply plus 3 starting markers; unknown, excess, and wrong-count rejection | **Implemented** | Promo markers never enter default play. The caller explicitly supplies all 12 replacement-supply marker types; physical component limits are enforced and the 3 fixed starting markers preserve exactly 15 total. |
+| Optionally use exactly 15 total markers with a player-chosen promo mix | `bonus_marker_supply`; `Map.configure_bonus_marker_supply` | Setup API, desktop random/manual configuration and repeatable `--bonus-marker` CLI option | Default excludes promos; explicit seeded mix; exactly 12 supply plus 3 starting markers; unknown, excess, and wrong-count rejection | **Implemented** | Promo markers never enter default play. The setup API accepts all 12 replacement-supply marker types; the desktop may select them manually or generate a seeded legal mix from the component pool. Physical component limits are enforced, and the 3 starting marker types preserve exactly 15 total. See [New Game configuration](NEW_GAME_CONFIGURATION.md). |
 | Exchange Bonus Marker | Explicit pending exchange marker and target player on `Game` | Bonus-marker interaction `597`, a `PlayerInteraction`, then an opponent-used bonus-marker interaction | Chosen opponent; hidden identities before target selection; only used markers; acquired marker becomes unused; Exchange marker remains spent at opponent | **Implemented** | The player chooses an opponent who has used markers, may then inspect that target's used-marker identities, and chooses one marker type. The exchanged marker is immediately usable and the Exchange marker moves to the chosen opponent's used area. |
 | Tribute for Establishing a Trading Post | Route-level `tribute_owners`; committed trader conservation; queued tribute-income response | Bonus-marker interaction `598`, a route-body interaction, then contextual `IncomeInteraction` choices | One-trader setup; every route eligible; self-trigger; office claimed from another route at the same city; persistent marker; two-piece shape choice | **Implemented** | The marker and one trader remain on the selected route. Establishing an office in either neighboring city queues two tradesmen from general stock for every Tribute marker on a route touching that city, including the active player’s own marker. If the claimant also earns Eastern Place 2, the two route pieces are set aside before they can draw Tribute. |
 | Block Trade Route | Route-level `block_marker_owners`; committed trader conservation; ordinary-placement surcharge | Bonus-marker interaction `599`, then a route-body interaction; ordinary post legality includes surcharge affordability | One-trader setup; every route eligible; marker persistence; extra-piece payment and piece conservation | **Implemented** | Each Block marker on the route adds one extra tradesman returned to general stock for action B placement. It applies to every player, including the marker owner; movement and displacement are not charged. |
@@ -181,14 +181,16 @@ inside a trace.
 ## Highest-Priority Remaining Risks
 
 1. **Saved-state coverage is not yet complete for every contextual workflow.**
-   Britannia’s pending Place 2 choice is serialized, but exact round trips for
-   every in-progress marker, displacement, and optional-module phase still need
-   dedicated fixtures.
+   Exact round trips cover pending displacement, Britannia Place 2 and final
+   Income held open for Move 3; pending Exchange Bonus Marker passes saved-state
+   validation. Continue checking other in-progress marker and optional-module
+   workflows before claiming exhaustive coverage.
 
 2. **The displaced-player workflow still needs broader exhaustion scenarios.**
-   Core adjacency, source fallback, and optional-extra-piece behavior are tested,
-   but dense-board cases should be expanded before calling the whole engine
-   flawless.
+   Core tests already cover nearest-route search, stock/personal/board fallback,
+   mandatory-piece stranding prevention, maritime shapes and Britannia regional
+   fallback. Additional dense-board exhaustion combinations can test their
+   interaction; no defect is asserted here.
 
 3. **Complete-game smoke tests prove termination, not strategic rule coverage.**
    Keep scenario tests as the authority for individual rules while expanding
