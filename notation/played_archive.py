@@ -36,11 +36,17 @@ def save_played_game(
     human_seats,
     action_trace,
     initial_favours=None,
+    explicit_bonus_end_turn=False,
+    britannia_rules_version=0,
     root=None,
 ):
     """Save one trusted completed export; an HTN exists only after matching provenance."""
     if map_num not in (1, 2, 3) or player_count not in (3, 4, 5):
         raise ValueError("Choose a supported map and player count")
+    if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
+        raise ValueError("The learning archive needs a valid Britannia rules version")
+    if type(explicit_bonus_end_turn) is not bool:
+        raise ValueError("The learning archive needs a valid bonus end-turn mode")
     if type(setup_seed) is not int:
         raise ValueError("The learning archive needs a verified setup seed")
     if (
@@ -65,9 +71,15 @@ def save_played_game(
     digest = sha256(text.encode("utf-8")).hexdigest()
     # Portable HTN may normalize the exact interaction order or omit the setup seed.
     # Keep genuinely distinct histories, but don't key on attribution.
-    identity = sha256(
-        json.dumps([digest, setup_seed, action_trace], separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    identity_parts = [digest, setup_seed, action_trace]
+    if explicit_bonus_end_turn or britannia_rules_version:
+        identity_parts.append(
+            {
+                "explicit_bonus_end_turn": explicit_bonus_end_turn,
+                "britannia_rules_version": britannia_rules_version,
+            }
+        )
+    identity = sha256(json.dumps(identity_parts, separators=(",", ":")).encode("utf-8")).hexdigest()
     folder = (
         Path(root if root is not None else PRACTICE_ROOT)
         / "played_games"
@@ -93,6 +105,9 @@ def save_played_game(
         "action_trace": action_trace,
         **action_schema_metadata(),
     }
+    if explicit_bonus_end_turn or britannia_rules_version:
+        provenance["explicit_bonus_end_turn"] = explicit_bonus_end_turn
+        provenance["britannia_rules_version"] = britannia_rules_version
     folder.mkdir(parents=True, exist_ok=True)
     # If publication stops midway, retrying the same game recovers the identical
     # provenance; a future reader must pair HTN bytes with this SHA-bound record.

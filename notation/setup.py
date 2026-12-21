@@ -118,7 +118,7 @@ def _missions(game, header, start, mapping):
         raise HTNError("Incomplete mission deal")
 
 
-def setup(headers, missions):
+def setup(headers, missions, *, explicit_bonus_end_turn=False, britannia_rules_version=1):
     if "Position" in headers:
         raise HTNError("HTN-POS starts are not supported; provide the initial setup and history")
     if "SilverPool" in headers:
@@ -147,6 +147,8 @@ def setup(headers, missions):
         seed=0,
         use_mission_cards="MC" in modules,
         use_emperors_favour="EF" in modules,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
     )
     routes, posts = board_addresses(game)
     if "EF" in modules:

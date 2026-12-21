@@ -285,6 +285,8 @@ def export_base_game(record, *, initial_favours=None):
         record.num_players,
         record.seed,
         use_emperors_favour=record.use_emperors_favour,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
     )
     if initial_favours is not None:
         set_initial_favours(game, initial_favours)
@@ -361,6 +363,13 @@ def export_base_game(record, *, initial_favours=None):
             previous_posts = permanent.capture(game, action, posts)
         elif marker_item is not None:
             item = marker_item
+        elif isinstance(action, BonusMarkerInteraction):
+            # Develop Ability is written together with the subsequent ability choice.
+            if action.marker_slot != BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]:
+                token = _ACTION_GRANT_MARKERS.get(action.marker_slot)
+                if token is None:
+                    raise HTNError(f"Unsupported bonus marker at decision {number}")
+                item = f"B {token}"
         elif phase is TurnPhase.TURN_COMPLETE and action == ControlInteraction(1):
             pass  # HTN records the turn boundary implicitly.
         elif phase == TurnPhase.REPLACE_BONUS_MARKERS:
@@ -436,13 +445,6 @@ def export_base_game(record, *, initial_favours=None):
                     item = ""
                 else:
                     raise HTNError(f"Decision {number}: Unsupported permanent marker {marker}")
-        elif isinstance(action, BonusMarkerInteraction):
-            # Develop Ability is written together with the subsequent ability choice.
-            if action.marker_slot != BONUS_MARKER_SLOT_BY_TYPE["UpgradeAbility"]:
-                token = _ACTION_GRANT_MARKERS.get(action.marker_slot)
-                if token is None:
-                    raise HTNError(f"Unsupported bonus marker at decision {number}")
-                item = f"B {token}"
         elif not isinstance(action, IncomeInteraction):
             raise HTNError(f"Unsupported choice at decision {number}")
 
@@ -529,7 +531,12 @@ def export_base_game(record, *, initial_favours=None):
             )
             raise item.error(f"Exported replay differs in {differences}")
 
-    imported = replay(parse(text), after_item=verify_item).game
+    imported = replay(
+        parse(text),
+        after_item=verify_item,
+        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+        britannia_rules_version=record.britannia_rules_version,
+    ).game
     if next(expected_outcomes, None) is not None:
         raise HTNError("Exported HTN did not replay every recorded outcome")
     if (

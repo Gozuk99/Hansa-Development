@@ -20,6 +20,8 @@ def capture_recording(game, actions, initial_favours):
     return {
         "version": 1 if all(type(event) is int for event in actions) else 2,
         "setup": _setup(game),
+        "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
+        "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
         "action_trace": tuple(actions),
         "initial_favours": initial_favours,
         **action_schema_metadata(),
@@ -32,6 +34,18 @@ def restore_recording(game, saved):
         not isinstance(saved, dict)
         or type(saved.get("version")) is not int
         or saved["version"] not in (1, 2)
+    ):
+        return None
+    explicit_end = saved.get("explicit_bonus_end_turn", False)
+    britannia_version = saved.get("britannia_rules_version", 0)
+    if (
+        type(britannia_version) is not int
+        or britannia_version not in (0, 1)
+        or britannia_version != getattr(game, "britannia_rules_version", 0)
+    ):
+        return None
+    if type(explicit_end) is not bool or explicit_end != getattr(
+        game, "explicit_bonus_end_turn", False
     ):
         return None
     configuration = getattr(game, "configuration", None)
@@ -64,7 +78,12 @@ def restore_recording(game, saved):
     try:
         validate_action_schema_metadata(saved, "Desktop HTN recording")
         replayed = create_headless_game(
-            game.map_num, len(game.players), game.seed, use_emperors_favour=game.use_emperors_favour
+            game.map_num,
+            len(game.players),
+            game.seed,
+            use_emperors_favour=game.use_emperors_favour,
+            explicit_bonus_end_turn=explicit_end,
+            britannia_rules_version=britannia_version,
         )
         if favours is not None:
             set_initial_favours(replayed, favours)

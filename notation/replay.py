@@ -60,9 +60,25 @@ class _Translator:
     marker_types = MARKERS
     on_post_entry = None
 
-    def __init__(self, headers, missions, *, on_post_entry=None):
+    def __init__(
+        self,
+        headers,
+        missions,
+        *,
+        on_post_entry=None,
+        explicit_bonus_end_turn=None,
+        britannia_rules_version=1,
+    ):
         self.on_post_entry = on_post_entry
-        self.game, self.start, self.routes, self.posts = setup(headers, missions)
+        self.explicit_bonus_end_turn = explicit_bonus_end_turn
+        self.game, self.start, self.routes, self.posts = setup(
+            headers,
+            missions,
+            explicit_bonus_end_turn=False
+            if explicit_bonus_end_turn is None
+            else explicit_bonus_end_turn,
+            britannia_rules_version=britannia_rules_version,
+        )
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
         self.original = {key: list(city.offices) for key, city in self.cities.items()}
         self.extra = {key: [] for key in self.cities}
@@ -439,7 +455,7 @@ class _Translator:
 
     def run(self, turns, after_item):
         game = self.game
-        for expected, turn in enumerate(turns, game.turn_number):
+        for offset, (expected, turn) in enumerate(enumerate(turns, game.turn_number)):
             # HTN ends a turn implicitly. Only a *following* header can prove
             # a voluntary early stop; EOF may be a live, unfinished turn.
             if (
@@ -460,13 +476,34 @@ class _Translator:
                 f"turn {turn.number}, seat {turn.seat}: engine expects turn {game.turn_number}, "
                 f"seat {self.seat()} ({game.turn_phase.value})",
             )
+            if self.explicit_bonus_end_turn is None:
+                # Portable HTN carries actions and turn headers, not a local
+                # indexed replay mode. A later explicit bonus item proves that
+                # the actor must be allowed to finish the same turn.
+                game.explicit_bonus_end_turn = False
             for index, item in enumerate(turn.items):
+                if self.explicit_bonus_end_turn is None and any(
+                    later.text.startswith("B ") for later in turn.items[index + 1 :]
+                ):
+                    game.explicit_bonus_end_turn = True
                 next_is_bonus = index + 1 < len(turn.items) and turn.items[
                     index + 1
                 ].text.startswith("B ")
                 try:
                     _require(game.turn_number == turn.number, "Turn already ended")
                     self.item(item.text, next_is_bonus=next_is_bonus)
+                    # HTN has no separate End Turn token. A following numbered
+                    # header, not EOF, proves the player finished optional choices.
+                    if (
+                        index == len(turn.items) - 1
+                        and offset + 1 < len(turns)
+                        and game.turn_number == turn.number
+                        and game.turn_phase == TurnPhase.TURN_COMPLETE
+                        and turns[offset + 1].number == turn.number + 1
+                        and turns[offset + 1].seat == turn.seat % len(game.players) + 1
+                        and ControlInteraction(1) in game.get_legal_actions()
+                    ):
+                        self.apply(ControlInteraction(1))
                 except (
                     ValueError,
                     KeyError,
@@ -490,7 +527,14 @@ class _Translator:
 
 
 def replay(
-    record: Record, *, through_turn=None, missions=None, after_item=None, on_post_entry=None
+    record: Record,
+    *,
+    through_turn=None,
+    missions=None,
+    after_item=None,
+    on_post_entry=None,
+    explicit_bonus_end_turn=None,
+    britannia_rules_version=1,
 ) -> Replay:
     """Replay a prefix on a fresh game; optionally observe verified post arrivals.
 
@@ -505,6 +549,10 @@ def replay(
         return replay_promo(record, through_turn=through_turn, after_item=after_item)
     if through_turn is not None and not 0 <= through_turn <= len(record.turns):
         raise HTNError("Turn outside record")
-    return _Translator(record.headers, missions, on_post_entry=on_post_entry).run(
-        record.turns[:through_turn], after_item
-    )
+    return _Translator(
+        record.headers,
+        missions,
+        on_post_entry=on_post_entry,
+        explicit_bonus_end_turn=explicit_bonus_end_turn,
+        britannia_rules_version=britannia_rules_version,
+    ).run(record.turns[:through_turn], after_item)
