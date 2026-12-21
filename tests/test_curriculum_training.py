@@ -753,6 +753,56 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(runner.report_game_number, 7)
             self.assertEqual(runner.report_batch_number, 3)
 
+    def test_streamed_history_preserves_modern_and_legacy_resume_counters(self):
+        histories = (
+            (
+                "game#,batch#,run\n99,2,training_fresh\n5,7,evaluation_fresh\n22,1,training_fresh\n",
+                (99, 7),
+            ),
+            ("game#,batch#,run\n", (0, 0)),
+            ("", (0, 0)),
+        )
+        for history, expected in histories:
+            for legacy in (False, True):
+                with self.subTest(history=history, legacy=legacy):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        path = root / "results.csv"
+                        path.write_text(history, encoding="utf-8-sig")
+                        trainer = FakeTrainer()
+                        trainer.curriculum_state = {"batch_number": 4}
+                        if not legacy:
+                            trainer.curriculum_state["batch_complete"] = True
+                        runner = self.runner(root, trainer)
+                        self.assertEqual(
+                            (runner.report_game_number, runner.report_batch_number),
+                            expected,
+                        )
+                        self.assertEqual(path.read_text(encoding="utf-8-sig"), history)
+
+    def test_streamed_history_rejects_legacy_incomplete_and_malformed_rows(self):
+        cases = (
+            (
+                "game#,batch#,run\n1,1,evaluation_fresh\n2,2,training_fresh\n",
+                ValueError,
+                "Legacy checkpoint has no evaluation",
+            ),
+            ("game#,batch#\ninvalid,1\n", ValueError, "invalid literal"),
+            ("game#,batch#\n1,invalid\n", ValueError, "invalid literal"),
+            ("game#\n1\n", KeyError, "batch#"),
+        )
+        for history, exception, match in cases:
+            with self.subTest(history=history):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = root / "results.csv"
+                    path.write_text(history, encoding="utf-8")
+                    trainer = FakeTrainer()
+                    trainer.curriculum_state = {"batch_number": 4}
+                    with self.assertRaisesRegex(exception, match):
+                        self.runner(root, trainer)
+                    self.assertEqual(path.read_text(encoding="utf-8"), history)
+
     def test_default_near_end_action_limit_is_ten_thousand(self):
         self.assertEqual(CurriculumConfig().stages[0].action_limit, 10_000)
         self.assertEqual(CurriculumConfig().stages[1].action_limit, 10_000)
