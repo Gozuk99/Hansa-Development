@@ -5,7 +5,7 @@ from random import Random
 
 from training.training_balance import CONFIGURATIONS, configuration_at
 
-FOCUSED_PROFILE = "generated_focus_v1"
+FOCUSED_PROFILE = "generated_focus_v2"
 FOCUSED_BATCH_SIZE = 500
 FOCUSED_SEED_BASE = 1_000_000_000_000
 # The existing balanced generator may allow 10,000 attempts of +1,000,003.
@@ -36,7 +36,7 @@ def focused_slot(seed, completed_since_origin):
     board, seats = configuration_at(seed + (49_079 if focused else 0), rotation_index)
     if not focused:
         return FocusedSlot(index, False, board, seats, "normal", 0)
-    families = ("early_upgrade", "move_to_claim")
+    families = ("early_upgrade", "move_to_claim", "network_keys")
     if board == 3:
         families += ("regional_move_to_claim",)
     block = rotation_index // cell_count
