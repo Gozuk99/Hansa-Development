@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_legality import has_usable_turn_end_marker
 from game.action_schema import (
     ADDITIONAL_TRADING_POST_SLOT,
     BONUS_MARKER_PAYMENT_TYPES,
@@ -18,6 +19,7 @@ from game.action_schema import (
     green_city_catalogue,
     special_prestige_endpoint,
 )
+from game.game_actions import can_replace_bonus_marker
 from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
@@ -108,12 +110,13 @@ def phase_prompt(game) -> str:
         TurnPhase.GAME_OVER: "Game over",
     }
     phase = game.turn_phase
-    if (
-        phase is TurnPhase.REPLACE_BONUS_MARKERS
-        and getattr(game, "explicit_bonus_end_turn", False)
-        and not game.current_player.ending_turn
-    ):
-        return "Use an optional marker or End Turn to place replacements"
+    if phase is TurnPhase.REPLACE_BONUS_MARKERS:
+        if not game.current_player.ending_turn:
+            if getattr(game, "explicit_bonus_end_turn", False) and has_usable_turn_end_marker(game):
+                return "Use an optional marker or End Turn to place replacements"
+            return "End Turn to place replacements"
+        if not any(can_replace_bonus_marker(game, route) for route in game.selected_map.routes):
+            return "No legal route for the replacement marker"
     if phase is TurnPhase.BUY_TILE_PAYMENT and game.first_bm_to_spend_on_tile is not None:
         return "Choose one more bonus marker to complete payment"
     prompt = prompts[phase]
@@ -137,20 +140,17 @@ def action_label(index: int, game=None) -> str:
         return _income_action_label(action, game)
     if isinstance(action, BonusMarkerInteraction):
         if action.marker_slot == ADDITIONAL_TRADING_POST_SLOT:
-            if getattr(game, "waiting_for_buy_tile_with_bm", False):
-                return "Pay Additional Trading Post"
-            if getattr(game, "exchange_target_player", None):
-                return "Take used Additional Trading Post"
-            return "Use Additional Trading Post"
-        marker_slot = action.marker_slot
-        if marker_slot >= EXCHANGED_BONUS_MARKER_START:
-            marker_slot = (marker_slot - EXCHANGED_BONUS_MARKER_START) % len(BONUS_MARKER_TYPES)
-        marker_type = BONUS_MARKER_TYPES[marker_slot]
+            label = "Additional Trading Post"
+        else:
+            marker_slot = action.marker_slot
+            if marker_slot >= EXCHANGED_BONUS_MARKER_START:
+                marker_slot = (marker_slot - EXCHANGED_BONUS_MARKER_START) % len(BONUS_MARKER_TYPES)
+            label = BONUS_MARKER_LABELS[BONUS_MARKER_TYPES[marker_slot]]
         if getattr(game, "waiting_for_buy_tile_with_bm", False):
             verb = "Pay"
         else:
             verb = "Take used" if getattr(game, "exchange_target_player", None) else "Use"
-        return f"{verb} {BONUS_MARKER_LABELS[marker_type]}"
+        return f"{verb} {label}"
     if isinstance(action, TileInteraction):
         return _tile_action_label(action, game)
     if isinstance(action, PlayerInteraction):

@@ -1,5 +1,6 @@
 """Answer two basic questions about completed local HTN replays."""
 
+from pathlib import Path
 from queue import SimpleQueue
 from threading import Thread
 
@@ -20,7 +21,8 @@ def _question_kind(question):
 
 def answer_question(folder, question):
     kind = _question_kind(question)
-    archive = read_game_archive(folder)
+    folder = Path(folder)
+    archive = read_game_archive(folder, played_archive=folder.name == "played_games")
     completed = len(archive.games)
     outright = sum(game.winner_seats == (2,) for game in archive.games)
     shared = sum(2 in game.winner_seats and len(game.winner_seats) > 1 for game in archive.games)

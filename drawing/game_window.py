@@ -30,6 +30,7 @@ from game.action_schema import (
     TILE_SLOT_BY_TYPE,
     ActionSchemaCompatibilityError,
     green_city_catalogue,
+    special_prestige_endpoint,
 )
 from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
 from game.persistence import SAVE_EXTENSION, save_game
@@ -290,11 +291,13 @@ class GameWindow:
                     else (line,)
                 )
             )
+        # Seven rows need the full space between pagination and Save.
+        top = panel.y + (322 if len(lines) > 6 else 326)
         for row, line in enumerate(lines):
             status = fit_text(font, line, width)
             self.screen.blit(
                 font.render(status, True, (30, 25, 20)),
-                (panel.x + 10, panel.y + 326 + row * spacing),
+                (panel.x + 10, top + row * spacing),
             )
 
     def draw_context_choices(self, panel, actions):
@@ -444,6 +447,41 @@ class GameWindow:
             groups=unmasked_action_groups(self.game, legal_actions),
         )
 
+    def _suggestion_label(self, index, legal_actions):
+        label = action_label(index, self.game)
+        action = DEFAULT_ACTION_CODEC.decode(index)
+        if self.game.turn_phase is not TurnPhase.ACTIONS or not isinstance(
+            action, RouteInteraction
+        ):
+            return label
+
+        routes = self.game.selected_map.routes
+        route = routes[action.route_slot]
+        slot = action.interaction_slot
+        if ROUTE_OFFICE_SLOT_START <= slot < ROUTE_OUTCOME_SLOT_START:
+            start, stride = ROUTE_OFFICE_SLOT_START, 1
+        elif slot >= ROUTE_OUTCOME_SLOT_START and special_prestige_endpoint(route) is None:
+            start, stride = ROUTE_OUTCOME_SLOT_START, 2
+        else:
+            return label
+
+        endpoint, choice_slot = divmod(slot - start, stride)
+        city = route.cities[endpoint]
+        for candidate in city.routes:
+            if candidate is route:
+                continue
+            choice = RouteInteraction(
+                routes.index(candidate),
+                start + stride * candidate.cities.index(city) + choice_slot,
+            )
+            candidate_index = DEFAULT_ACTION_CODEC.encode(choice)
+            if (
+                candidate_index in legal_actions
+                and action_label(candidate_index, self.game) == label
+            ):
+                return f"{label} · via {route.cities[1 - endpoint].name}"
+        return label
+
     def suggest_move(self, legal_actions):
         legal_actions = self._model_actions(legal_actions)
         if (
@@ -499,7 +537,7 @@ class GameWindow:
                 action = max(groups[group_index], key=scores.__getitem__)
                 percent = 100 * weights[group_index] / total
                 share = "<0.1%" if percent < 0.05 else f"{percent:.1f}%"
-                lines.append(f"{share}: {action_label(action, self.game)}")
+                lines.append(f"{share}: {self._suggestion_label(action, legal_actions)}")
             self.suggestion = tuple(lines)
         except Exception:
             self.suggestion = ("Suggested moves: model could not run",)

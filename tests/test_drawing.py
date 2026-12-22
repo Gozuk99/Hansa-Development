@@ -2,7 +2,7 @@ import random
 import unittest
 from pathlib import Path
 
-from tests.action_helpers import legal_action_mask
+from tests.action_helpers import legal_action_mask, occupy_route
 from unittest.mock import Mock, patch
 
 import pygame
@@ -27,7 +27,11 @@ from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import ActionSchemaCompatibilityError, BONUS_MARKER_SLOT_BY_TYPE
+from game.action_schema import (
+    ROUTE_OUTCOME_SLOT_START,
+    ActionSchemaCompatibilityError,
+    BONUS_MARKER_SLOT_BY_TYPE,
+)
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
 from game.structured_actions import (
@@ -657,6 +661,90 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(window.rng.getstate(), rng_state)
         self.assertIsNone(game.ai_model)
 
+    def test_suggested_office_names_the_route_only_when_ambiguous(self):
+        game = GameConfiguration(map_num=2, seed=124).create_game()
+        player = game.current_player
+        # Complete Stralsund–Malmo (+1 Privilege) and Malmo–Danzig (Place 2).
+        for _ in range(2):
+            player.perform_upgrade("Book")
+        for slot in (2, 4):
+            route = game.selected_map.routes[slot]
+            occupy_route(player, route, [post.required_shape or "square" for post in route.posts])
+
+        window = GameWindow.__new__(GameWindow)
+        window.game = game
+        window.suggestion_model = object()
+        stralsund, danzig, other_city = (
+            DEFAULT_ACTION_CODEC.encode(action)
+            for action in (RouteInteraction(2, 2), RouteInteraction(4, 1), RouteInteraction(4, 2))
+        )
+        values = {stralsund: 10.0, danzig: 5.0, other_city: 1.0}
+
+        def suggest():
+            legal = tuple(
+                DEFAULT_ACTION_CODEC.encode(action) for action in game.get_legal_actions()
+            )
+            scores = [(index, values[index]) for index in legal if index in values]
+            with patch.object(window, "_rank_legal_actions", return_value=scores) as rank:
+                window.suggest_move(legal)
+            rank.assert_called_once_with(window.suggestion_model, legal)
+            return tuple(line.split(": ", 1)[1] for line in window.suggestion[1:])
+
+        self.assertEqual(
+            suggest(),
+            ("Office in Malmo · via Stralsund", "Office in Malmo · via Danzig", "Office in Danzig"),
+        )
+        post = game.selected_map.routes[2].posts[0]
+        if post.owner_piece_shape == "circle":
+            player.general_stock_circles += 1
+        else:
+            player.general_stock_squares += 1
+        post.reset_post()
+        self.assertEqual(suggest(), ("Office in Malmo", "Office in Danzig"))
+
+    def test_suggested_upgrade_names_the_route_only_when_ambiguous(self):
+        cases = (
+            (2, (21, 22), "Breslau", "Book", ("Krackau", "Frankfurt")),
+            (3, (18, 19), "York", "Keys", ("Nottingham", "Durham")),
+        )
+        for map_num, slots, city, ability, other_cities in cases:
+            with self.subTest(map_num=map_num):
+                game = GameConfiguration(map_num=map_num, seed=124).create_game()
+                player = game.current_player
+                routes = [game.selected_map.routes[slot] for slot in slots]
+                needed = max(
+                    0, sum(len(route.posts) for route in routes) - player.personal_supply_squares
+                )
+                player.general_stock_squares -= needed
+                player.personal_supply_squares += needed
+                choices = []
+                for slot, route in zip(slots, routes, strict=True):
+                    occupy_route(player, route)
+                    endpoint = next(
+                        i for i, target in enumerate(route.cities) if target.name == city
+                    )
+                    choices.append(RouteInteraction(slot, ROUTE_OUTCOME_SLOT_START + endpoint * 2))
+                window = GameWindow.__new__(GameWindow)
+                window.game = game
+                legal = tuple(
+                    DEFAULT_ACTION_CODEC.encode(action) for action in game.get_legal_actions()
+                )
+                label = f"Upgrade {ability} in {city}"
+                for choice, other_city in zip(choices, other_cities, strict=True):
+                    index = DEFAULT_ACTION_CODEC.encode(choice)
+                    self.assertIn(index, legal)
+                    self.assertEqual(
+                        window._suggestion_label(index, legal), f"{label} · via {other_city}"
+                    )
+
+                game.apply_structured_action(choices[0])
+                remaining = tuple(
+                    DEFAULT_ACTION_CODEC.encode(action) for action in game.get_legal_actions()
+                )
+                index = DEFAULT_ACTION_CODEC.encode(choices[1])
+                self.assertIn(index, remaining)
+                self.assertEqual(window._suggestion_label(index, remaining), label)
+
     def test_suggestion_preference_includes_undisplayed_moves_and_drops_nonfinite(self):
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
@@ -750,11 +838,34 @@ class DrawingTests(unittest.TestCase):
         window.suggestion = (f"{verb} · {route}",)
         compact = Mock(wraps=window.compact_suggestion_font)
         window.compact_suggestion_font = compact
+        window.screen = Mock(wraps=window.screen)
         self.assertGreater(window.font.size(window.suggestion[0])[0], panel.width - 20)
         window.draw_suggestions(panel)
         drawn = [call.args[0] for call in compact.render.call_args_list]
         self.assertIn("100.0%: Displace Purple with a trader", drawn[0])
         self.assertIn("Waren–Havelberg #1", " ".join(drawn))
+        self.assertEqual(window.screen.blit.call_args_list[0].args[1][1], panel.y + 326)
+
+        window.screen.reset_mock()
+        window.draw_suggestions(
+            panel,
+            (
+                "Suggested moves (not win odds)",
+                "33.3%: Place merchant · Brandenburg–BerlinColln #1",
+                "33.3%: Place merchant · Braunsberg–Allenstein #1",
+                "33.3%: Office in Brandenburg · via Tangermunde",
+            ),
+        )
+        ink = [
+            surface.get_bounding_rect().move(*position)
+            for (surface, position), _ in window.screen.blit.call_args_list
+        ]
+        self.assertEqual(len(ink), 7)
+        # Pagination occupies y=302..322; Save starts at y=402.
+        self.assertGreaterEqual(ink[0].top, panel.y + 322)
+        self.assertLessEqual(ink[-1].bottom, panel.y + 402)
+        self.assertTrue(all(above.bottom <= below.top for above, below in zip(ink, ink[1:])))
+        self.assertEqual(compact.render.call_args_list[-1].args[0], "via Tangermunde")
 
     def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()

@@ -166,6 +166,14 @@ class GameQuestionsTests(unittest.TestCase):
                 release.set()
             self.assertEqual(results.get(timeout=3), (True, "done"))
 
+    def test_played_games_root_and_direct_leaf_have_the_same_results(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games"
+        leaf = root / "map2" / "3p"
+        for question in ("How many completed games?", "How often did player 2 win?"):
+            with self.subTest(question=question):
+                self.assertEqual(answer_question(root, question), answer_question(leaf, question))
+        self.assertIn("1 completed HTN record", answer_question(root, "How many completed games?"))
+
     def test_entry_cap_does_not_scan_or_report_a_partial_result(self):
         with patch("notation.game_archive.Path.iterdir") as entries:
             entries.return_value = iter([Path("unrelated.txt")] * (MAX_ENTRIES + 1))

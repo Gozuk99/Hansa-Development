@@ -214,23 +214,24 @@ come from the verified replay's own rules, including historical scoring.
 **Winners vs other players** compares averages per player-game, counting all
 official co-winners. Each average shows how many verified player-games
 contributed; unknown values and games with unverified winners are excluded.
-These comparisons are descriptive, not evidence that an action causes wins.
+Game Analysis describes the recorded games; it does not establish what causes wins.
+**Final cities by player** lists each seat’s office cities (with counts for
+multiple offices) and controlled cities when one recording matches. For several
+games, use **Board and moves by player** for counts and averages.
 Choose a map analysis layer to return to the map.
 **Tile acquisition** shows each Favour tile's offered-game count, bought-game
 count, and buy percentage among games where it was offered. First counts games
 where the tile was bought first; Winners counts purchases by any official winner,
 including co-winners. Games with no purchase are included when the tile was
 available. An unoffered tile has no buy percentage, and unavailable tile facts
-are reported separately. These descriptive counts do not establish that a tile
-causes wins. With one matching game, purchase order is shown as recorded. With
+are reported separately. With one matching game, purchase order is shown as recorded. With
 multiple games, the lower table shows each player’s average number of tiles bought
 over verified games.
 **Marker acquisition** counts ordinary bonus markers actually received,
 by marker type, and the subset acquired by official winners (including
 co-winners). Games without acquisitions contribute zero; unavailable facts
 are reported separately. Replacement draws, permanent route effects, and
-unsupported Promo profiles do not count as acquisitions. These are event
-counts, not win probabilities or evidence that a marker causes wins. The lower
+unsupported Promo profiles do not count as acquisitions. The lower
 table shows ordinary markers claimed, used for effects, unused at finish, and
 paid for tiles by player. Tile payments are not counted as effects. One matching
 game gives counts; multiple give averages over verified facts. Unverified counts
@@ -259,7 +260,7 @@ starter locations. Randomized starter locations are not supported here. A
 starting tile filter means a tile was offered at setup; a purchased tile filter
 means the completed record shows an actual purchase. **None bought** counts
 Favour-enabled games with no recorded purchase, not games with Favour disabled
-or unavailable setup facts. These filters use the same verified records.
+or unavailable setup facts.
 Mission Card and experimental promo replays are not counted in this view.
-**Ask about games** remains a separate, unchanged feature. Game Analysis
-opens no model or external service.
+**Ask about games** remains a separate feature that accepts the same canonical
+`played_games` root or an ordinary folder. Game Analysis opens no model or external service.

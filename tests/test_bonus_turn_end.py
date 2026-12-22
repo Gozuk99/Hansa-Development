@@ -6,7 +6,7 @@ from random import Random
 from drawing.action_ui import action_label, phase_prompt
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
-from game.game_actions import InvalidActionError
+from game.game_actions import InvalidActionError, can_replace_bonus_marker
 from game.game_info import Game
 from game.game_runner import select_progress_action
 from game.invariants import validate_game
@@ -214,6 +214,53 @@ class BonusTurnEndTests(unittest.TestCase):
                 self.assertEqual(game.replace_bonus_marker, 0)
                 self.assertIn("4Actions", [marker.type for marker in actor.bonus_markers])
                 validate_game(game)
+
+    def test_replacement_prompt_offers_only_end_turn_without_a_usable_marker(self):
+        for modern in (False, True):
+            with self.subTest(modern=modern):
+                game = new_game(modern=modern)
+                claim = prepare_route(game, marker=True)
+                game.apply_structured_action(placement(game))
+                game.apply_structured_action(claim)
+                self.assertIs(game.turn_phase, TurnPhase.REPLACE_BONUS_MARKERS)
+                self.assertEqual(game.get_legal_actions(), [END])
+                self.assertEqual(phase_prompt(game), "End Turn to place replacements")
+
+    def test_replacement_prompt_reports_when_every_route_is_blocked(self):
+        game = Game(1, 5, seed=124, interactive_errors=False)
+        claim = prepare_route(game, marker=True)
+        route = game.selected_map.routes[claim.route_slot]
+
+        def supply(shape):
+            suffix = "squares" if shape == "square" else "circles"
+            player, field = next(
+                (player, field)
+                for player in game.players[1:]
+                for field in (f"general_stock_{suffix}", f"personal_supply_{suffix}")
+                if getattr(player, field) > 0
+            )
+            setattr(player, field, getattr(player, field) - 1)
+            return player
+
+        for city in route.cities:
+            for office in city.offices:
+                office.controller = supply(office.shape)
+                office.owner_piece_shape = office.shape
+        game.current_full_cities_count = sum(
+            city.city_is_full() for city in game.selected_map.cities
+        )
+        for candidate in game.selected_map.routes:
+            if can_replace_bonus_marker(game, candidate):
+                candidate.posts[0].claim(supply("square"), "square")
+
+        validate_loaded_game(game)
+        game.apply_structured_action(placement(game))
+        game.apply_structured_action(claim)
+        game.apply_structured_action(END)
+        validate_loaded_game(game)
+        self.assertIs(game.turn_phase, TurnPhase.REPLACE_BONUS_MARKERS)
+        self.assertEqual(game.get_legal_actions(), [])
+        self.assertEqual(phase_prompt(game), "No legal route for the replacement marker")
 
     def test_last_paid_action_can_be_followed_by_move_three_and_another_marker(self):
         game = new_game("Move3", "4Actions")
