@@ -1,14 +1,19 @@
-"""Group legal engine interactions that represent the same decision."""
+"""AI policy choices and equivalent groups for legal engine interactions."""
 
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import ACTION_SPACE_SIZE
-from game.structured_actions import PostInteraction
+from game.action_schema import ACTION_SPACE_SIZE, BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
+from game.structured_actions import BonusMarkerInteraction, CityInteraction, PostInteraction
 from game.turn_state import TurnPhase
 
 
 ACTIONS_BY_INDEX = tuple(
     None if DEFAULT_ACTION_CODEC.is_reserved(index) else DEFAULT_ACTION_CODEC.decode(index)
     for index in range(ACTION_SPACE_SIZE)
+)
+
+
+SWAP_OFFICE_ACTIVATION_INDEX = DEFAULT_ACTION_CODEC.encode(
+    BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
 )
 
 
@@ -26,6 +31,40 @@ def _action_indices(indices):
     if hasattr(indices, "tolist"):
         return tuple(indices.tolist())
     return tuple(int(index) for index in indices)
+
+
+def ai_swap_office_indices(game, legal_indices):
+    """Keep rightward Swaps for AI choices without changing engine legality."""
+    indices = _action_indices(legal_indices)
+    if getattr(game, "waiting_for_bm_swap_office", False):
+        actor = game.current_player
+        catalogue = city_pair_catalogue(game.selected_map.cities)
+
+        def keeps_direction(index):
+            action = ACTIONS_BY_INDEX[index]
+            if not isinstance(action, CityInteraction):
+                return True
+            city, (left, _) = catalogue[action.city_interaction_slot]
+            return city.offices[left].controller is actor
+
+        # An older save or a human can already have committed the marker.
+        return tuple(index for index in indices if keeps_direction(index)) or indices
+
+    if SWAP_OFFICE_ACTIVATION_INDEX not in indices or getattr(game, "turn_phase", None) not in (
+        TurnPhase.ACTIONS,
+        TurnPhase.TURN_COMPLETE,
+        TurnPhase.REPLACE_BONUS_MARKERS,
+    ):
+        return indices
+    actor = game.current_player
+    if any(
+        city.offices[left].controller is actor
+        for city in game.selected_map.cities
+        for left, _ in city.eligible_swap_pairs(actor, game)
+    ):
+        return indices
+    # Do not turn an existing no-progress state into an empty policy mask.
+    return tuple(index for index in indices if index != SWAP_OFFICE_ACTIVATION_INDEX) or indices
 
 
 def action_phase_selection_groups(game, legal_indices, post_contexts=None):

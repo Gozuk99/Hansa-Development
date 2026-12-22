@@ -19,7 +19,12 @@ from drawing.save_dialogs import choose_htn_file, choose_practice_stage, choose_
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
+from game.action_groups import (
+    ai_swap_office_indices,
+    group_mean_scores,
+    rank_group_positions,
+    unmasked_action_groups,
+)
 from game.action_legality import minimum_full_income_merchants
 from game.action_schema import (
     GREEN_CITY_SLOT_START,
@@ -462,7 +467,8 @@ class GameWindow:
     def _model_actions(self, legal_actions):
         if self.game.green_city_bonus_active:
             return [action for action in legal_actions if action != GREEN_CITY_SKIP_INDEX]
-        return legal_actions
+        choices = ai_swap_office_indices(self.game, legal_actions)
+        return choices if isinstance(legal_actions, tuple) else list(choices)
 
     def choose_ai_action(self, legal_actions):
         legal_actions = self._model_actions(legal_actions)

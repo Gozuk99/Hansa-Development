@@ -24,7 +24,12 @@ from ai.observation_schema import (
 from game import action_legality
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import post_contexts_by_slot
-from game.action_schema import ACTION_SCHEMA_VERSION, ACTION_SPACE_SIZE
+from game.action_schema import (
+    ACTION_SCHEMA_VERSION,
+    ACTION_SPACE_SIZE,
+    BONUS_MARKER_SLOT_BY_TYPE,
+    city_pair_catalogue,
+)
 from game.game_info import Game
 from game.game_runner import create_headless_game
 from game.game_actions import InvalidActionError
@@ -83,6 +88,7 @@ from training.self_play import (
     credited_movement_workflows,
     finalize_all_move_turn,
     grant_movement_workflow_terminal_credit,
+    extra_action_marker_reward,
     income_efficiency_penalty,
     independently_clip_and_combine_q_gradients,
     inverse_sqrt_rank_weights,
@@ -109,6 +115,8 @@ from training.self_play import (
     record_move_capacity_utilization,
     record_move_pickup_route_claimability,
     record_move_claim_reward_outcome,
+    resolved_trader_swap_reward,
+    trader_swap_reward_destination,
     record_move1_scaffold_readiness,
     record_move_route_creation,
     record_applied_move1_utilization_penalties,
@@ -127,6 +135,8 @@ from training.self_play import (
     valuable_completed_route_slots,
 )
 from game.structured_actions import (
+    BonusMarkerInteraction,
+    CityInteraction,
     IncomeInteraction,
     PieceShape,
     PostInteraction,
@@ -286,6 +296,102 @@ def reference_move_continuation_family_ranking_losses(q_values, samples, margin=
 
 
 class SelfPlayTrainingTests(unittest.TestCase):
+    def test_extra_action_marker_reward_only_tracks_actual_grants(self):
+        for marker_type, grant, expected in (("3Actions", 3, 50.0), ("4Actions", 4, 75.0)):
+            for phase in (
+                TurnPhase.ACTIONS,
+                TurnPhase.TURN_COMPLETE,
+                TurnPhase.REPLACE_BONUS_MARKERS,
+            ):
+                with self.subTest(marker=marker_type, phase=phase):
+                    game = create_headless_game(1, 3, seed=124)
+                    player = game.current_player
+                    marker = BonusMarker(marker_type, owner=player)
+                    player.bonus_markers.append(marker)
+                    game.selected_map.bonus_marker_pool.remove(marker_type)
+                    if phase is not TurnPhase.ACTIONS:
+                        player.forfeit_remaining_actions()
+                    if phase is TurnPhase.REPLACE_BONUS_MARKERS:
+                        game.pending_bonus_markers.append(game.selected_map.bonus_marker_pool.pop())
+                        game.replace_bonus_marker = 1
+                    action = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[marker_type])
+                    self.assertIs(game.turn_phase, phase)
+                    before = player.actions_granted_this_turn
+                    self.assertEqual(extra_action_marker_reward(action, phase, 0), 0.0)
+                    game.apply_structured_action(action)
+                    self.assertIn(marker, player.used_bonus_markers)
+                    self.assertNotIn(marker, player.bonus_markers)
+                    self.assertEqual(player.actions_granted_this_turn - before, grant)
+                    self.assertEqual(
+                        extra_action_marker_reward(
+                            action, phase, player.actions_granted_this_turn - before
+                        ),
+                        expected,
+                    )
+                    self.assertEqual(player.paid_actions_spent_this_turn, 0)
+                    self.assertEqual(extra_action_marker_reward(action, phase, grant - 1), 0.0)
+
+            action = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[marker_type])
+            # Payment can share the same ID; exchanged markers are only acquired here.
+            for phase in (TurnPhase.BUY_TILE_PAYMENT, TurnPhase.BONUS_MARKER_CHOICE):
+                self.assertEqual(extra_action_marker_reward(action, phase, grant), 0.0)
+            self.assertEqual(
+                extra_action_marker_reward(RouteInteraction(0, 3), TurnPhase.ACTIONS, grant), 0.0
+            )
+
+    def test_trader_swap_reward_only_for_higher_privilege_merchant_slot(self):
+        for city_name, printed, controller_side, piece_shape, expected in (
+            ("Groningen", ("square", "circle"), 0, "square", 75.0),
+            ("Groningen", ("square", "circle"), 0, None, 75.0),
+            ("Groningen", ("square", "circle"), 0, "circle", 0.0),
+            ("Groningen", ("square", "circle"), 1, "circle", 0.0),
+            ("Arnheim", ("square", "circle"), 0, "square", 0.0),
+            ("Emden", ("circle", "square"), 0, "circle", 0.0),
+        ):
+            with self.subTest(city=city_name, side=controller_side, piece=piece_shape):
+                game = create_headless_game(1, 3, seed=124)
+                actor, rival = game.players[:2]
+                city = next(city for city in game.selected_map.cities if city.name == city_name)
+                index = next(
+                    i
+                    for i in range(len(city.offices) - 1)
+                    if (city.offices[i].shape, city.offices[i + 1].shape) == printed
+                )
+                left, right = city.offices[index : index + 2]
+                source = (left, right)[controller_side]
+                opponent = (right, left)[controller_side]
+                for slot, owner, actual in (
+                    (source, actor, piece_shape),
+                    (opponent, rival, opponent.shape),
+                ):
+                    stock = "circles" if (actual or slot.shape) == "circle" else "squares"
+                    field = next(
+                        name
+                        for name in (f"general_stock_{stock}", f"personal_supply_{stock}")
+                        if getattr(owner, name)
+                    )
+                    setattr(owner, field, getattr(owner, field) - 1)
+                    slot.controller = owner
+                    slot.owner_piece_shape = actual
+                    slot.color = owner.color
+                actor.bonus_markers.append(BonusMarker("SwapOffice", owner=actor))
+                game.selected_map.bonus_marker_pool.remove("SwapOffice")
+                marker = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
+                choice = CityInteraction(
+                    city_pair_catalogue(game.selected_map.cities).index((city, (index, index + 1)))
+                )
+                self.assertIsNone(trader_swap_reward_destination(game, marker, actor))
+                self.assertIsNone(trader_swap_reward_destination(game, choice, actor))
+                game.apply_structured_action(marker)
+                self.assertIn(choice, game.get_legal_actions())
+                destination = trader_swap_reward_destination(game, choice, actor)
+                self.assertEqual(resolved_trader_swap_reward(game, actor, destination), 0.0)
+                game.apply_structured_action(choice)
+                self.assertIs(opponent.controller, actor)
+                self.assertEqual(opponent.owner_piece_shape, piece_shape or source.shape)
+                self.assertEqual(resolved_trader_swap_reward(game, actor, destination), expected)
+                self.assertEqual(actor.paid_actions_spent_this_turn, 0)
+
     def test_pointless_move_attribution_classifies_source_rank_depth_and_overlap(self):
         audit = PointlessMoveAttributionAudit()
         audit.record_completed_move(

@@ -51,7 +51,9 @@ Progress is printed as each training and evaluation game finishes, followed by
 the latest loss and the locations of the playable model and results file.
 Fixed evaluation and training share the configured Top-K pool sizes (by default,
 2, 4, 6, 8, and 10). Fixed evaluation rotates its own tier roster and turns off
-epsilon, the extra chance to choose a random move.
+epsilon, the extra chance to choose a random move. For Swap Office, both use
+the same current AI filter. Results from before that filter are not a direct
+comparison of model strength.
 
 New training and evaluation use current game rules, including optional bonus
 markers after paid actions and corrected Britannia permissions and scoring.
@@ -599,7 +601,7 @@ The roster is reshuffled across seats for each training game. Fixed evaluation
 uses tiers 1/3/5 for three players, 1/2/4/5 for four, and all five tiers for
 five players.
 
-An epsilon choice is uniform across every legal interaction. Otherwise, the tier's
+An epsilon choice is uniform across the available policy choices. Otherwise, the tier's
 Top-K semantic choices are sampled by model rank with normalized `1 / sqrt(rank)`
 weights. For normal piece
 placement and Move placement, equivalent empty posts on one non-maritime route are
@@ -609,8 +611,10 @@ the result to the whole equivalent group. Matching pieces on one non-maritime
 route are likewise one pickup or displacement-target choice. Different owners,
 piece shapes, displacement replacement shapes, maritime posts, and finish
 controls remain distinct. The engine's legal-action mask and 768 action numbers
-are unchanged. Move 3 uses the same grouping for matching opponent pieces and
-for equivalent destination posts.
+are unchanged. AI Swap choices normally move the acting player’s office to the
+right. Humans and raw reviews still have all legal choices. If a Swap is already
+pending and only a leftward choice is legal, the AI can finish it. Move 3 uses
+the same grouping for matching opponent pieces and equivalent destination posts.
 Tier 5 explores more broadly than the stronger tiers without choosing uniformly
 from every legal interaction.
 After a staged workflow begins, follow-up interactions use bounded exploration

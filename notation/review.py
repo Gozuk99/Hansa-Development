@@ -2,7 +2,12 @@
 
 from drawing.action_ui import action_label
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_groups import group_mean_scores, rank_group_positions, unmasked_action_groups
+from game.action_groups import (
+    ai_swap_office_indices,
+    group_mean_scores,
+    rank_group_positions,
+    unmasked_action_groups,
+)
 from game.structured_actions import ControlInteraction, PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from notation.setup import board_addresses
@@ -65,13 +70,13 @@ def choice_label(result, index):
 
 
 def suggestions(game, model, count):
-    """Rank the acting seat's legal next interactions without selecting or applying one."""
-    ranked, _ = ranked_action_values(game, model)
+    """Rank the acting seat's current AI choices without selecting or applying one."""
+    ranked, _ = ranked_action_values(game, model, use_ai_policy=True)
     return ranked[:count]
 
 
-def ranked_action_values(game, model, *, observation=None):
-    """Return ranked semantic choices and their raw per-index Q values from one pass."""
+def ranked_action_values(game, model, *, observation=None, use_ai_policy=False):
+    """Rank choices while leaving diagnostics unfiltered by default."""
     import torch
 
     if game.game_end:
@@ -81,6 +86,8 @@ def ranked_action_values(game, model, *, observation=None):
 
         observation = ObservationEncoder().build(game)
     legal = tuple(observation.legal_action_mask.nonzero().flatten().tolist())
+    if use_ai_policy:
+        legal = ai_swap_office_indices(game, legal)
     groups = unmasked_action_groups(game, legal)
     with torch.inference_mode():
         scores = model.forward_q(observation.features.float().unsqueeze(0))[0].tolist()

@@ -1,6 +1,7 @@
 import random
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tests.action_helpers import legal_action_mask, occupy_route
 from unittest.mock import Mock, patch
@@ -34,6 +35,7 @@ from game.action_schema import (
 )
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
+from game.persistence import load_game, save_game
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
@@ -663,6 +665,83 @@ class DrawingTests(unittest.TestCase):
         )
         self.assertEqual(window.rng.getstate(), rng_state)
         self.assertIsNone(game.ai_model)
+
+    def test_swap_policy_leaves_human_buttons_and_resumes_mandatory_swap(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        game = GameConfiguration(map_num=1, seed=124).create_game()
+        actor, rival = game.players[:2]
+        city = next(city for city in game.selected_map.cities if len(city.offices) >= 3)
+        for office, owner in zip(city.offices, (rival, actor, rival)):
+            stock = f"general_stock_{office.shape}s"
+            if not getattr(owner, stock):
+                stock = f"personal_supply_{office.shape}s"
+            setattr(owner, stock, getattr(owner, stock) - 1)
+            office.controller = owner
+            office.owner_piece_shape = office.shape
+        game.current_full_cities_count = sum(
+            city.city_is_full() for city in game.selected_map.cities
+        )
+        actor.bonus_markers.append(BonusMarker("SwapOffice", owner=actor))
+        game.selected_map.bonus_marker_pool.remove("SwapOffice")
+
+        window = GameWindow(game)
+        self.addCleanup(window.live_rollouts.close)
+        panel = pygame.Rect(game.selected_map.map_width + 810, 10, 280, 488)
+        legal = window.legal_actions()
+        self.assertIn(592, window._model_actions(legal))
+        window.draw_context_choices(panel, legal)
+        window._apply_action(window.action_for_click(window.choice_rects[592].center, 1, legal))
+        legal = window.legal_actions()
+        left, right = legal
+        self.assertIn("Swap offices 1/2", action_label(left, game))
+        self.assertIn("Swap offices 2/3", action_label(right, game))
+        window.draw_context_choices(panel, legal)
+        self.assertEqual(window.action_for_click(window.choice_rects[left].center, 1, legal), left)
+        self.assertEqual(
+            window.action_for_click(window.choice_rects[right].center, 1, legal), right
+        )
+
+        def rank(_, choices):
+            return [(index, 100.0 if index == left else 0.0) for index in choices]
+
+        window.suggestion_model = game.ai_model = object()
+        with patch.object(window, "_rank_legal_actions", side_effect=rank):
+            window.suggest_move(legal)
+            self.assertTrue(any("Swap offices 2/3" in line for line in window.suggestion))
+            self.assertFalse(any("Swap offices 1/2" in line for line in window.suggestion))
+            actor.control = PlayerControl.HARD
+            self.assertEqual(window.choose_ai_action(legal), right)
+            actor.control = PlayerControl.HUMAN
+
+        # Reopen a previously committed save where only the leftward option remains.
+        last = city.offices[2]
+        stock = f"general_stock_{last.owner_piece_shape}s"
+        setattr(rival, stock, getattr(rival, stock) + 1)
+        last.controller = last.owner_piece_shape = None
+        game.current_full_cities_count = sum(
+            city.city_is_full() for city in game.selected_map.cities
+        )
+        game.ai_model = None
+        with TemporaryDirectory() as directory:
+            restored = load_game(save_game(game, Path(directory) / "pending-swap.hansa"))
+        self.assertTrue(restored.waiting_for_bm_swap_office)
+        resumed = GameWindow(restored)
+        self.addCleanup(resumed.live_rollouts.close)
+        legal = resumed.legal_actions()
+        self.assertEqual(legal, [left])
+        self.assertEqual(resumed._model_actions(legal), legal)
+        resumed.game.current_player.control = PlayerControl.HARD
+        resumed.game.ai_model = object()
+        with patch.object(resumed, "_rank_legal_actions", side_effect=rank):
+            self.assertEqual(resumed.choose_ai_action(legal), left)
+        resumed.game.current_player.control = PlayerControl.HUMAN
+        resumed.draw_context_choices(panel, legal)
+        self.assertEqual(
+            resumed.action_for_click(resumed.choice_rects[left].center, 1, legal), left
+        )
+        resumed._apply_action(left)
+        self.assertFalse(restored.waiting_for_bm_swap_office)
 
     def test_suggested_office_names_the_route_only_when_ambiguous(self):
         game = GameConfiguration(map_num=2, seed=124).create_game()
