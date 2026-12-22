@@ -173,6 +173,23 @@ def verify_focused_policy(start, config):
     return replace(start, proof=tuple(verified_primary))
 
 
+def _generate_verified_focused_start(slot, seed, config, *, final_retry=False):
+    move_profile = _PROFILE_BY_NAME[("mid", "late", "end")[slot.occurrence % 3]]
+    # Each Move generator call uses 32 attempts spaced by 1,000,003.
+    # Keep existing successful starts unchanged, but on the final retry search
+    # eight additional nonoverlapping blocks in the reserved seed window.
+    blocks = 9 if final_retry and slot.family == "move_to_claim" else 1
+    for block in range(blocks):
+        try:
+            start = generate_focused_start(
+                slot, seed + block * 32 * 1_000_003, move_profile=move_profile
+            )
+            return verify_focused_policy(start, config)
+        except StateGenerationError:
+            if block == blocks - 1:
+                raise
+
+
 class FocusedCurriculumRunner(BalancedCurriculumRunner):
     """Use the existing full-game collector/optimizer/evaluation for every start."""
 
@@ -279,9 +296,9 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
             return descriptor
 
         with redirect_stdout(StringIO()):
-            move_profile = _PROFILE_BY_NAME[("mid", "late", "end")[slot.occurrence % 3]]
-            start = generate_focused_start(slot, setup_seed, move_profile=move_profile)
-            start = verify_focused_policy(start, self.trainer.config)
+            start = _generate_verified_focused_start(
+                slot, setup_seed, self.trainer.config, final_retry=retry == self.config.retry_limit
+            )
         game = start.game
         self._verify_seed_window(setup_seed, game.seed)
         self._verify_origin(game.map_num, len(game.players), game.seed)
