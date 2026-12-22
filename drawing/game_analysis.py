@@ -39,7 +39,6 @@ _OPTIONS = (
         "Analysis",
         (
             ("displacements", "Displacements"),
-            ("displacement_players", "Displacements by player"),
             ("claims", "Route claims"),
             ("winner_cities", "Winner city control"),
             ("winner_first_routes", "Winner first route action"),
@@ -50,6 +49,7 @@ _OPTIONS = (
             ("prestige_claims", "Extra VP claims"),
             ("route_arrivals", "Route piece arrivals"),
             ("upgrade_progression", "Upgrade progression"),
+            ("displacement_players", "Displacements by player"),
         ),
     ),
 )
