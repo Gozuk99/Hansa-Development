@@ -82,6 +82,9 @@ or open a file, then choose **Review board**. Leave the turn blank for the
 latest position, or enter a turn number (0 for setup). For mission games use
 **Mission IDs JSON** to select the same mapping as the CLI.
 
+Opening an app recording from `played_games` uses its verified stored rules.
+Paste, edit, or open a portable copy to review under normal importer rules.
+
 - Left / Right: step by recorded turn. Home / End: setup / latest.
 - `[` / `]`: step through the selected turn's recorded HTN items, including
   grouped responses. Item 0 shows the board at the start of that turn.
@@ -151,19 +154,20 @@ or winner tests. Their upload license accompanies the fixtures.
 ### Game Analysis
 
 Choose **Game Analysis** from the New Game menu and select a local HTN folder.
-Choose **Single recording** instead to open one original HTN directly and see its final cities.
-This opens a separate read-only window. A Standard scan allows up to 30 HTN
-files; choose Extended to allow up to 120. An ordinary folder reads only its
-own HTN files. To analyze the app's saved games together, choose the
-`played_games` folder and confirm the scan size. Only the known map and
-player-count folders are scanned, not deeper subfolders. Canonical app archives
+A Standard folder scan allows up to 30 HTN files; choose Extended to allow up
+to 120. An ordinary folder reads only its own HTN files. To analyze the app's
+saved games together, choose `played_games` and confirm the scan size. Only the
+known map and player-count folders are scanned, not deeper subfolders. App archives
 use their paired JSON files to verify the recording and replay rules.
-Cancel waits for the current replay and
-does not show partial results.
+Cancel waits for the current replay and does not show partial results.
 
-The heat map starts with **Displacements**. **Actions by player** shows each
-seat's Income, Move, ordinary placements, route claims, upgrades, paid actions,
-turns taken and displacements initiated and received. One matching game gives
+Folder analysis starts with **Displacements**. Choose **Single recording**
+instead to open one original HTN directly at **Final cities by player**,
+without choosing a scan size. Both views are read-only.
+
+**Actions by player** shows each seat's Income, Move, ordinary placements,
+route claims, upgrades, paid actions, turns taken and displacements initiated
+and received. One matching game gives
 event counts; multiple give per-game averages over verified facts. Income and
 Move count paid actions only, not bonus-marker effects or individual pickups.
 A claim can also earn an upgrade; response placements do not add displacements.
