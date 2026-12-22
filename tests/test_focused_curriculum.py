@@ -15,6 +15,7 @@ from tools.generate_move_claim_early import board_fingerprint
 from training.balanced_curriculum import BalancedCurriculumRunner, _PROFILE_BY_NAME
 from training.focused_curriculum import (
     FocusedCurriculumRunner,
+    _generate_verified_focused_start,
     _useful_focused_claim,
     verify_focused_policy,
 )
@@ -25,6 +26,59 @@ from training.targeted_state_generator import StateGenerationError
 
 
 class FocusedCurriculumTests(unittest.TestCase):
+    def test_final_move_retry_searches_bounded_extra_seed_blocks(self):
+        # Synthetic Batch 6 game 70: actual 5-player Britannia Book4 End
+        # setup can fail all 32 original attempts. Preserve the earlier path.
+        slot = focused_slot(124, 2569)
+        seed = focused_seed(451261, 5, 5)
+        config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(StateGenerationError):
+                _generate_verified_focused_start(slot, seed, config)
+            start = _generate_verified_focused_start(slot, seed, config, final_retry=True)
+        self.assertEqual(start.label, "move_to_claim_book4")
+        self.assertEqual(start.stage, "end")
+        self.assertEqual(len(start.game.current_player.holding_pieces), 4)
+        self.assertGreaterEqual(start.game.seed, seed + 32 * 1_000_003)
+        self.assertLess(start.game.seed, seed + FOCUSED_SEED_WINDOW)
+        self.assertTrue(all(16 <= player.score <= 17 for player in start.game.players))
+        scores = start.game.projected_scores()
+        self.assertLessEqual(max(scores) - min(scores), 3)
+        validate_loaded_game(start.game)
+        self.assertEqual(verify_focused_policy(start, config).proof, start.proof)
+
+    def test_final_move_fallback_preserves_success_and_rejects_exhaustion(self):
+        slot = focused_slot(124, 2569)
+        seed = focused_seed(451261, 0, 5)
+        config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
+        module = "training.focused_curriculum"
+        sentinel = object()
+        with (
+            patch(f"{module}.generate_focused_start", return_value=sentinel) as generate,
+            patch(f"{module}.verify_focused_policy", return_value=sentinel),
+        ):
+            self.assertIs(
+                _generate_verified_focused_start(slot, seed, config, final_retry=True), sentinel
+            )
+            self.assertEqual(generate.call_count, 1)
+        with (
+            patch(f"{module}.generate_focused_start", return_value=sentinel) as generate,
+            patch(
+                f"{module}.verify_focused_policy",
+                side_effect=StateGenerationError("no useful Claim"),
+            ),
+        ):
+            with self.assertRaisesRegex(StateGenerationError, "no useful Claim"):
+                _generate_verified_focused_start(slot, seed, config)
+            self.assertEqual(generate.call_count, 1)
+            generate.reset_mock()
+            with self.assertRaisesRegex(StateGenerationError, "no useful Claim"):
+                _generate_verified_focused_start(slot, seed, config, final_retry=True)
+            self.assertEqual(
+                [c.args[1] for c in generate.call_args_list],
+                [seed + n * 32 * 1_000_003 for n in range(9)],
+            )
+
     def test_generated_families_are_visible_under_live_training_policy(self):
         cases = (
             (1, 3, "early_upgrade", 0),
