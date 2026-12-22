@@ -2,7 +2,7 @@ import contextlib
 import io
 import unittest
 
-from tests.action_helpers import legal_action_mask
+from tests.action_helpers import legal_action_mask, occupy_route
 from tests.test_britannia_place_two import _occupy
 
 from drawing.game_window import GameWindow
@@ -50,16 +50,6 @@ def route_upgrade_index(game, route, city, upgrade_index=0):
     route_index = game.selected_map.routes.index(route)
     city_index = route.cities.index(city)
     return 256 + MAX_ROUTES * 3 + route_index * 4 + city_index * 2 + upgrade_index
-
-
-def occupy_route(player, route, shapes=None):
-    shapes = shapes or ["square"] * len(route.posts)
-    for post, shape in zip(route.posts, shapes):
-        post.claim(player, shape)
-        if shape == "square":
-            player.personal_supply_squares -= 1
-        else:
-            player.personal_supply_circles -= 1
 
 
 class CoreActionTests(unittest.TestCase):

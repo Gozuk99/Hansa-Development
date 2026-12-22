@@ -2,7 +2,7 @@ import contextlib
 import io
 import unittest
 
-from tests.action_helpers import legal_action_mask
+from tests.action_helpers import MAX_POSTS as MAX_POSTS, legal_action_mask, post_index
 
 from game.game_actions import handle_bonus_marker
 from game.game_runner import create_headless_game
@@ -11,7 +11,6 @@ from map_data.map_attributes import BonusMarker
 from map_data.constants import DARK_GREEN
 
 
-MAX_POSTS = 121
 ROUTE_ACTION_START = 256
 ROUTE_OFFICE_OFFSET = 40
 ROUTE_UPGRADE_OFFSET = 120
@@ -19,16 +18,6 @@ INCOME_ACTION_START = 576
 BM_CITY_ACTION_START = 656
 END_CONTEXT_ACTION = 736
 PLACE_ADJACENT_ACTION = 600
-
-
-def post_index(game, target, shape="square"):
-    index = 0
-    for route in game.selected_map.routes:
-        for post in route.posts:
-            if post is target:
-                return index + (MAX_POSTS if shape == "circle" else 0)
-            index += 1
-    raise AssertionError("Post is not on the map")
 
 
 def occupy_route(player, route, shapes=None):

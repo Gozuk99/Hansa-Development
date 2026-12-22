@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from tests.action_helpers import legal_action_mask
+from tests.action_helpers import MAX_POSTS as MAX_POSTS, legal_action_mask, occupy_route, post_index
 
 from ai.observation_encoder import ObservationEncoder
 from game.game_runner import create_headless_game
@@ -12,33 +12,12 @@ from game.invariants import GameInvariantError, validate_game
 from map_data.map_attributes import BonusMarker
 
 
-MAX_POSTS = 121
 BM_ACTION_START = 592
 BM_CITY_ACTION_START = 656
 BM_UPGRADE_ACTION_START = 720
 END_CONTEXT_ACTION = 736
 PLACE_ADJACENT_ACTION = 600
 ADDITIONAL_CHOICE_START = 376
-
-
-def post_index(game, target, shape="square"):
-    index = 0
-    for route in game.selected_map.routes:
-        for post in route.posts:
-            if post is target:
-                return index + (MAX_POSTS if shape == "circle" else 0)
-            index += 1
-    raise AssertionError("Post is not on the map")
-
-
-def occupy_route(player, route, shapes=None):
-    shapes = shapes or ["square"] * len(route.posts)
-    for post, shape in zip(route.posts, shapes):
-        post.claim(player, shape)
-        if shape == "square":
-            player.personal_supply_squares -= 1
-        else:
-            player.personal_supply_circles -= 1
 
 
 class StandardBonusMarkerTests(unittest.TestCase):
