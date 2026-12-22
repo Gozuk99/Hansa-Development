@@ -85,6 +85,14 @@ class CompletedGame:
     final_offices_by_seat: tuple[int, ...] | None = None
     final_controlled_cities_by_seat: tuple[int, ...] | None = None
     end_trigger_seat: int | None = None
+    final_score_breakdowns_by_seat: tuple[tuple[tuple[str, int], ...], ...] | None = None
+    largest_network_sizes_by_seat: tuple[int | None, ...] | None = None
+    final_keys_by_seat: tuple[int, ...] | None = None
+    # Zero-based final track positions, in UPGRADE_ABILITIES order per HTN seat.
+    final_ability_steps_by_seat: tuple[tuple[int, ...], ...] | None = None
+    # City code and office count; a city can have multiple offices for a seat.
+    final_office_cities_by_seat: tuple[tuple[tuple[str, int], ...], ...] | None = None
+    final_controlled_city_codes_by_seat: tuple[tuple[str, ...], ...] | None = None
 
     @property
     def player_marker_counts(self):
@@ -270,11 +278,59 @@ class MarkerAcquisitionStats:
 
 
 @dataclass(frozen=True)
+class OutcomeMean:
+    mean: float | None
+    count: int
+
+
+@dataclass(frozen=True)
+class OutcomeComparison:
+    matching_games: int
+    unknown_winner_games: int
+    winner_seats: int
+    other_seats: int
+    metrics: tuple[tuple[OutcomeMean, OutcomeMean], ...]  # Winners, others.
+
+
+@dataclass(frozen=True)
 class GameArchive:
     games: tuple[CompletedGame, ...]
     unfinished: int
     excluded: int
     duplicates: int
+
+    def compare_player_outcomes(self, query: GameFilter, measure_rows, *, metric_count: int):
+        """Average each known numeric metric over matching player-games by official result."""
+        matching = unknown = 0
+        sizes = [0, 0]
+        totals = [[0] * metric_count for _ in sizes]
+        counts = [[0] * metric_count for _ in sizes]
+        for game in self.games:
+            if not query.matches(game):
+                continue
+            matching += 1
+            if not game.winner_seats:
+                unknown += 1
+                continue
+            for seat, row in zip(range(1, game.player_count + 1), measure_rows(game), strict=True):
+                group = 0 if seat in game.winner_seats else 1
+                sizes[group] += 1
+                for metric, value in zip(range(metric_count), row, strict=True):
+                    if value is not None:
+                        totals[group][metric] += value
+                        counts[group][metric] += 1
+
+        def summarize(group, metric):
+            count = counts[group][metric]
+            return OutcomeMean(totals[group][metric] / count if count else None, count)
+
+        return OutcomeComparison(
+            matching,
+            unknown,
+            sizes[0],
+            sizes[1],
+            tuple((summarize(0, metric), summarize(1, metric)) for metric in range(metric_count)),
+        )
 
     def route_arrival_activity(self, query: GameFilter):
         """Count actual successful post entries, regardless of the owning player."""
@@ -586,19 +642,20 @@ class _BoardObservations:
         if not self._observed_item:
             return {}
         game = result.game
-        final_offices = Counter()
-        final_controllers = Counter()
+        final_offices = {player: Counter() for player in game.players}
+        final_controllers = {player: [] for player in game.players}
         final_occupied = set()
         controls_verified = True
         for city in game.selected_map.cities:
+            code = city_code(city)
             for office in city.offices:
                 if office.controller is not None:
                     final_occupied.add(office)
-                    final_offices[office.controller] += 1
+                    final_offices[office.controller][code] += 1
             controller = city.determine_controller()
             controls_verified &= controller is self._controllers.get(city)
             if controller is not None:
-                final_controllers[controller] += 1
+                final_controllers[controller].append(code)
         players = tuple(
             player
             for _, player in sorted(
@@ -606,6 +663,23 @@ class _BoardObservations:
             )
         )
         seats = range(1, len(players) + 1)
+        breakdowns = tuple(tuple(player.final_score_breakdown.items()) for player in players)
+        scores_verified = all(
+            breakdown and sum(points for _, points in breakdown) == player.final_score
+            for player, breakdown in zip(players, breakdowns, strict=True)
+        )
+        networks = []
+        for player in players:
+            points = player.final_score_breakdown.get("Largest Network Points")
+            networks.append(
+                points // player.keys
+                if scores_verified
+                and points is not None
+                and points >= 0
+                and player.keys > 0
+                and not points % player.keys
+                else None
+            )
         return dict(
             pieces_relocated_by_seat=tuple(self._relocations[seat] for seat in seats),
             bonus_pieces_relocated_by_seat=tuple(self._bonus_relocations[seat] for seat in seats),
@@ -617,8 +691,18 @@ class _BoardObservations:
             city_controls_acquired_by_seat=(
                 tuple(self._controls_acquired[p] for p in players) if controls_verified else None
             ),
-            final_offices_by_seat=tuple(final_offices[p] for p in players),
-            final_controlled_cities_by_seat=tuple(final_controllers[p] for p in players),
+            final_offices_by_seat=tuple(final_offices[p].total() for p in players),
+            final_controlled_cities_by_seat=tuple(len(final_controllers[p]) for p in players),
+            final_score_breakdowns_by_seat=breakdowns if scores_verified else None,
+            largest_network_sizes_by_seat=tuple(networks) if scores_verified else None,
+            final_keys_by_seat=tuple(p.keys for p in players),
+            final_ability_steps_by_seat=tuple(_track_steps(p) for p in players),
+            final_office_cities_by_seat=tuple(
+                tuple(sorted(final_offices[p].items())) for p in players
+            ),
+            final_controlled_city_codes_by_seat=tuple(
+                tuple(sorted(final_controllers[p])) for p in players
+            ),
             end_trigger_seat=self._end_trigger_seat,
         )
 

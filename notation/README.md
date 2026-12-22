@@ -207,6 +207,14 @@ Paid and bonus Moves count distinct pieces whose final post changed, not
 pickups or returns to the starting post. Game-end triggers are verified from
 the claim that started the end, not inferred from the last turn; n/a means
 unverified.
+**Final scores by player** separates final victory points by scoring category,
+with largest network size, Keys multiplier and final ability tracks. For multiple
+games, track levels are averaged rather than colors or capacities. Score details
+come from the verified replay's own rules, including historical scoring.
+**Winners vs other players** compares averages per player-game, counting all
+official co-winners. Each average shows how many verified player-games
+contributed; unknown values and games with unverified winners are excluded.
+These comparisons are descriptive, not evidence that an action causes wins.
 Choose a map analysis layer to return to the map.
 **Tile acquisition** shows each Favour tile's offered-game count, bought-game
 count, and buy percentage among games where it was offered. First counts games
