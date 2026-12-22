@@ -97,6 +97,9 @@ def _useful_focused_claim(game, action):
 
 def verify_focused_policy(start, config):
     """Return a policy-visible witness that proves a genuinely useful claim."""
+    merchant_focus = start.label.startswith("merchant_office_")
+    if merchant_focus and (len(start.proof) != 1 or len(start.alternate_proof) != 1):
+        raise StateGenerationError("Merchant focus requires two direct office claims")
     verified_primary = []
     for trace_number, trace in enumerate((start.proof, start.alternate_proof)):
         if not trace:
@@ -138,7 +141,7 @@ def verify_focused_policy(start, config):
                 if not isinstance(target, RouteInteraction):
                     raise StateGenerationError("Focused primary witness must finish with a Claim")
                 choices = (target,)
-                if not start.label.startswith("upgrade_"):
+                if not start.label.startswith(("upgrade_", "merchant_office_")):
                     choices += tuple(
                         action
                         for action in game.get_legal_actions()
@@ -165,7 +168,29 @@ def verify_focused_policy(start, config):
                 action = DEFAULT_ACTION_CODEC.decode(index)
                 if isinstance(action, PostInteraction):
                     placement_begun |= not game.post_context(action.post_slot)[1].is_owned()
+            office = None
+            if merchant_focus:
+                action = DEFAULT_ACTION_CODEC.decode(index)
+                shape = "circle" if trace_number == 0 else "square"
+                if not isinstance(action, RouteInteraction) or action.interaction_slot not in (
+                    1,
+                    2,
+                ):
+                    raise StateGenerationError("Merchant focus must claim an ordinary office")
+                city = game.selected_map.routes[action.route_slot].cities[
+                    action.interaction_slot - 1
+                ]
+                office = next(
+                    (candidate for candidate in city.offices if candidate.is_open()), None
+                )
+                if office is None or office.shape != shape:
+                    raise StateGenerationError("Merchant focus targets the wrong office shape")
+                actor = game.current_player
             game.apply_ai_action(index)
+            if office is not None and (
+                office.controller is not actor or office.owner_piece_shape != shape
+            ):
+                raise StateGenerationError("Merchant focus did not acquire the intended office")
             if trace_number == 0:
                 verified_primary.append(index)
     if not verified_primary:
