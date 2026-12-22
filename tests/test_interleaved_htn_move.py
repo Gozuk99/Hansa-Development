@@ -51,6 +51,7 @@ class InterleavedHTNMoveTests(unittest.TestCase):
         record = ReplayRecord(
             1, 3, 124, (*trace, DEFAULT_ACTION_CODEC.encode(claim)), **rules_of(game)
         )
+        observed = []
         with (
             patch("notation.export_base.create_headless_game", return_value=deepcopy(initial)),
             patch(
@@ -59,7 +60,8 @@ class InterleavedHTNMoveTests(unittest.TestCase):
             ),
         ):
             text = export_base_game(record)
-            imported = replay(parse(text)).game
+            imported = replay(parse(text), on_route_move=lambda *event: observed.append(event)).game
+        self.assertEqual(observed, [(1, 3, "M")])
         self.assertIn(f"M {a}>{x} {b}>{y} {c}>{z}", text)
         self.assertEqual(_public_outcome(actual.game), _public_outcome(imported))
 
@@ -69,6 +71,38 @@ class InterleavedHTNMoveTests(unittest.TestCase):
         self.play(actual, (a, b, x, x, y, z))
         with self.assertRaisesRegex(HTNError, "pickup and destination posts overlap"):
             _move_item((a, b, x), (x, y, z), interleaved=True)
+
+    def test_relocation_counts_original_pieces_and_rotates_actor_seat(self):
+        record, _ = play_supported_match()
+        headers = {**parse(export_base_game(record)).headers, "StartSeat": "3"}
+        observed = []
+        translator = _Translator(headers, None, on_route_move=lambda *event: observed.append(event))
+        player = translator.game.current_player
+        player.perform_upgrade("Book")
+        a, b, _, x, y, _ = self.addresses(translator)
+        for address in (a, b):
+            translator.post(address).claim(player, "square")
+            player.general_stock_squares -= 1
+
+        translator.move((f"{a}<>{b}",))
+        self.assertEqual(observed, [(3, 2, "M")])
+        with self.assertRaisesRegex(HTNError, "Invalid Move source or destination"):
+            translator.move((f"{a}>{b}",))
+        self.assertEqual(len(observed), 1)
+        translator.move((f"{a}>{x}", f"{x}>{a}"))
+        self.assertEqual(observed[-1], (3, 0, "M"))
+        self.assertEqual(len(observed), 2)
+        validate_game(translator.game)
+
+        # Following the same piece across two steps still moves only one.
+        alternate = _Translator(headers, None, on_route_move=lambda *event: observed.append(event))
+        actor = alternate.game.current_player
+        alternate.post(a).claim(actor, "square")
+        actor.general_stock_squares -= 1
+        alternate.move((f"{a}>{x}", f"{x}>{y}"))
+        self.assertEqual(observed[-1], (3, 1, "M"))
+        self.assertIs(alternate.post(y).owner, actor)
+        validate_game(alternate.game)
 
     @staticmethod
     def addresses(translator):

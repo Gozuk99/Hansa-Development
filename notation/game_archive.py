@@ -78,6 +78,13 @@ class CompletedGame:
     human_seats: tuple[int, ...] | None = None
     # One (activated, unused) pair per HTN seat; None means unavailable.
     marker_uses_by_seat: tuple[tuple[int | None, int], ...] | None = None
+    pieces_relocated_by_seat: tuple[int, ...] | None = None
+    bonus_pieces_relocated_by_seat: tuple[int, ...] | None = None
+    offices_established_by_seat: tuple[int, ...] | None = None
+    city_controls_acquired_by_seat: tuple[int, ...] | None = None
+    final_offices_by_seat: tuple[int, ...] | None = None
+    final_controlled_cities_by_seat: tuple[int, ...] | None = None
+    end_trigger_seat: int | None = None
 
     @property
     def player_marker_counts(self):
@@ -112,18 +119,29 @@ class CompletedGame:
         return "human-only" if len(self.human_seats) == self.player_count else "mixed"
 
     @property
+    def upgrades_by_ability(self):
+        """Count verified track advances by HTN seat and UPGRADE_ABILITIES order."""
+        if self.upgrade_steps is None:
+            return None
+        counts = Counter((seat, ability) for seat, _, _, ability, _ in self.upgrade_steps)
+        return tuple(
+            tuple(counts[seat, ability] for ability in UPGRADE_ABILITIES)
+            for seat in range(1, self.player_count + 1)
+        )
+
+    @property
     def player_action_counts(self):
         """One verified summary row per HTN seat, with independent missing facts."""
         claims = Counter()
         for seat, _, count in self.claims_by_seat:
             claims[seat] += count
-        upgrades = Counter(step[0] for step in self.upgrade_steps or ())
+        upgrades = self.upgrades_by_ability
         recorded = self.recorded_actions_by_seat
         return tuple(
             replace(
                 recorded[seat - 1] if recorded is not None else PlayerActionCounts(),
                 route_claims=claims[seat] if recorded is not None or self.claims_by_seat else None,
-                upgrades=upgrades[seat] if self.upgrade_steps is not None else None,
+                upgrades=sum(upgrades[seat - 1]) if upgrades is not None else None,
             )
             for seat in range(1, self.player_count + 1)
         )
@@ -523,6 +541,88 @@ def _observe_marker_acquisitions(game, item, start_seat, seen, acquisitions):
             acquisitions.append((item.seat, item.turn, parts[1], marker.type))
 
 
+class _BoardObservations:
+    """Track board changes that cannot be recovered from final inventories alone."""
+
+    def __init__(self):
+        self._seen_offices = set()
+        self._controllers = {}
+        self._offices_established = Counter()
+        self._controls_acquired = Counter()
+        self._relocations = Counter()
+        self._bonus_relocations = Counter()
+        self._observed_item = False
+        self._trigger_observed = False
+        self._end_trigger_seat = None
+
+    def after_item(self, game, item):
+        self._observed_item = True
+        text = item.text
+        if text.startswith("B EX") or (text.startswith("C ") and (" >" in text or " +GC[" in text)):
+            # Standard archive replays start with empty offices. A swap can
+            # change city control but cannot add an established office.
+            for city in game.selected_map.cities:
+                for office in city.offices:
+                    owner = office.controller
+                    if owner is not None and office not in self._seen_offices:
+                        self._seen_offices.add(office)
+                        self._offices_established[owner] += 1
+                controller = city.determine_controller()
+                if controller is not None and controller is not self._controllers.get(city):
+                    self._controls_acquired[controller] += 1
+                self._controllers[city] = controller
+        if not self._trigger_observed and (
+            game.game_end or game.game_end_pending_immediate_resolution
+        ):
+            self._trigger_observed = True
+            if text.startswith("C "):
+                self._end_trigger_seat = item.seat
+
+    def route_move(self, seat, count, kind):
+        counts = self._relocations if kind == "M" else self._bonus_relocations
+        counts[seat] += count
+
+    def completed(self, result):
+        if not self._observed_item:
+            return {}
+        game = result.game
+        final_offices = Counter()
+        final_controllers = Counter()
+        final_occupied = set()
+        controls_verified = True
+        for city in game.selected_map.cities:
+            for office in city.offices:
+                if office.controller is not None:
+                    final_occupied.add(office)
+                    final_offices[office.controller] += 1
+            controller = city.determine_controller()
+            controls_verified &= controller is self._controllers.get(city)
+            if controller is not None:
+                final_controllers[controller] += 1
+        players = tuple(
+            player
+            for _, player in sorted(
+                (result.seat(index), player) for index, player in enumerate(game.players)
+            )
+        )
+        seats = range(1, len(players) + 1)
+        return dict(
+            pieces_relocated_by_seat=tuple(self._relocations[seat] for seat in seats),
+            bonus_pieces_relocated_by_seat=tuple(self._bonus_relocations[seat] for seat in seats),
+            offices_established_by_seat=(
+                tuple(self._offices_established[p] for p in players)
+                if final_occupied == self._seen_offices
+                else None
+            ),
+            city_controls_acquired_by_seat=(
+                tuple(self._controls_acquired[p] for p in players) if controls_verified else None
+            ),
+            final_offices_by_seat=tuple(final_offices[p] for p in players),
+            final_controlled_cities_by_seat=tuple(final_controllers[p] for p in players),
+            end_trigger_seat=self._end_trigger_seat,
+        )
+
+
 def _completed_facts(
     record,
     result,
@@ -532,6 +632,7 @@ def _completed_facts(
     route_arrivals=None,
     upgrade_steps=None,
     displacements_received=None,
+    board_observations=None,
 ):
     game = result.game
     displacements = Counter()
@@ -683,6 +784,7 @@ def _completed_facts(
             if first_upgrades is not None and len(first_upgrades) == len(game.players)
             else None
         ),
+        **(board_observations.completed(result) if board_observations is not None else {}),
     )
 
 
@@ -851,10 +953,12 @@ def read_game_archive(
             seen_markers = set()
             start_seat = record.headers.get("StartSeat", "1")
             item_number = 0
+            board_observations = _BoardObservations()
 
             def observe(game, item):
                 nonlocal item_number
                 item_number += 1
+                board_observations.after_item(game, item)
                 _observe_upgrade_steps(
                     game,
                     item,
@@ -879,6 +983,7 @@ def read_game_archive(
                 after_item=observe,
                 on_post_entry=arrival,
                 on_displacement=displacement,
+                on_route_move=board_observations.route_move,
                 **replay_rules,
             )
             key = (
@@ -912,6 +1017,7 @@ def read_game_archive(
                     result,
                     first_upgrades=first_upgrades,
                     displacements_received=displacements_received,
+                    board_observations=board_observations,
                     route_arrivals=route_arrivals if previous_steps else None,
                     upgrade_steps=upgrade_steps if previous_steps else None,
                     marker_acquisitions=(

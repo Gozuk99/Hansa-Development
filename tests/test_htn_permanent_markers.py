@@ -224,6 +224,7 @@ class PermanentMarkerExportTests(TestCase):
                 else:
                     self.assertIn(suffix, text)
                 arrivals = []
+                movements = []
                 observed = []
 
                 def check_arrivals(_game, item):
@@ -236,7 +237,14 @@ class PermanentMarkerExportTests(TestCase):
                     **rules_of(trace),
                     after_item=check_arrivals,
                     on_post_entry=lambda *event: arrivals.append(event),
+                    on_route_move=lambda *event: movements.append(event),
                 ).game
+                free_moves = [event for event in movements if event[2] != "M"]
+                expected_move = {
+                    ("MoveAny2", 125): [(1, 2, "M2")],
+                    ("MoveAny2", 142): [(1, 1, "M2")],
+                }
+                self.assertEqual(free_moves, expected_move.get((kind, seed), []))
                 expected_posts = {
                     ("ClaimGreenCity", 124): (),
                     ("Place2TradesmenFromRoute", 124): ("LUB-WIS.1", "LUB-WIS.2"),
