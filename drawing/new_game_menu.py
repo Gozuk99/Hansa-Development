@@ -464,7 +464,7 @@ class NewGameMenu:
             self._show_game_answer()
             self.draw()
             painted_layout = self._optional_layout()
-            load_picker_closed = False
+            picker_closed = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     return None
@@ -472,8 +472,8 @@ class NewGameMenu:
                     continue  # A completed selection owns this batch of input.
                 if event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
-                if load_picker_closed:
-                    continue  # A native load dialog may leave stale menu clicks queued.
+                if picker_closed:
+                    continue  # A native picker may leave stale menu clicks queued.
                 if event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                         self._start()
@@ -498,9 +498,12 @@ class NewGameMenu:
                             )
                         elif event.button == 1:
                             action()
-                            load_picker_closed = action in (
+                            picker_closed = action in (
                                 self._load_saved_game,
                                 self._open_single_recording,
+                                self._open_game_analysis,
+                                self._import_htn,
+                                self._ask_about_games,
                             )
                         break
             self.clock.tick(30)
