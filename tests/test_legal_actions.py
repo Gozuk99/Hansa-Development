@@ -1,15 +1,20 @@
 import unittest
+from copy import deepcopy
 from unittest import mock
 
 from game import action_legality
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import SWAP_OFFICE_ACTIVATION_INDEX, ai_swap_office_indices
+from game.action_schema import city_pair_catalogue
 from game.action_legality import _MovePlacementFeasibility, _can_finish_move_after_placement
 from game.game_actions import InvalidActionError, get_adjacent_routes, refresh_displacement_targets
 from game.game_runner import create_headless_game, legal_action_indices
 from game.invariants import validate_game
+from game.loaded_state_validation import validate_loaded_game
 from map_data.constants import MAX_POSTS
 from game.structured_actions import (
     BonusMarkerInteraction,
+    CityInteraction,
     ControlInteraction,
     PlayerInteraction,
     PieceShape,
@@ -34,6 +39,75 @@ class LegalActionTests(unittest.TestCase):
         )
         if game.turn_phase != TurnPhase.GAME_OVER:
             self.assertTrue(actions)
+
+    def test_ai_swap_direction_keeps_human_choices_and_forced_saved_reply(self):
+        for map_num in (1, 2, 3):
+            for seats in (3, 4, 5):
+                with self.subTest(map_num=map_num, seats=seats):
+                    game = create_headless_game(map_num, seats, seed=124)
+                    actor, rival = game.players[:2]
+                    bad, good = [
+                        city
+                        for city in game.selected_map.cities
+                        if len(city.offices) >= 2 and city.offices[1].shape == "square"
+                    ][:2]
+
+                    def occupy(office, owner, shape):
+                        suffix = "circles" if shape == "circle" else "squares"
+                        key = next(
+                            f"{pool}_{suffix}"
+                            for pool in ("general_stock", "personal_supply")
+                            if getattr(owner, f"{pool}_{suffix}")
+                        )
+                        setattr(owner, key, getattr(owner, key) - 1)
+                        office.controller = owner
+                        office.owner_piece_shape = shape
+                        office.color = owner.color
+                        game.current_full_cities_count = sum(
+                            city.city_is_full() for city in game.selected_map.cities
+                        )
+
+                    occupy(bad.offices[0], rival, bad.offices[0].shape)
+                    occupy(bad.offices[1], actor, bad.offices[1].shape)
+                    game.selected_map.bonus_marker_pool.remove("SwapOffice")
+                    actor.bonus_markers.append(BonusMarker("SwapOffice", owner=actor))
+                    options = legal_action_indices(game)
+                    self.assertIn(SWAP_OFFICE_ACTIVATION_INDEX, options)
+                    self.assertEqual(
+                        ai_swap_office_indices(game, options),
+                        tuple(a for a in options if a != SWAP_OFFICE_ACTIVATION_INDEX),
+                    )
+                    self.assertEqual(legal_action_indices(game), options)
+                    validate_loaded_game(game)
+
+                    saved = deepcopy(game)
+                    saved.apply_ai_action(SWAP_OFFICE_ACTIVATION_INDEX)
+                    committed = legal_action_indices(saved)
+                    self.assertEqual(len(committed), 1)
+                    self.assertEqual(ai_swap_office_indices(saved, committed), committed)
+
+                    occupy(good.offices[0], actor, "circle")
+                    occupy(good.offices[1], rival, "square")
+                    options = legal_action_indices(game)
+                    self.assertIn(
+                        SWAP_OFFICE_ACTIVATION_INDEX, ai_swap_office_indices(game, options)
+                    )
+                    game.apply_ai_action(SWAP_OFFICE_ACTIVATION_INDEX)
+                    chosen = DEFAULT_ACTION_CODEC.encode(
+                        CityInteraction(
+                            city_pair_catalogue(game.selected_map.cities).index((good, (0, 1)))
+                        )
+                    )
+                    raw = legal_action_indices(game)
+                    self.assertEqual(len(raw), 2)
+                    self.assertEqual(ai_swap_office_indices(game, raw), (chosen,))
+                    self.assertEqual(legal_action_indices(game), raw)
+                    points = game.projected_scores()[actor.order - 1]
+                    game.apply_ai_action(chosen)
+                    self.assertIs(good.offices[1].controller, actor)
+                    self.assertEqual(good.offices[1].owner_piece_shape, "circle")
+                    self.assertGreaterEqual(game.projected_scores()[actor.order - 1], points)
+                    validate_loaded_game(game)
 
     def test_fresh_game_has_legal_actions(self):
         game = create_headless_game(map_num=2, num_players=3, seed=124)

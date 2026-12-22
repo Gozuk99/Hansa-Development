@@ -8,10 +8,19 @@ from unittest.mock import patch
 from ai.ai_model import HansaNN
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_validation import state_fingerprint
-from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
+from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
+from game.game_runner import create_headless_game
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    CityInteraction,
+    PieceShape,
+    PostInteraction,
+    RouteInteraction,
+)
+from map_data.map_attributes import BonusMarker
 from notation.htn import HTNError, parse
 from notation.replay import replay
-from notation.review import choice_label, suggestions
+from notation.review import choice_label, ranked_action_values, suggestions
 from notation.setup import board_addresses
 from tools.import_htn import main
 
@@ -240,6 +249,48 @@ class HTNTests(unittest.TestCase):
         game = replay(parse(text + " (3: Rt GOS-QUE.1 At GOS-QUE.2)")).game
         self.assertIs(post(game, "GOS-QUE.2").owner, game.players[0])
         self.assertFalse(game.waiting_for_displaced_player)
+
+    def test_swap_suggestions_use_policy_but_leave_raw_ranking_and_replay_legality(self):
+        import torch
+
+        game = create_headless_game(1, 3, seed=124)
+        actor, rival = game.players[:2]
+        leftward, rightward = [
+            city
+            for city in game.selected_map.cities
+            if [office.shape for office in city.offices[:2]] == ["square", "square"]
+        ][:2]
+        for city, owners in ((leftward, (rival, actor)), (rightward, (actor, rival))):
+            for office, player in zip(city.offices[:2], owners, strict=True):
+                office.controller = player
+                office.owner_piece_shape = "square"
+                player.personal_supply_squares -= 1
+        game.selected_map.bonus_marker_pool.remove("SwapOffice")
+        actor.bonus_markers.append(BonusMarker("SwapOffice", actor))
+        game.apply_structured_action(
+            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
+        )
+        catalogue = city_pair_catalogue(game.selected_map.cities)
+        bad, good = (
+            DEFAULT_ACTION_CODEC.encode(CityInteraction(catalogue.index((city, (0, 1)))))
+            for city in (leftward, rightward)
+        )
+
+        class FixedScores:
+            def forward_q(self, _features):
+                scores = torch.zeros((1, len(game.ai_action_mask())))
+                scores[0, bad] = 100
+                return scores
+
+        before = state_fingerprint(game)
+        model = FixedScores()
+        raw, _ = ranked_action_values(game, model)
+        self.assertEqual(raw[0], ((bad,), 100))
+        self.assertEqual(suggestions(game, model, 3), [((good,), 0)])
+        self.assertEqual(state_fingerprint(game), before)
+        self.assertTrue(game.ai_action_mask()[bad])
+        game.apply_ai_action(bad)
+        self.assertIs(leftward.offices[0].controller, actor)
 
     def test_illegal_action_stops_at_source_location(self):
         record = parse(HEADER + "1. 3: Pt GOT-QUE.1\n2. 1: Pt GOT-QUE.1")
