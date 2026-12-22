@@ -62,6 +62,7 @@ class GameWindow:
         self._htn_favours = (
             tuple(game.tile_pool) if record_htn and game.use_emperors_favour else None
         )
+        self._htn_favour_timing_version = 1
         saved_recording = vars(game).pop("_saved_desktop_htn", None)
         if saved_recording is not None and not record_htn:
             from notation.desktop_recording import restore_recording
@@ -69,6 +70,9 @@ class GameWindow:
             recording = restore_recording(game, saved_recording)
             if recording is not None:
                 self._htn_actions, self._htn_favours = recording
+                self._htn_favour_timing_version = saved_recording.get(
+                    "favour_action_timing_version", 0
+                )
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
         self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
@@ -571,7 +575,10 @@ class GameWindow:
                 from notation.desktop_recording import capture_recording
 
                 options["desktop_htn"] = capture_recording(
-                    self.game, self._htn_actions, self._htn_favours
+                    self.game,
+                    self._htn_actions,
+                    self._htn_favours,
+                    favour_action_timing_version=getattr(self, "_htn_favour_timing_version", 1),
                 )
             saved_path = save_game(
                 self.game,
@@ -620,6 +627,7 @@ class GameWindow:
             green_city_tribute_rules_version=getattr(
                 self.game, "green_city_tribute_rules_version", 0
             ),
+            favour_action_timing_version=getattr(self, "_htn_favour_timing_version", 1),
         )
         text = (
             export_base_game(record, initial_favours=self._htn_favours)
@@ -631,6 +639,7 @@ class GameWindow:
             explicit_bonus_end_turn=record.explicit_bonus_end_turn,
             britannia_rules_version=record.britannia_rules_version,
             green_city_tribute_rules_version=record.green_city_tribute_rules_version,
+            favour_action_timing_version=record.favour_action_timing_version,
         )
 
         def finished_result(game):
@@ -724,6 +733,11 @@ class GameWindow:
                 britannia_rules_version=getattr(self.game, "britannia_rules_version", 0),
                 green_city_tribute_rules_version=getattr(
                     self.game, "green_city_tribute_rules_version", 0
+                ),
+                favour_action_timing_version=(
+                    getattr(self, "_htn_favour_timing_version", 1)
+                    if self.game.use_emperors_favour
+                    else 0
                 ),
             )
         except (OSError, ValueError, RuntimeError) as error:

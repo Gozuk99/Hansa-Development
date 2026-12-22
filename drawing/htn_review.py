@@ -98,6 +98,7 @@ class _OpenedHTN:
                 "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
                 "britannia_rules_version": indexed.britannia_rules_version,
                 "green_city_tribute_rules_version": indexed.green_city_tribute_rules_version,
+                "favour_action_timing_version": indexed.favour_action_timing_version,
             },
         )
 
