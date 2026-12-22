@@ -12,7 +12,13 @@ import pygame
 from drawing.drawing_utils import draw_cities_and_offices, draw_routes, draw_upgrades
 from drawing.scaled_display import ScaledDisplay
 from game.game_runner import create_headless_game
-from map_data.constants import TAN
+from map_data.constants import (
+    ACTIONS_MAX_VALUES,
+    BANK_MAX_VALUES,
+    BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    PRIVILEGE_COLORS,
+    TAN,
+)
 from notation.game_archive import (
     MAX_EXTENDED_FILES,
     MAX_FILES,
@@ -52,6 +58,8 @@ _OPTIONS = (
             ("upgrade_progression", "Upgrade progression"),
             ("displacement_players", "Actions by player"),
             ("board_players", "Board and moves by player"),
+            ("final_scores_players", "Final scores by player"),
+            ("winner_comparison", "Winners vs other players"),
         ),
     ),
 )
@@ -109,10 +117,12 @@ def _archive_options(archive):
     )
 
 
-def _draw_analysis_table(canvas, heading, subtitle, columns, rows, *, top=0):
+def _draw_analysis_table(
+    canvas, heading, subtitle, columns, rows, *, top=0, font_size=40, row_spacing=70
+):
     """Draw a small table in the same area as the map, using the visible board scope."""
     title = pygame.font.Font(None, 56)
-    font = pygame.font.Font(None, 40)
+    font = pygame.font.Font(None, font_size)
     ink = (34, 31, 30)
 
     def label(text, x, y, font=font):
@@ -123,7 +133,7 @@ def _draw_analysis_table(canvas, heading, subtitle, columns, rows, *, top=0):
     for heading, x in columns:
         label(heading, x, top + 240)
     for index, row in enumerate(rows):
-        y = top + 310 + index * 70
+        y = top + 310 + index * row_spacing
         for value, (_, x) in zip(row, columns, strict=True):
             label(value, x, y)
 
@@ -492,6 +502,190 @@ def _draw_player_board_stats(canvas, games):
     )
 
 
+_FINAL_SCORE_COLUMNS = (
+    ("In-game", "Initial Points", 486),
+    ("Upgrades", "Ability Points", 672),
+    ("Markers", "Bonus Marker Points", 858),
+    ("Prestige", "Special Prestige Points", 1044),
+    ("City control", "City Control Points", 1210),
+    ("Network", "Largest Network Points", 1400),
+    ("Regions", "Britannia Region Points", 1580),
+)
+_FINAL_TRACK_VALUES = (
+    ACTIONS_MAX_VALUES,
+    BANK_MAX_VALUES,
+    BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    None,  # Keys multiplier already has its own display column.
+    PRIVILEGE_COLORS,
+)
+_OUTCOME_METRICS = (
+    "Final VP",
+    "Largest network",
+    "Cities controlled at finish",
+    "Income actions",
+    "Place actions",
+    "Move actions (paid)",
+    "Routes claimed",
+    "Upgrade steps",
+    "Paid actions",
+    "Turns taken",
+    "Net pieces moved (paid)",
+    "Net pieces moved (bonus)",
+    "Displacements initiated",
+    "Times displaced",
+    "Markers used for effects",
+    "Tiles bought",
+)
+
+
+def _seat_fact(values, seat):
+    return values[seat] if values else None
+
+
+def _final_track_label(steps, ability, matching):
+    if matching != 1 or _FINAL_TRACK_VALUES[ability] is None:
+        return _count_label((step + 1 if step is not None else None for step in steps), matching)
+    (step,) = steps
+    if step is None:
+        return "n/a"
+    values = _FINAL_TRACK_VALUES[ability]
+    value = values[step]
+    if values is BANK_MAX_VALUES and value == 50:
+        return "All"
+    if values is ACTIONS_MAX_VALUES and values.count(value) > 1:
+        return f"{value} (lvl {step + 1})"
+    return str(value).title()
+
+
+def _draw_final_scores_by_player(canvas, games):
+    matching = len(games)
+    score_rows = []
+    network_rows = []
+    exact = matching == 1
+    if games:
+        for seat in range(games[0].player_count):
+            player = f"Player {seat + 1}"
+            components = [
+                dict(_seat_fact(game.final_score_breakdowns_by_seat, seat) or ()) for game in games
+            ]
+            score_rows.append(
+                (
+                    player,
+                    _count_label((_seat_fact(game.final_scores, seat) for game in games), matching),
+                    *(
+                        _count_label((breakdown.get(key) for breakdown in components), matching)
+                        for _, key, _ in _FINAL_SCORE_COLUMNS
+                    ),
+                )
+            )
+            tracks = [_seat_fact(game.final_ability_steps_by_seat, seat) for game in games]
+            network_rows.append(
+                (
+                    player,
+                    _count_label(
+                        (_seat_fact(game.largest_network_sizes_by_seat, seat) for game in games),
+                        matching,
+                    ),
+                    _count_label(
+                        (_seat_fact(game.final_keys_by_seat, seat) for game in games), matching
+                    ),
+                    *(
+                        _final_track_label(
+                            (track[ability] if track is not None else None for track in tracks),
+                            ability,
+                            matching,
+                        )
+                        for ability in range(len(UPGRADE_ABILITIES))
+                    ),
+                )
+            )
+    _draw_analysis_table(
+        canvas,
+        "Final scores by player",
+        _player_count_subtitle(matching),
+        (("Seat", 100), ("Final VP", 304), *((title, x) for title, _, x in _FINAL_SCORE_COLUMNS)),
+        score_rows,
+        font_size=32,
+    )
+    _draw_analysis_table(
+        canvas,
+        "Final tracks and network by player",
+        (
+            "Track levels start at 1. Network points are network size times Keys multiplier."
+            if exact
+            else "Averages of verified track levels (1 = starting level), not colors or capacities."
+        ),
+        (
+            ("Seat", 100),
+            ("Network size", 280),
+            ("Keys multiplier", 510),
+            *(
+                (name if exact and name != "Keys" else f"{name} level", x)
+                for name, x in zip(UPGRADE_ABILITIES, (770, 970, 1140, 1320, 1510), strict=True)
+            ),
+        ),
+        network_rows,
+        top=555,
+        font_size=32,
+    )
+
+
+def _outcome_measure_rows(game):
+    for seat, (actions, displacements, markers) in enumerate(
+        zip(
+            game.player_action_counts,
+            game.displacement_counts,
+            game.player_marker_counts,
+            strict=True,
+        )
+    ):
+        yield (
+            _seat_fact(game.final_scores, seat),
+            _seat_fact(game.largest_network_sizes_by_seat, seat),
+            _seat_fact(game.final_controlled_cities_by_seat, seat),
+            actions.income,
+            actions.placements,
+            actions.moves,
+            actions.route_claims,
+            actions.upgrades,
+            actions.paid_actions,
+            actions.turns_taken,
+            _seat_fact(game.pieces_relocated_by_seat, seat),
+            _seat_fact(game.bonus_pieces_relocated_by_seat, seat),
+            *displacements,
+            markers.activated,
+            len(markers.tiles_purchased) if markers.tiles_purchased is not None else None,
+        )
+
+
+def _outcome_mean_label(outcome):
+    average = f"{outcome.mean:.1f}" if outcome.mean is not None else "n/a"
+    return f"{average} ({outcome.count})"
+
+
+def _draw_winner_comparison(canvas, comparison):
+    rows = tuple(
+        (
+            metric,
+            _outcome_mean_label(winner),
+            _outcome_mean_label(other),
+        )
+        for metric, (winner, other) in zip(_OUTCOME_METRICS, comparison.metrics, strict=True)
+    )
+    _draw_analysis_table(
+        canvas,
+        "Winners vs other players",
+        "Average per seat (verified seats in parentheses). Co-winners count as winners.",
+        (
+            ("Metric", 100),
+            (f"Winners (seats: {comparison.winner_seats})", 810),
+            (f"Other players (seats: {comparison.other_seats})", 1240),
+        ),
+        rows,
+        row_spacing=58,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -510,6 +704,8 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     if metric not in (
         "displacement_players",
         "board_players",
+        "final_scores_players",
+        "winner_comparison",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
@@ -578,6 +774,23 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         summary = (
             "Control gains include taking or regaining control; game end uses the verified trigger."
         )
+    elif metric == "final_scores_players":
+        games = [game for game in archive.games if board_filter.matches(game)]
+        matching = len(games)
+        _draw_final_scores_by_player(canvas, games)
+        rates = ()
+        summary = "Recorded final points. Component averages use verified values separately."
+    elif metric == "winner_comparison":
+        comparison = archive.compare_player_outcomes(
+            board_filter, _outcome_measure_rows, metric_count=len(_OUTCOME_METRICS)
+        )
+        matching = comparison.matching_games
+        _draw_winner_comparison(canvas, comparison)
+        rates = ()
+        summary = (
+            f"{comparison.unknown_winner_games} matching games have unverified winners. "
+            "n/a = no verified values."
+        )
     elif metric in ("winner_cities", "winner_offices"):
         if metric == "winner_offices":
             matching, unknown, rates = archive.winner_office_rates(board_filter)
@@ -632,6 +845,8 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "winner_offices",
         "displacement_players",
         "board_players",
+        "final_scores_players",
+        "winner_comparison",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
