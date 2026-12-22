@@ -2,6 +2,7 @@ import csv
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -843,6 +844,115 @@ class CurriculumTrainingTests(unittest.TestCase):
                             expected,
                         )
                         self.assertEqual(path.read_text(encoding="utf-8-sig"), history)
+
+    def test_missing_results_restarts_log_from_completed_checkpoint(self):
+        for keep_backup in (False, True):
+            with self.subTest(keep_backup=keep_backup):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    trainer = FakeTrainer()
+                    self.runner(root, trainer).run()
+                    csv_path = root / "results.csv"
+                    old_results = csv_path.read_bytes()
+                    old_backup = root / "backups/batch_0001"
+                    if not keep_backup:
+                        shutil.rmtree(old_backup)
+                    csv_path.unlink()
+                    model, rng_state = trainer.model, trainer.rng.getstate()
+                    trainer.optimizer = optimizer = object()
+                    progress = deepcopy(trainer.progress)
+                    saved_game_number = trainer.curriculum_state["game_number"]
+
+                    runner = self.runner(root, trainer)
+
+                    self.assertEqual(
+                        (runner.game_number, runner.batch_number), (saved_game_number, 1)
+                    )
+                    self.assertEqual(
+                        (runner.report_game_number, runner.report_batch_number),
+                        (saved_game_number, 1),
+                    )
+                    self.assertFalse(csv_path.exists())
+                    self.assertIs(trainer.model, model)
+                    self.assertIs(trainer.optimizer, optimizer)
+                    self.assertEqual(trainer.rng.getstate(), rng_state)
+                    self.assertEqual(trainer.progress, progress)
+                    runner.run()
+                    with csv_path.open(newline="", encoding="utf-8") as source:
+                        rows = list(csv.DictReader(source))
+                    self.assertTrue(rows[0]["run"].startswith("training_"))
+                    self.assertEqual(
+                        (rows[0]["game#"], rows[0]["batch#"]), (str(saved_game_number + 1), "2")
+                    )
+                    self.assertEqual({row["batch#"] for row in rows}, {"2"})
+                    self.assertEqual(
+                        (root / "backups/batch_0002/results.csv").read_bytes(),
+                        csv_path.read_bytes(),
+                    )
+                    self.assertEqual(
+                        trainer.curriculum_state["results_sha256"],
+                        hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+                    )
+                    if keep_backup:
+                        self.assertEqual((old_backup / "results.csv").read_bytes(), old_results)
+                    else:
+                        self.assertFalse(old_backup.exists())
+
+    def test_results_appearing_during_resume_cannot_overwrite_completed_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            prior = self.runner(root, trainer)
+            prior.run()
+            files = (prior.checkpoint_path, prior.playable_model_path)
+            previous_bytes = [path.read_bytes() for path in files]
+            writes = (trainer.checkpoint_calls, trainer.model.save_calls)
+            prior.csv_path.unlink()
+
+            resumed = self.runner(root, trainer)
+            prior.csv_path.write_text("results from another process")
+            with self.assertRaises(FileExistsError):
+                resumed.run()
+
+            self.assertEqual([path.read_bytes() for path in files], previous_bytes)
+            self.assertEqual((trainer.checkpoint_calls, trainer.model.save_calls), writes)
+            self.assertEqual(prior.csv_path.read_text(), "results from another process")
+
+    def test_missing_results_change_does_not_accept_mismatch_partial_or_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            original = self.runner(root, trainer)
+            self.write_backup_sources(original)
+            path = original.csv_path
+            trainer.curriculum_state = {"batch_complete": True, "results_sha256": "0" * 64}
+            path.write_text("wrong CSV")
+            with self.assertRaisesRegex(ValueError, "Checkpoint and results CSV do not match"):
+                self.runner(root, trainer)
+            self.assertEqual(path.read_text(), "wrong CSV")
+            path.unlink()
+            path.mkdir()
+            with self.assertRaisesRegex(ValueError, "Checkpoint and results CSV do not match"):
+                self.runner(root, trainer)
+            path.rmdir()
+            trainer.curriculum_state["batch_complete"] = False
+            with self.assertRaisesRegex(ValueError, "unfinished curriculum batch"):
+                self.runner(root, trainer)
+            trainer.curriculum_state["batch_complete"] = True
+            for digest in (None, "", "g" * 64):
+                with self.subTest(digest=digest):
+                    trainer.curriculum_state["results_sha256"] = digest
+                    with self.assertRaisesRegex(
+                        ValueError, "Checkpoint and results CSV do not match"
+                    ):
+                        self.runner(root, trainer)
+            trainer.curriculum_state["results_sha256"] = "0" * 64
+            original.playable_model_path.unlink()
+            with self.assertRaisesRegex(ValueError, "playable model"):
+                self.runner(root, trainer)
+            self.assertFalse(path.exists())
+            self.assertEqual(trainer.checkpoint_calls, 0)
+            self.assertEqual(trainer.update_calls, 0)
 
     def test_streamed_history_rejects_legacy_incomplete_and_malformed_rows(self):
         cases = (

@@ -77,6 +77,21 @@ class FocusedCurriculumCLITests(unittest.TestCase):
         self.verify.assert_not_called()
         self.runner.return_value.run.assert_called_once()
 
+    def test_existing_focused_profile_can_resume_without_results_csv(self):
+        self.csv.unlink()
+        with self.assertRaisesRegex(SystemExit, "Copy results.csv from the completed backup"):
+            cli.main(self.first)
+        self.loader.assert_not_called()
+        with self.assertRaisesRegex(SystemExit, "First-time focused training requires"):
+            cli.main(self.args)
+        self.runner.assert_not_called()
+        self.trainer.curriculum_state = {**self.state, "focused_profile": FOCUSED_PROFILE}
+        with self.assertRaisesRegex(RuntimeError, "stop before games"):
+            cli.main(self.args)
+        self.runner.return_value.run.assert_called_once()
+        self.verify.assert_not_called()
+        self.assertFalse(self.csv.exists())
+
     def test_copy_mismatch_and_protected_eval_fail_before_loading(self):
         self.csv.write_text("tampered")
         with self.assertRaisesRegex(SystemExit, "does not match the completed backup"):
