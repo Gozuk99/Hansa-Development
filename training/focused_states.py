@@ -424,12 +424,13 @@ def _merchant_office_start(slot, seed):
     """Offer two ordinary offices on one route without prescribing either claim."""
     rng = Random(seed)
     scarce = slot.occurrence % 2 == 0
-    baseline = GameConfiguration(
+    config = GameConfiguration(
         map_num=slot.map_num,
         player_count=slot.player_count,
         player_controls=human_players(slot.player_count),
         seed=seed,
-    ).create_game()
+    )
+    baseline = config.create_game()
     baseline.set_interactive_errors(False)
     candidates = [
         (route_index, side, office_index)
@@ -444,8 +445,12 @@ def _merchant_office_start(slot, seed):
         if office.shape == "circle" and len(city.offices) > 1
     ]
     rng.shuffle(candidates)
-    for route_index, side, office_index in candidates:
-        game = deepcopy(baseline)
+    for attempt, (route_index, side, office_index) in enumerate(candidates):
+        if seed is None:
+            game = deepcopy(baseline)
+        else:
+            game = config.create_game() if attempt else baseline
+            game.set_interactive_errors(False)
         actor_index = rng.randrange(slot.player_count)
         actor = game.players[actor_index]
         rival = game.players[(actor_index + 1) % slot.player_count]
