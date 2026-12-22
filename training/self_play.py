@@ -35,18 +35,22 @@ from ai.rank_weights import normalized_rank_weights
 from game.action_legality import minimum_full_income_merchants
 from game.action_groups import (
     ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
+    SWAP_OFFICE_ACTIVATION_INDEX,
     action_phase_selection_groups,
+    ai_swap_office_indices,
     group_mean_scores,
     move_workflow_exploration_categories,
     post_contexts_by_slot as _post_contexts_by_slot,
     rank_group_positions,
 )
 from game.action_schema import (
+    BONUS_MARKER_SLOT_BY_TYPE,
     CITY,
     GREEN_CITY_SLOT_START,
     INCOME,
     ROUTE_OUTCOME_SLOT_START,
     action_schema_metadata,
+    city_pair_catalogue,
     green_city_catalogue,
     validate_action_schema_metadata,
 )
@@ -57,13 +61,15 @@ from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.structured_actions import (
+    BonusMarkerInteraction,
+    CityInteraction,
     IncomeInteraction,
     PieceShape,
     PostInteraction,
     RouteInteraction,
 )
 from game.turn_state import TurnPhase
-from map_data.constants import ACTIONS_MAX_VALUES, DARK_GREEN, UPGRADE_MAX_VALUES
+from map_data.constants import ACTIONS_MAX_VALUES, DARK_GREEN, PRIVILEGE_COLORS, UPGRADE_MAX_VALUES
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -101,6 +107,11 @@ ROUTE_BUILDING_DISPLACEMENT_REWARD = 3
 INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
 FIRST_ACTIONS_UPGRADE_REWARD = 400
 KEYS_TRACK_ADVANCEMENT_REWARD = 25
+EXTRA_ACTION_MARKER_REWARDS = {
+    BONUS_MARKER_SLOT_BY_TYPE["3Actions"]: (3, 50.0),
+    BONUS_MARKER_SLOT_BY_TYPE["4Actions"]: (4, 75.0),
+}
+TRADER_SWAP_OFFICE_REWARD = 75.0
 INTERMEDIATE_REWARDED_ABILITIES = ("privilege", "book", "actions", "bank")
 REPEATED_MOVE_LOCAL_TARGET = -1500
 CONSECUTIVE_HIGH_CAPACITY_MOVE_PENALTY = -200
@@ -2149,6 +2160,59 @@ def completed_game_reason(game):
     if not reasons:
         raise TrainingRunError("Completed game has no recognized end condition")
     return "+".join(reasons)
+
+
+def extra_action_marker_reward(action, turn_phase, granted_actions):
+    """Reward only the successful activation that grants the marker's actions."""
+    if not isinstance(action, BonusMarkerInteraction) or turn_phase not in (
+        TurnPhase.ACTIONS,
+        TurnPhase.TURN_COMPLETE,
+        TurnPhase.REPLACE_BONUS_MARKERS,
+    ):
+        return 0.0
+    expected, reward = EXTRA_ACTION_MARKER_REWARDS.get(action.marker_slot, (0, 0.0))
+    return reward if granted_actions == expected else 0.0
+
+
+def trader_swap_reward_destination(game, action, actor):
+    """Identify a genuine Trader upgrade into a higher-Privilege Merchant office."""
+    if not game.waiting_for_bm_swap_office or not isinstance(action, CityInteraction):
+        return None
+    city, (left, right) = city_pair_catalogue(game.selected_map.cities)[
+        action.city_interaction_slot
+    ]
+    source, target = city.offices[left], city.offices[right]
+    if (
+        source.controller is not actor
+        or target.controller is None
+        or target.controller is actor
+        or source.place_adjacent_office
+        or target.place_adjacent_office
+        or source.shape != "square"
+        or target.shape != "circle"
+        or (source.owner_piece_shape or source.shape) != "square"
+    ):
+        return None
+    source_privilege = getattr(source, "printed_privilege", None)
+    target_privilege = getattr(target, "printed_privilege", None)
+    if (
+        source_privilege in PRIVILEGE_COLORS
+        and target_privilege in PRIVILEGE_COLORS
+        and PRIVILEGE_COLORS.index(target_privilege) > PRIVILEGE_COLORS.index(source_privilege)
+    ):
+        return target
+    return None
+
+
+def resolved_trader_swap_reward(game, actor, destination):
+    """Credit the prequalified office only after the actor actually takes it."""
+    if (
+        destination is not None
+        and destination.controller is actor
+        and not game.waiting_for_bm_swap_office
+    ):
+        return TRADER_SWAP_OFFICE_REWARD
+    return 0.0
 
 
 def income_efficiency_penalty(bank_capacity, pieces_received, scale):
@@ -4293,6 +4357,12 @@ class SelfPlayTrainer:
                             break
                         continue
                     legal_indices = mask.nonzero(as_tuple=False).flatten()
+                    if game.waiting_for_bm_swap_office or mask[SWAP_OFFICE_ACTIVATION_INDEX]:
+                        available = _action_index_tuple(legal_indices)
+                        permitted = ai_swap_office_indices(game, available)
+                        if permitted != available:
+                            mask[list(set(available).difference(permitted))] = False
+                            legal_indices = legal_indices.new_tensor(permitted)
                     if detailed_profiling:
                         legality_seconds += perf_counter() - legality_started
                     if legal_indices.numel() == 0:
@@ -4692,6 +4762,12 @@ class SelfPlayTrainer:
                     paid_action_player = game.current_player
                     paid_actions_before = paid_action_player.paid_actions_spent_this_turn
                     keys_index_before = acting_player.keys_index
+                    granted_actions_before = acting_player.actions_granted_this_turn
+                    swap_reward_destination = (
+                        trader_swap_reward_destination(game, action, acting_player)
+                        if not evaluation and game.waiting_for_bm_swap_office
+                        else None
+                    )
                     move_placement_post = None
                     snapshot = None
                     movement_destinations = frozenset()
@@ -4925,9 +5001,25 @@ class SelfPlayTrainer:
                 ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
                     0, acting_player.keys_index - keys_index_before
                 )
-                if ability_upgrade_reward:
+                marker_reward = (
+                    extra_action_marker_reward(
+                        action,
+                        action_phase,
+                        acting_player.actions_granted_this_turn - granted_actions_before,
+                    )
+                    if not evaluation
+                    else 0.0
+                )
+                swap_reward = (
+                    resolved_trader_swap_reward(game, acting_player, swap_reward_destination)
+                    if swap_reward_destination is not None
+                    else 0.0
+                )
+                if ability_upgrade_reward or marker_reward or swap_reward:
                     adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += ability_upgrade_reward
+                    adjusted[observation.observer_index] += (
+                        ability_upgrade_reward + marker_reward + swap_reward
+                    )
                     player_reward_deltas = tuple(adjusted)
                 # The original turn owner's paid counter survives a handoff. Unlike
                 # remaining actions, it also distinguishes a free terminal response
