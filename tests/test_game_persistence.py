@@ -25,7 +25,7 @@ from game.game_runner import create_headless_game
 from game.invariants import GameInvariantError
 from game.loaded_state_validation import _reference_route_layout, validate_loaded_game
 from game.structured_actions import RouteInteraction
-from map_data.map_attributes import BonusMarker, Map, Office
+from map_data.map_attributes import BonusMarker, Map, Office, Post
 
 
 class UnsafeSavedObject:
@@ -602,6 +602,19 @@ class ExactGamePersistenceTests(unittest.TestCase):
         game.displaced_player.total_pieces_to_place = 0
 
         with self.assertRaisesRegex(GameInvariantError, "impossible remaining-piece count"):
+            validate_loaded_game(game)
+
+    def test_saved_state_validation_rejects_foreign_displacement_target(self):
+        game = GameConfiguration(map_num=2, seed=124).create_game()
+        opponent = game.players[1]
+        route = game.selected_map.routes[0]
+        route.posts[0].claim(opponent, "square")
+        opponent.personal_supply_squares -= 1
+        game.apply_action(0)
+        self.assertTrue(validate_loaded_game(game))
+        game.all_empty_posts.append(Post((0, 0)))
+
+        with self.assertRaisesRegex(GameInvariantError, "displacement references an unknown post"):
             validate_loaded_game(game)
 
     def test_saved_state_validation_rejects_excess_displacement_pieces(self):
