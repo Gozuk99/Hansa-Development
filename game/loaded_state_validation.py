@@ -177,13 +177,11 @@ def _validate_map_graph(game, known_players, expected_map_type):
         or game.original_route_of_displacement in known_routes,
         "displacement references an unknown route",
     )
-    _require(
-        all(
-            post in {p for route in known_routes for p in route.posts}
-            for post in game.all_empty_posts
-        ),
-        "displacement references an unknown post",
-    )
+    known_posts = None
+    for post in game.all_empty_posts:
+        if known_posts is None:
+            known_posts = {candidate for route in known_routes for candidate in route.posts}
+        _require(post in known_posts, "displacement references an unknown post")
 
 
 def _validate_optional_modules(game, known_players):

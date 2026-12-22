@@ -228,7 +228,14 @@ def load_game(
     source = Path(filename)
     try:
         document = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
+    except (
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as error:
         raise SaveGameError(f"Could not read saved game: {error}") from error
     if not isinstance(document, dict):
         raise SaveGameError("Saved game must contain a JSON object")
