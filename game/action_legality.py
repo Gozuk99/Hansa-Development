@@ -539,7 +539,10 @@ def mask_buy_tile(game):
 
     if (
         game.use_emperors_favour
-        and can_start_tile_purchase(current_player)
+        and can_start_tile_purchase(
+            current_player,
+            allow_restored_budget=getattr(game, "_replay_legacy_favour_timing", False),
+        )
         and len(current_player.bonus_markers) >= 2
     ):
         for tile in game.tile_pool:
