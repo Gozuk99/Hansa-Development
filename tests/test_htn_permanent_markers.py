@@ -1,3 +1,5 @@
+from functools import cache
+import pickle
 from random import Random
 from unittest import TestCase
 
@@ -187,6 +189,17 @@ def play_fixture(kind, seed=124, count=3, move_count=1, *, skip_place_two=False,
     raise ValueError("Fixture did not finish")
 
 
+@cache
+def completed_permanent_archive_fixture(kind, seed, move_count):
+    trace, game, _ = play_fixture(kind, seed, move_count=move_count)
+    return (
+        trace,
+        export_base_game(trace),
+        pickle.dumps(_public_outcome(game), protocol=pickle.HIGHEST_PROTOCOL),
+        tuple(player.order for player in game.end_the_game()),
+    )
+
+
 class PermanentMarkerExportTests(TestCase):
     def test_green_office_skip_round_trips_without_changing_the_model_mask(self):
         record, expected, _ = play_fixture("ClaimGreenCity", skip_green=True)
@@ -217,8 +230,7 @@ class PermanentMarkerExportTests(TestCase):
         )
         for kind, seed, count, scores, winner, suffix in cases:
             with self.subTest(marker=kind, seed=seed):
-                trace, finished, _ = play_fixture(kind, seed, move_count=count)
-                text = export_base_game(trace)
+                trace, text, outcome, _ = completed_permanent_archive_fixture(kind, seed, count)
                 if suffix is None:
                     self.assertNotIn("+M2", text)
                 else:
@@ -259,7 +271,7 @@ class PermanentMarkerExportTests(TestCase):
                         observed,
                         [(4, 1, "CAR-IOM.1", 2), (4, 1, "CAR-NEW.1", 2)],
                     )
-                self.assertEqual(_public_outcome(imported), _public_outcome(finished))
+                self.assertEqual(_public_outcome(imported), pickle.loads(outcome))
                 self.assertEqual(tuple(p.final_score for p in imported.players), scores)
                 self.assertEqual([p.order for p in imported.end_the_game()], [winner])
 

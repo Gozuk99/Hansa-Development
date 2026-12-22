@@ -1,4 +1,3 @@
-from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -15,13 +14,7 @@ from notation.htn import parse
 from notation.replay import replay
 from tests.htn_fixtures import base_seed_124_htn, favour_htn, rules_of
 from tests.test_htn_ordinary_markers import _play
-from tests.test_htn_permanent_markers import play_fixture
-
-
-@cache
-def _britannia_move_any_two_htn():
-    trace, _, _ = play_fixture("MoveAny2", 125, move_count=2)
-    return export_base_game(trace), tuple(rules_of(trace).items())
+from tests.test_htn_permanent_markers import completed_permanent_archive_fixture
 
 
 class PlayerBoardFactsTests(unittest.TestCase):
@@ -57,8 +50,8 @@ class PlayerBoardFactsTests(unittest.TestCase):
         self.assertEqual(game.final_controlled_cities_by_seat, (3, 1, 2))
 
     def test_permanent_move_is_not_an_ordinary_move(self):
-        text, rules = _britannia_move_any_two_htn()
-        game = self.completed(text, dict(rules))
+        trace, text, _, _ = completed_permanent_archive_fixture("MoveAny2", 125, 2)
+        game = self.completed(text, rules_of(trace))
         self.assertEqual(game.pieces_relocated_by_seat, (0, 0, 0))
         self.assertEqual(game.bonus_pieces_relocated_by_seat, (2, 0, 0))
 
@@ -83,11 +76,11 @@ class PlayerBoardFactsTests(unittest.TestCase):
         self.assertIsNone(observations._end_trigger_seat)
 
     def test_final_scores_preserve_recorded_rules_and_separate_network_size(self):
-        britannia, britannia_rules = _britannia_move_any_two_htn()
+        trace, britannia, _, _ = completed_permanent_archive_fixture("MoveAny2", 125, 2)
         cases = (
             (base_seed_124_htn(), {}, (22, 9, 3), (2, 1, 0), (1, 1, 1), (0, 0, 0)),
             (favour_htn(185, True), {}, (28, 12, 38), (2, 1, 3), (1, 1, 1), (0, 0, 0)),
-            (britannia, dict(britannia_rules), (48, 33, 37), (3, 2, 3), (2, 2, 2), (7, 0, 4)),
+            (britannia, rules_of(trace), (48, 33, 37), (3, 2, 3), (2, 2, 2), (7, 0, 4)),
             (britannia, {}, (46, 33, 38), (3, 2, 3), (2, 2, 2), (5, 0, 5)),
         )
         for text, rules, totals, networks, keys, region_points in cases:

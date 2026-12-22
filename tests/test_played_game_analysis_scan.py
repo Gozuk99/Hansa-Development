@@ -9,7 +9,7 @@ from notation.game_archive import ArchiveScanCancelled, GameFilter, read_game_ar
 from notation.export_base import export_base_game
 from notation.played_archive import save_played_game
 from tests.htn_fixtures import base_seed_124_htn, base_seed_124_record, east_seed_185_htn
-from tests.test_htn_permanent_markers import play_fixture
+from tests.test_htn_permanent_markers import completed_permanent_archive_fixture
 
 
 class PlayedGameAnalysisScanTests(unittest.TestCase):
@@ -95,8 +95,7 @@ class PlayedGameAnalysisScanTests(unittest.TestCase):
             files = []
             historical = []
             for kind, seed, moves, old_scores, current_scores in cases:
-                record, game, _ = play_fixture(kind, seed, move_count=moves)
-                text = export_base_game(record)
+                record, text, _, winners = completed_permanent_archive_fixture(kind, seed, moves)
                 path = save_played_game(
                     text,
                     map_num=3,
@@ -107,7 +106,7 @@ class PlayedGameAnalysisScanTests(unittest.TestCase):
                     root=root,
                 )
                 files.append(path)
-                historical.append((old_scores, tuple(p.order for p in game.end_the_game())))
+                historical.append((old_scores, winners))
                 # An ordinary external portable HTN has no exact provenance.
                 external = root / "portable"
                 external.mkdir(exist_ok=True)
