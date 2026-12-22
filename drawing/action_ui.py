@@ -93,6 +93,16 @@ def wrap_text(font, text, max_width):
     return lines
 
 
+def _marker_move_owner_prefix(game, owner):
+    if not (
+        getattr(game, "waiting_for_bm_move3", False)
+        or getattr(game, "waiting_for_bm_move_any_2", False)
+    ):
+        return ""
+    color_name = COLOR_NAMES.get(getattr(owner, "color", None))
+    return f"{color_name.replace('_', ' ').title()} " if color_name else ""
+
+
 def phase_prompt(game) -> str:
     """Describe what the current phase requires from the active human."""
     prompts = {
@@ -141,7 +151,8 @@ def phase_prompt(game) -> str:
         if held:
             shape = {"square": "Trader", "circle": "Merchant"}.get(held[0][0])
             if shape is not None:
-                return f"{prompt}. Next placement: {shape} ({len(held)} held)"
+                owner = _marker_move_owner_prefix(game, held[0][1])
+                return f"{prompt}. Next placement: {owner}{shape} ({len(held)} held)"
     return prompt
 
 
@@ -239,7 +250,8 @@ def _post_action_label(action, game) -> str:
             game, "waiting_for_place2_in_scotland_or_wales", False
         )
         verb = "Place" if placing_two else "Move"
-        return f"{verb} {piece} here · {address}"
+        owner = _marker_move_owner_prefix(game, game.current_player.holding_pieces[0][1])
+        return f"{verb} {owner}{piece} here · {address}"
     return f"Place {piece} · {address}"
 
 

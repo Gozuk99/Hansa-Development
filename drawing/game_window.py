@@ -342,9 +342,19 @@ class GameWindow:
             self.context_page = 0
             self.context_choices = choices
         start = self.context_page * CONTEXT_ROWS
+        adjacent_office = self.game.turn_phase is TurnPhase.PLACE_ADJACENT_ROUTE
         for row, action in enumerate(choices[start : start + CONTEXT_ROWS]):
             rect = pygame.Rect(panel.x + 10, panel.y + 102 + row * 22, panel.width - 20, 20)
-            self.draw_choice_button(rect, action_label(action, self.game))
+            if adjacent_office:
+                label = self._suggestion_label(action, actions)
+                font = (
+                    self.compact_suggestion_font
+                    if self.font.size(label)[0] > rect.width - 8
+                    else self.font
+                )
+                self.draw_choice_button(rect, label, font=font)
+            else:
+                self.draw_choice_button(rect, action_label(action, self.game))
             self.choice_rects[action] = rect
         for offset, label, x in ((-1, "Previous", 10), (1, "More", 95)):
             if 0 <= start + offset * CONTEXT_ROWS < len(choices):
@@ -352,10 +362,11 @@ class GameWindow:
                 self.draw_choice_button(rect, label)
                 self.page_rects[offset] = rect
 
-    def draw_choice_button(self, rect, label):
+    def draw_choice_button(self, rect, label, *, font=None):
         pygame.draw.rect(self.screen, (229, 216, 186), rect, border_radius=4)
-        label = fit_text(self.font, label, rect.width - 8)
-        text = self.font.render(label, True, (30, 25, 20))
+        font = self.font if font is None else font
+        label = fit_text(font, label, rect.width - 8)
+        text = font.render(label, True, (30, 25, 20))
         self.screen.blit(text, text.get_rect(midleft=(rect.left + 4, rect.centery)))
 
     def needs_choice_button(self, index):
@@ -485,9 +496,18 @@ class GameWindow:
     def _suggestion_label(self, index, legal_actions):
         label = action_label(index, self.game)
         action = DEFAULT_ACTION_CODEC.decode(index)
-        if self.game.turn_phase is not TurnPhase.ACTIONS or not isinstance(
-            action, RouteInteraction
+        if not isinstance(action, RouteInteraction):
+            return label
+        phase = self.game.turn_phase
+        if (
+            phase is TurnPhase.PLACE_ADJACENT_ROUTE
+            and action.interaction_slot >= ROUTE_OUTCOME_SLOT_START
         ):
+            route = self.game.selected_map.routes[action.route_slot]
+            endpoint, shape = divmod(action.interaction_slot - ROUTE_OUTCOME_SLOT_START, 2)
+            city, source = route.cities[endpoint], route.cities[1 - endpoint]
+            return f"{('Trader', 'Merchant')[shape]}: {city.name} · via {source.name}"
+        if phase is not TurnPhase.ACTIONS:
             return label
 
         routes = self.game.selected_map.routes
@@ -800,6 +820,7 @@ class GameWindow:
         post_priority = (True, math.inf)
         post_index = 0
         for route_index, route in enumerate(self.game.selected_map.routes):
+            first_post_index = post_index
             for post in route.posts:
                 dx = position[0] - post.pos[0]
                 dy = position[1] - post.pos[1]
@@ -807,7 +828,7 @@ class GameWindow:
                     painted = post_covers_pixel(post, position)
                     priority = (not painted, -post_index if painted else dx * dx + dy * dy)
                     if priority < post_priority:
-                        nearest_post = post_index, route_index
+                        nearest_post = post_index, route_index, first_post_index
                         post_priority = priority
                 post_index += 1
         # A visible city with an eligible action beats an invisible post margin.
@@ -817,7 +838,13 @@ class GameWindow:
                 return city_action
 
         if nearest_post is not None:
-            post_index, route_index = nearest_post
+            post_index, route_index, first_post_index = nearest_post
+            if button == 1 and getattr(self.game, "waiting_for_bm_tribute_trading_post", False):
+                # Tribute targets the route; its first post is the engine's canonical slot.
+                tribute = DEFAULT_ACTION_CODEC.encode(
+                    PostInteraction(first_post_index, PieceShape.TRADER)
+                )
+                return tribute if tribute in legal_actions else None
             shape = PieceShape.MERCHANT if button == 3 else PieceShape.TRADER
             action = DEFAULT_ACTION_CODEC.encode(PostInteraction(post_index, shape))
             if action in legal_actions:
