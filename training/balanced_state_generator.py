@@ -19,6 +19,7 @@ from game.turn_state import TurnPhase
 from map_data.map_attributes import Map
 from training.targeted_state_generator import (
     DEVELOPMENT_RANGES,
+    FAVOUR_PAYMENT_LAYOUT_VERSION,
     EndGameScenario,
     StateGenerationError,
     _assign_some_emperor_tiles,
@@ -810,6 +811,23 @@ def _ensure_player_controls_city(game, player, pools, rng):
     return False
 
 
+def _rebalance_favour_near_markers(game, scores):
+    # Adjust only within the raw scores this attempt already chose.
+    raw = tuple(player.score for player in game.players)
+    low, high = min(raw), max(raw)
+    contributions = tuple(total - score for total, score in zip(scores, raw, strict=True))
+    lower = max(contributions) + low - 3
+    upper = min(contributions) + high
+    if lower > upper:
+        return False
+    anchor = min(upper, max(lower, min(scores)))
+    for player, score, contribution in zip(game.players, raw, contributions, strict=True):
+        player.score = max(
+            max(low, anchor - contribution), min(score, high, anchor + 3 - contribution)
+        )
+    return True
+
+
 def _is_valid_generated_state(game, request):
     scores = game.projected_scores()
     if max(scores) - min(scores) > 3:
@@ -941,6 +959,17 @@ def _build_once(request, attempt_seed, *, allow_regional_score_spread=False):
         if prepared_move is None:
             return None
         _prepared, move_target_route_index = prepared_move
+    if (
+        request.use_emperors_favour
+        and request.prepare_ending_condition
+        and request.ending_condition is EndingCondition.NEAR_BONUS_MARKERS
+        and request.strategic_focus is StrategicFocus.NONE
+        and request.regional_focus is None
+        and request.move_continuation_scenario is None
+    ):
+        scores = game.projected_scores()
+        if max(scores) - min(scores) > 3 and starting_scores_have_valid_sources(game):
+            _rebalance_favour_near_markers(game, scores)
     if not _is_valid_generated_state(game, request):
         return None
     return BalancedGeneratedState(
@@ -1032,6 +1061,8 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
         > request.move_held_piece_count
     ):
         identity["productive_gap_layout_version"] = 1
+    if request.use_emperors_favour:
+        identity["favour_payment_layout_version"] = FAVOUR_PAYMENT_LAYOUT_VERSION
     state_id = hashlib.sha256(
         json.dumps(identity, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]

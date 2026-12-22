@@ -1,4 +1,6 @@
+import json
 import tempfile
+from dataclasses import replace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -24,6 +26,28 @@ class BalancedStateSaveTests(unittest.TestCase):
             starting_scores_by_seat=(0, 0, 0),
             starting_development_by_seat=(0, 0, 0),
         )
+
+    def test_favour_payment_layout_uses_a_new_generated_state_id(self):
+        sample = self.sample()
+        with (
+            patch.object(generator, "save_game", side_effect=lambda _game, path: path),
+            patch.object(generator, "load_game"),
+            patch.object(Path, "write_text") as write_metadata,
+        ):
+            for favour in (False, True):
+                with self.subTest(favour=favour):
+                    generated = replace(
+                        sample,
+                        request=replace(sample.request, use_emperors_favour=favour),
+                    )
+                    save, _ = generator.save_balanced_state(generated, "unused")
+                    metadata = json.loads(write_metadata.call_args.args[0])
+                    self.assertEqual(
+                        metadata.get("favour_payment_layout_version"), 1 if favour else None
+                    )
+                    with patch.object(generator, "FAVOUR_PAYMENT_LAYOUT_VERSION", 2):
+                        other, _ = generator.save_balanced_state(generated, "unused")
+                    self.assertEqual(save != other, favour)
 
     def test_reads_and_validates_the_serialized_state_once(self):
         with (

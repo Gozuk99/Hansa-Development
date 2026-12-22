@@ -17,14 +17,20 @@ from map_data.constants import (
     BOOK_OF_KNOWLEDGE_MAX_VALUES,
     PRIVILEGE_COLORS,
 )
+from map_data.map_attributes import BonusMarker
 from training.balanced_state_generator import (
+    BalancedGenerationRequest,
     BonusMarkerSetup,
     EndingCondition,
+    StartingPosition,
+    generate_balanced_state,
+    starting_scores_have_valid_sources,
 )
 from training.curriculum import ACTIVE_EVALUATION_SETS
 from training.targeted_state_generator import (
     EndGameScenario,
     GenerationRequest,
+    _assign_some_emperor_tiles,
     generate_state,
     save_generated_state,
 )
@@ -547,6 +553,7 @@ class TargetedStateGeneratorTests(unittest.TestCase):
             self.assertEqual(save_path.parent, root / "near_score" / "map_1" / "3_players")
             self.assertEqual(metadata_path.with_suffix(".hansa"), save_path)
             self.assertEqual(metadata["scenario"], "near_score")
+            self.assertEqual(metadata["favour_payment_layout_version"], 1)
             self.assertEqual(
                 metadata["options"],
                 {
@@ -572,25 +579,93 @@ class TargetedStateGeneratorTests(unittest.TestCase):
         self.assertIn(len(game.players), (3, 4, 5))
         self.assertTrue(not game.use_mission_cards or game.map_num == 1)
 
+    def test_generated_favours_reserve_two_collected_markers_per_tile(self):
+        game = create_headless_game(2, 3, seed=124, use_emperors_favour=True)
+        buyer = game.players[1]
+        pool = game.selected_map.bonus_marker_pool
+        collected = [BonusMarker(pool.pop(), owner=buyer) for _ in range(3)]
+        buyer.used_bonus_markers.append(collected[0])
+        buyer.bonus_markers.extend(collected[1:])
+        original_pool = tuple(pool)
+        offered = tuple(game.tile_pool)
+        marker_points = game.projected_score_breakdown(buyer)["Bonus Marker Points"]
+        rng = mock.Mock()
+        rng.randint.return_value = len(offered)
+        rng.choice.side_effect = (
+            lambda choices: choices[0] if isinstance(choices[0], tuple) else buyer
+        )
+
+        _assign_some_emperor_tiles(game, rng)
+
+        self.assertEqual(buyer.tiles, [offered[-1]])
+        self.assertEqual(tuple(game.tile_pool), offered[:-1])
+        self.assertEqual(tuple(pool), original_pool)
+        self.assertEqual(buyer.used_bonus_markers, [collected[0], collected[2]])
+        self.assertEqual(buyer.bonus_markers, [collected[1]])
+        self.assertEqual(
+            game.projected_score_breakdown(buyer)["Bonus Marker Points"], marker_points
+        )
+        validate_loaded_game(game)
+
+    def test_balanced_favour_near_markers_keeps_funded_tiles_and_score_band(self):
+        request = BalancedGenerationRequest(
+            seed=1357,
+            map_num=3,
+            player_count=5,
+            ending_condition=EndingCondition.NEAR_BONUS_MARKERS,
+            score_range=(6, 11),
+            use_emperors_favour=True,
+            bonus_markers_remaining=1,
+            starting_position=StartingPosition.TWO_DECISIONS_BEFORE,
+        )
+        generated = generate_balanced_state(request, max_attempts=32)
+        game = generated.game
+        self.assertFalse(game.game_end)
+        self.assertEqual(len(game.selected_map.bonus_marker_pool), 1)
+        self.assertEqual(
+            sum(route.bonus_marker is not None for route in game.selected_map.routes), 3
+        )
+        self.assertEqual(
+            sum(
+                len(player.bonus_markers) + len(player.used_bonus_markers)
+                for player in game.players
+            ),
+            11,
+        )
+        self.assertTrue(any(player.tiles for player in game.players))
+        for player in game.players:
+            self.assertGreaterEqual(len(player.used_bonus_markers), 2 * len(player.tiles))
+        self.assertTrue(starting_scores_have_valid_sources(game))
+        raw = [player.score for player in game.players]
+        self.assertGreaterEqual(min(raw), 6)
+        self.assertLessEqual(max(raw), 11)
+        self.assertLessEqual(max(raw) - min(raw), 1)
+        projected = game.projected_scores()
+        self.assertLessEqual(max(projected) - min(projected), 3)
+        again = generate_balanced_state(request, max_attempts=32)
+        self.assertEqual(generated.attempt_seed, again.attempt_seed)
+        self.assertEqual(state_fingerprint(game), state_fingerprint(again.game))
+
     def test_current_player_receives_emperors_extra_action(self):
         generated = generate_state(
             GenerationRequest(
-                seed=7,
-                scenario=EndGameScenario.NEAR_SCORE,
+                seed=4,
+                scenario=EndGameScenario.NEAR_BONUS_MARKERS,
                 map_num=1,
                 player_count=3,
                 use_mission_cards=False,
                 use_emperors_favour=True,
                 use_promo_markers=False,
-            )
+            ),
+            max_attempts=1,
         )
         game = generated.game
+        player = game.current_player
 
-        expected_extra_action = int(game.OneActionOwner is game.current_player)
-        self.assertEqual(
-            game.current_player.actions_remaining,
-            game.current_player.actions + expected_extra_action,
-        )
+        self.assertIs(game.OneActionOwner, player)
+        self.assertIn("+1Action", player.tiles)
+        self.assertGreaterEqual(len(player.used_bonus_markers), 2 * len(player.tiles))
+        self.assertEqual(player.actions_remaining, player.actions + 1)
 
     def test_near_score_uses_only_seventeen_or_eighteen_points(self):
         generated = generate_state(
