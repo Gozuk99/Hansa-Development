@@ -62,6 +62,7 @@ class ReplayRecord:
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
     green_city_tribute_rules_version: int = 0
+    favour_action_timing_version: int = 1
 
     def replay(self):
         """Reconstruct the game with the setup captured alongside its trace."""
@@ -76,10 +77,14 @@ class ReplayRecord:
             explicit_bonus_end_turn=self.explicit_bonus_end_turn,
             britannia_rules_version=self.britannia_rules_version,
             green_city_tribute_rules_version=self.green_city_tribute_rules_version,
+            favour_action_timing_version=self.favour_action_timing_version,
         )
 
     def to_dict(self):
-        return {**action_schema_metadata(), **vars(self), "action_trace": list(self.action_trace)}
+        data = {**action_schema_metadata(), **vars(self), "action_trace": list(self.action_trace)}
+        if not self.use_emperors_favour:
+            data.pop("favour_action_timing_version")
+        return data
 
     @classmethod
     def from_dict(cls, data):
@@ -90,6 +95,9 @@ class ReplayRecord:
         explicit_end = data.get("explicit_bonus_end_turn", False)
         britannia_version = data.get("britannia_rules_version", 0)
         green_city_version = data.get("green_city_tribute_rules_version", 0)
+        favour_timing = data.get("favour_action_timing_version", 0 if favour else 1)
+        if type(favour_timing) is not int or favour_timing not in (0, 1):
+            raise ValueError("Replay Favour action timing version must be 0 or 1")
         if type(green_city_version) is not int or green_city_version not in (0, 1):
             raise ValueError("Replay Green-city Tribute rules version must be 0 or 1")
         if data["map_num"] != 2 and green_city_version:
@@ -116,6 +124,7 @@ class ReplayRecord:
             explicit_bonus_end_turn=explicit_end,
             britannia_rules_version=britannia_version,
             green_city_tribute_rules_version=green_city_version,
+            favour_action_timing_version=favour_timing,
         )
 
 
@@ -226,6 +235,7 @@ def replay_game(
     explicit_bonus_end_turn=False,
     britannia_rules_version=0,
     green_city_tribute_rules_version=0,
+    favour_action_timing_version=1,
 ):
     """Restore a seeded headless game by replaying validated action indices."""
     game = create_headless_game(
@@ -239,6 +249,8 @@ def replay_game(
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
+    if use_emperors_favour and favour_action_timing_version == 0:
+        game._replay_legacy_favour_timing = True
     for step, action_index in enumerate(action_trace):
         if is_recorded_green_city_skip(game, action_index):
             apply_replay_action(game, action_index)
@@ -251,6 +263,7 @@ def replay_game(
                 )
             game._apply_prevalidated_ai_action(action_index, mask)
         validate_game(game)
+    vars(game).pop("_replay_legacy_favour_timing", None)
     return game
 
 

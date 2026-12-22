@@ -43,6 +43,7 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
         explicit_bonus_end_turn=record.explicit_bonus_end_turn,
         britannia_rules_version=record.britannia_rules_version,
         green_city_tribute_rules_version=record.green_city_tribute_rules_version,
+        favour_action_timing_version=record.favour_action_timing_version,
     )
     game = create_headless_game(
         record.map_num,
@@ -53,6 +54,12 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
         britannia_rules_version=record.britannia_rules_version,
         green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     )
+    if (
+        record.use_emperors_favour
+        and record.favour_action_timing_version == 0
+        and capture_example is None
+    ):
+        game._replay_legacy_favour_timing = True
     if tiles is not None:
         set_initial_favours(game, tiles)
 

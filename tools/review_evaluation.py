@@ -95,7 +95,21 @@ def describe_choice(game, index):
 
 def review(path, *, step=None, emit=print):
     record, game = load_evaluation_record(path, restore_ai_model=False)
-    return replay_record(record, game, step=step, emit=emit)
+    return _replay_loaded_evaluation(record, game, step=step, emit=emit)
+
+
+def _replay_loaded_evaluation(record, game, **kwargs):
+    """Allow older Favour timing only while reviewing a verified archive."""
+    timing = record.get("favour_action_timing_version", 0 if game.use_emperors_favour else 1)
+    if type(timing) is not int or timing not in (0, 1):
+        raise ValueError("Evaluation Favour action timing version must be 0 or 1")
+    if not game.use_emperors_favour or timing == 1:
+        return replay_record(record, game, **kwargs)
+    game._replay_legacy_favour_timing = True
+    try:
+        return replay_record(record, game, **kwargs)
+    finally:
+        vars(game).pop("_replay_legacy_favour_timing", None)
 
 
 def replay_record(record, game, *, step=None, emit=print, before_interaction=None):
@@ -300,7 +314,7 @@ def summarize(path):
 
     with redirect_stdout(sys.stderr):
         record, game = load_evaluation_record(path, restore_ai_model=False)
-        replay_record(record, game, emit=None, before_interaction=observe)
+        _replay_loaded_evaluation(record, game, emit=None, before_interaction=observe)
     return {
         "completion_reason": record["completion_reason"],
         "interactions": len(interactions),
@@ -434,7 +448,7 @@ def summarize_claim_choices(path):
             record, game = load_evaluation_record(path, restore_ai_model=False)
             reason = record["completion_reason"]
             if reason == "action_limit":
-                replay_record(record, game, emit=None)
+                _replay_loaded_evaluation(record, game, emit=None)
                 return {"status": "unfinished", "completion_reason": reason}
 
             counts = [{"office": 0, "upgrade": 0, "other": 0} for _player in game.players]
@@ -456,7 +470,7 @@ def summarize_claim_choices(path):
                     chosen = _claim_kind(route, action.interaction_slot)
                     counts[position.current_player_index][chosen] += 1
 
-            replay_record(record, game, emit=None, before_interaction=observe)
+            _replay_loaded_evaluation(record, game, emit=None, before_interaction=observe)
     except (EOFError, OSError, ValueError) as error:
         return {"status": "unsupported", "reason": str(error)}
     return {

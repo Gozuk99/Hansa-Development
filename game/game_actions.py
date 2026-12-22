@@ -775,11 +775,13 @@ def update_stock_and_reset(route, player, placed_piece_shape=None):
     return reset_pieces
 
 
-def can_start_tile_purchase(player):
+def can_start_tile_purchase(player, *, allow_restored_budget=False):
     """A paid action has not been spent and the turn's original budget is intact."""
+    # Extra actions after forfeiting a budget must not open a new purchase.
     return (
         player.paid_actions_spent_this_turn == 0
         and player.actions_remaining == player.actions_at_turn_start
+        and (allow_restored_budget or player.actions_granted_this_turn == 0)
     )
 
 
@@ -788,7 +790,12 @@ def buy_tile(game, tile_type, bm_payment1=None, bm_payment2=None):
 
     if tile_type not in game.tile_pool:
         raise ValueError(f"Emperor's Favour tile is unavailable: {tile_type}")
-    if not can_start_tile_purchase(player):
+    # A pending payment can finish even in an older save that already began it.
+    if not can_start_tile_purchase(
+        player,
+        allow_restored_budget=game.waiting_for_buy_tile_with_bm
+        or getattr(game, "_replay_legacy_favour_timing", False),
+    ):
         raise ValueError("Emperor's Favour may only be bought at the start of a turn")
     payments = [bm_payment1, bm_payment2]
     if any(marker is None for marker in payments):

@@ -73,6 +73,7 @@ class _Translator:
         explicit_bonus_end_turn=None,
         britannia_rules_version=1,
         green_city_tribute_rules_version=1,
+        favour_action_timing_version=1,
     ):
         self.on_post_entry = on_post_entry
         self.on_displacement = on_displacement
@@ -87,6 +88,8 @@ class _Translator:
             britannia_rules_version=britannia_rules_version,
             green_city_tribute_rules_version=green_city_tribute_rules_version,
         )
+        if self.game.use_emperors_favour and favour_action_timing_version == 0:
+            self.game._replay_legacy_favour_timing = True
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
         self.original = {key: list(city.offices) for key, city in self.cities.items()}
         self.extra = {key: [] for key in self.cities}
@@ -547,6 +550,7 @@ class _Translator:
             validate_loaded_game(game)
         except GameInvariantError as error:
             raise HTNError(f"Invalid imported position: {error}") from error
+        vars(game).pop("_replay_legacy_favour_timing", None)
         return Replay(game, self.start)
 
 
@@ -563,6 +567,7 @@ def replay(
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
     green_city_tribute_rules_version=1,
+    favour_action_timing_version=1,
 ) -> Replay:
     """Replay a prefix on a fresh game; optionally observe verified post arrivals.
 
@@ -595,4 +600,5 @@ def replay(
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
+        favour_action_timing_version=favour_action_timing_version,
     ).run(record.turns[:through_turn], after_item, before_item)

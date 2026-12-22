@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 
 from game.action_schema import TILE_TYPES  # noqa: E402
 from map_data.constants import MAX_ROUTES, STARTING_BONUS_MARKER_TYPES  # noqa: E402
-from tools.review_evaluation import replay_record  # noqa: E402
+from tools.review_evaluation import _replay_loaded_evaluation  # noqa: E402
 from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
@@ -108,7 +108,7 @@ def count_winner_city_control(
         if markers is not None and layout != markers:
             continue
 
-        replay_record(record, game, emit=None)
+        _replay_loaded_evaluation(record, game, emit=None)
         winners = set(game.end_the_game())
         marker_cohorts[layout] += 1
         matched_games += 1
