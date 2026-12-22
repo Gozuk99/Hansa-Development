@@ -39,6 +39,7 @@ _OPTIONS = (
         "Analysis",
         (
             ("displacements", "Displacements"),
+            ("displacement_players", "Displacements by player"),
             ("claims", "Route claims"),
             ("winner_cities", "Winner city control"),
             ("winner_first_routes", "Winner first route action"),
@@ -249,6 +250,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     canvas = display.canvas
     canvas.fill(TAN)
     if metric not in (
+        "displacement_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
@@ -259,7 +261,34 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         draw_cities_and_offices(canvas, board.cities)
         draw_routes(canvas, board.routes)
 
-    if metric == "first_upgrades":
+    if metric == "displacement_players":
+        games = [game for game in archive.games if board_filter.matches(game)]
+        matching = len(games)
+        counts = [game.displacement_counts for game in games]
+        rows = []
+        for seat, stats in enumerate(zip(*counts, strict=True), start=1):
+            initiated = sum(value for value, _ in stats)
+            known = [value for _, value in stats if value is not None]
+            initiated_label = str(initiated) if matching == 1 else f"{initiated / matching:.1f}"
+            received_label = "Unavailable"
+            if known:
+                received_label = (
+                    str(known[0]) if matching == 1 else f"{sum(known) / len(known):.1f}"
+                )
+            rows.append((f"Player {seat}", initiated_label, received_label))
+        _draw_analysis_table(
+            canvas,
+            "Displacements by player",
+            "Event counts" if matching == 1 else "Average per matching game",
+            (("Seat", 100), ("Initiated", 330), ("Received", 560)),
+            rows,
+        )
+        rates = ()
+        summary = "One event per displacement; response placements do not add to these counts."
+        verified = sum(game.displacements_received_by_seat is not None for game in games)
+        if verified < matching:
+            summary += f" Received: {verified} of {matching} games verified."
+    elif metric == "first_upgrades":
         matching, total_seats, counts = archive.first_upgrade_counts(board_filter)
         _draw_first_upgrades(canvas, total_seats, counts)
         rates = ()
@@ -344,6 +373,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     if metric not in (
         "winner_cities",
         "winner_offices",
+        "displacement_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
