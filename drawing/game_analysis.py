@@ -32,6 +32,11 @@ _OPTIONS = (
     ("map_num", "Filter map", ((None, "All"), *_MAPS)),
     ("player_count", "Filter players", ((None, "All"), *_PLAYERS)),
     ("tiles", "Filter tiles", ((None, "Any"), (True, "On"), (False, "Off"))),
+    (
+        "recorded_controller",
+        "Game source",
+        ((None, "All"), ("human-only", "Human only"), ("mixed", "Mixed"), ("unknown", "Unknown")),
+    ),
     ("view_map", "View map", _MAPS),
     ("view_seats", "View players", _PLAYERS),
     (
@@ -493,8 +498,9 @@ def _draw_controls(display, scope, view, opened, archive, options=None):
         if opened == field:
             for offset, (option, text) in enumerate(values, 1):
                 choices.append((rect.move(0, offset * rect.height), field, option, text))
-    label("Mission Cards: not verified", panel.x + 15, 778)
-    label("Promo markers: not verified", panel.x + 15, 807)
+    notice_y = 20 + len(options) * 68 + 10
+    label("Mission Cards: not verified", panel.x + 15, notice_y)
+    label("Promo markers: not verified", panel.x + 15, notice_y + 29)
     for rect, _, _, text in choices:
         canvas.fill((103, 94, 78), rect)
         pygame.draw.rect(canvas, (170, 151, 120), rect, width=1)
