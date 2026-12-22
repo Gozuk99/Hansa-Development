@@ -60,6 +60,7 @@ _OPTIONS = (
             ("board_players", "Board and moves by player"),
             ("final_scores_players", "Final scores by player"),
             ("winner_comparison", "Winners vs other players"),
+            ("final_cities_players", "Final cities by player"),
         ),
     ),
 )
@@ -686,6 +687,78 @@ def _draw_winner_comparison(canvas, comparison):
     )
 
 
+def _wrap_city_labels(labels, font, width):
+    lines = []
+    current = ""
+    for label in labels:
+        combined = f"{current}, {label}" if current else label
+        if current and font.size(combined)[0] > width:
+            lines.append(current)
+            current = label
+        else:
+            current = combined
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _final_city_rows(board, game):
+    names = {city_code(city): city.name for city in board.cities}
+    rows = []
+    for index in range(game.player_count):
+        offices = _seat_fact(game.final_office_cities_by_seat, index)
+        controls = _seat_fact(game.final_controlled_city_codes_by_seat, index)
+        office_labels = (
+            tuple(
+                f"{name} ×{count}" if count > 1 else name
+                for name, count in sorted((names.get(code, code), count) for code, count in offices)
+            )
+            if offices is not None
+            else ("n/a",)
+        )
+        control_labels = (
+            tuple(sorted(names.get(code, code) for code in controls))
+            if controls is not None
+            else ("n/a",)
+        )
+        rows.append(
+            (f"Player {index + 1}", office_labels or ("None",), control_labels or ("None",))
+        )
+    return rows
+
+
+def _draw_final_cities(canvas, board, games):
+    font = pygame.font.Font(None, 29)
+    title = pygame.font.Font(None, 56)
+    ink = (34, 31, 30)
+
+    def text(label, x, y, style=font):
+        canvas.blit(style.render(label, True, ink), (x, y))
+
+    text("Final cities by player", 100, 80, title)
+    if len(games) != 1:
+        text("City names are shown for one matching recording.", 100, 152)
+        text("For totals or averages, choose Board and moves by player.", 100, 184)
+        return
+    text(
+        "Office counts are shown where a player has more than one in a city. n/a = unverified.",
+        100,
+        152,
+    )
+    text("Seat", 100, 204)
+    text("Cities with offices", 300, 204)
+    text("Cities controlled", 1100, 204)
+    y = 245
+    for seat, offices, controls in _final_city_rows(board, games[0]):
+        left = _wrap_city_labels(offices, font, 780)
+        right = _wrap_city_labels(controls, font, 630)
+        text(seat, 100, y)
+        for x, lines in ((300, left), (1100, right)):
+            for line, label in enumerate(lines):
+                text(label, x, y + line * 28)
+        y += max(len(left), len(right)) * 28 + 14
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -706,6 +779,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "board_players",
         "final_scores_players",
         "winner_comparison",
+        "final_cities_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
@@ -791,6 +865,12 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
             f"{comparison.unknown_winner_games} matching games have unverified winners. "
             "n/a = no verified values."
         )
+    elif metric == "final_cities_players":
+        games = [game for game in archive.games if board_filter.matches(game)]
+        matching = len(games)
+        _draw_final_cities(canvas, board, games)
+        rates = ()
+        summary = "Offices in a city and control of that city are separate."
     elif metric in ("winner_cities", "winner_offices"):
         if metric == "winner_offices":
             matching, unknown, rates = archive.winner_office_rates(board_filter)
@@ -847,6 +927,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "board_players",
         "final_scores_players",
         "winner_comparison",
+        "final_cities_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
