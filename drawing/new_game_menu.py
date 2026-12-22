@@ -12,7 +12,7 @@ import sys
 import pygame
 
 from drawing import game_questions
-from drawing.save_dialogs import choose_analysis_folder, choose_load_file
+from drawing.save_dialogs import choose_analysis_file, choose_analysis_folder, choose_load_file
 from drawing.scaled_display import ScaledDisplay
 from game.game_config import (
     EMPERORS_FAVOUR_TILES,
@@ -128,7 +128,7 @@ class NewGameMenu:
     def draw(self):
         self.buttons.clear()
         self.screen.fill(BACKGROUND)
-        pygame.draw.rect(self.screen, PANEL, (24, 20, 932, 890), border_radius=12)
+        pygame.draw.rect(self.screen, PANEL, (24, 20, 932, 916), border_radius=12)
         self.screen.blit(
             self.title_font.render("Create New Game", True, INK),
             (48, 38),
@@ -281,6 +281,12 @@ class NewGameMenu:
             "Game Analysis",
             self._open_game_analysis,
         )
+        self.button(
+            pygame.Rect(205, 906, 175, 28),
+            "Single recording",
+            self._open_single_recording,
+            small=True,
+        )
         self.display.present()
 
     def _draw_mode_buttons(self, y, module, x=330):
@@ -376,13 +382,16 @@ class NewGameMenu:
         except Exception as error:
             self.error = f"Game questions unavailable: {error}"
 
-    def _open_game_analysis(self):
+    def _open_single_recording(self):
+        self._open_game_analysis(single_recording=True)
+
+    def _open_game_analysis(self, *, single_recording=False):
         if self.analysis_process is not None and self.analysis_process.poll() is None:
             self.error = "Game Analysis is already open."
             return
         try:
-            folder = choose_analysis_folder()
-            if folder is None:
+            path = choose_analysis_file() if single_recording else choose_analysis_folder()
+            if path is None:
                 return
             self.analysis_process = subprocess.Popen(
                 [
@@ -390,8 +399,8 @@ class NewGameMenu:
                     "-B",
                     "-m",
                     "drawing.game_analysis",
-                    "--choose-scan",
-                    str(folder.absolute()),
+                    "--single-recording" if single_recording else "--choose-scan",
+                    str(path.absolute()),
                 ],
                 cwd=Path(__file__).resolve().parents[1],
             )
@@ -489,7 +498,10 @@ class NewGameMenu:
                             )
                         elif event.button == 1:
                             action()
-                            load_picker_closed = action == self._load_saved_game
+                            load_picker_closed = action in (
+                                self._load_saved_game,
+                                self._open_single_recording,
+                            )
                         break
             self.clock.tick(30)
         return self.result

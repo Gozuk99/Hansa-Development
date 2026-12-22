@@ -132,3 +132,19 @@ def choose_analysis_folder() -> Path | None:
     finally:
         root.destroy()
     return Path(directory) if directory else None
+
+
+def choose_analysis_file() -> Path | None:
+    """Select one original HTN recording without changing or exporting it."""
+    from tkinter import filedialog
+
+    root = _dialog_root()
+    try:
+        filename = filedialog.askopenfilename(
+            parent=root,
+            title="Open a completed HTN recording",
+            filetypes=(("Hansa Teutonica Notation", "*.htn"),),
+        )
+    finally:
+        root.destroy()
+    return Path(filename) if filename else None
