@@ -26,7 +26,7 @@ def main(argv=()) -> int:
             ):
                 parser.error("Choose one trusted .hansa file")
             try:
-                game = load_game(source, restore_ai_model=False)
+                game = load_game(source, restore_ai_model=False, allow_legacy_terminal_review=True)
             except (OSError, ValueError) as error:
                 parser.exit(1, f"Could not inspect save: {error}\n")
             show_saved_board(game)
