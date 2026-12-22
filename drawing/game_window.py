@@ -47,6 +47,7 @@ from game.structured_actions import (
     SupplyInteraction,
     TileInteraction,
 )
+from game.game_runner import FAVOUR_ACTION_TIMING_VERSION
 from game.turn_state import TurnPhase
 from game.win_rollout import LiveRollouts
 from map_data.constants import COLOR_NAMES, TAN
@@ -62,7 +63,7 @@ class GameWindow:
         self._htn_favours = (
             tuple(game.tile_pool) if record_htn and game.use_emperors_favour else None
         )
-        self._htn_favour_timing_version = 1
+        self._htn_favour_timing_version = FAVOUR_ACTION_TIMING_VERSION
         saved_recording = vars(game).pop("_saved_desktop_htn", None)
         if saved_recording is not None and not record_htn:
             from notation.desktop_recording import restore_recording
@@ -136,7 +137,17 @@ class GameWindow:
             game.apply_exact_income(traders, merchants, hold_turn=True)
             self._record_action(("income-hold", traders, merchants))
             return
-        game.apply_action(index)
+        # A verified old desktop log must continue using its recorded turn handoff.
+        # Do not re-enable v0's restored-budget purchase in a live resumed game.
+        timing = getattr(self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION)
+        if game.use_emperors_favour and timing < FAVOUR_ACTION_TIMING_VERSION:
+            game._replay_legacy_favour_turn_end = True
+            try:
+                game.apply_action(index)
+            finally:
+                vars(game).pop("_replay_legacy_favour_turn_end", None)
+        else:
+            game.apply_action(index)
         self._record_action(index)
 
     def _hold_after_income(self):
@@ -578,7 +589,9 @@ class GameWindow:
                     self.game,
                     self._htn_actions,
                     self._htn_favours,
-                    favour_action_timing_version=getattr(self, "_htn_favour_timing_version", 1),
+                    favour_action_timing_version=getattr(
+                        self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION
+                    ),
                 )
             saved_path = save_game(
                 self.game,
@@ -627,7 +640,9 @@ class GameWindow:
             green_city_tribute_rules_version=getattr(
                 self.game, "green_city_tribute_rules_version", 0
             ),
-            favour_action_timing_version=getattr(self, "_htn_favour_timing_version", 1),
+            favour_action_timing_version=getattr(
+                self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION
+            ),
         )
         text = (
             export_base_game(record, initial_favours=self._htn_favours)
@@ -735,7 +750,7 @@ class GameWindow:
                     self.game, "green_city_tribute_rules_version", 0
                 ),
                 favour_action_timing_version=(
-                    getattr(self, "_htn_favour_timing_version", 1)
+                    getattr(self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION)
                     if self.game.use_emperors_favour
                     else 0
                 ),
