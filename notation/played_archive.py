@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from game.action_schema import TILE_TYPES, action_schema_metadata, validate_action_schema_metadata
-from game.game_runner import ReplayRecord
+from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, ReplayRecord
 from notation.htn import parse
 from notation.setup import BOARDS
 from notation.export_file import write_htn
@@ -84,10 +84,12 @@ def save_played_game(
     ):
         raise ValueError("The learning archive needs a valid starting Favour display")
     if favour_action_timing_version is None:
-        favour_action_timing_version = int(initial_favours is not None)
+        favour_action_timing_version = (
+            FAVOUR_ACTION_TIMING_VERSION if initial_favours is not None else 0
+        )
     if (
         type(favour_action_timing_version) is not int
-        or favour_action_timing_version not in (0, 1)
+        or favour_action_timing_version not in (0, 1, FAVOUR_ACTION_TIMING_VERSION)
         or (favour_action_timing_version and initial_favours is None)
     ):
         raise ValueError("The learning archive needs a valid Favour action timing version")
@@ -234,7 +236,11 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
     if type(explicit_end) is not bool:
         raise ValueError("Invalid recorded bonus end-turn mode")
     favour_action_timing_version = data.get("favour_action_timing_version", 0)
-    if type(favour_action_timing_version) is not int or favour_action_timing_version not in (0, 1):
+    if type(favour_action_timing_version) is not int or favour_action_timing_version not in (
+        0,
+        1,
+        FAVOUR_ACTION_TIMING_VERSION,
+    ):
         raise ValueError("Invalid recorded Favour action timing version")
     identity_parts = [digest, seed, trace]
     if (
@@ -299,6 +305,8 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
         explicit_bonus_end_turn=explicit_end,
         britannia_rules_version=britannia_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
-        favour_action_timing_version=favour_action_timing_version if module == "EF" else 1,
+        favour_action_timing_version=(
+            favour_action_timing_version if module == "EF" else FAVOUR_ACTION_TIMING_VERSION
+        ),
     )
     return identity, text, parsed, record, set(humans), tiles

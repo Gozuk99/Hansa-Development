@@ -4,7 +4,12 @@ from game.action_schema import (
     action_schema_metadata,
     validate_action_schema_metadata,
 )
-from game.game_runner import create_headless_game
+from game.game_runner import (
+    FAVOUR_ACTION_TIMING_VERSION,
+    clear_favour_replay_timing,
+    create_headless_game,
+    set_favour_replay_timing,
+)
 from notation.export_base import _public_outcome
 from notation.export_favours import set_initial_favours
 from notation.recorded_action import apply_recorded_action, valid_recorded_action
@@ -16,7 +21,9 @@ def _setup(game):
     return (game.map_num, len(game.players), game.seed, game.use_emperors_favour)
 
 
-def capture_recording(game, actions, initial_favours, *, favour_action_timing_version=1):
+def capture_recording(
+    game, actions, initial_favours, *, favour_action_timing_version=FAVOUR_ACTION_TIMING_VERSION
+):
     result = {
         "version": 1 if all(type(event) is int for event in actions) else 2,
         "setup": _setup(game),
@@ -60,7 +67,7 @@ def restore_recording(game, saved):
     ):
         return None
     favour_timing = saved.get("favour_action_timing_version", 0)
-    if type(favour_timing) is not int or favour_timing not in (0, 1):
+    if type(favour_timing) is not int or favour_timing not in (0, 1, FAVOUR_ACTION_TIMING_VERSION):
         return None
     configuration = getattr(game, "configuration", None)
     if (
@@ -102,15 +109,17 @@ def restore_recording(game, saved):
         )
         if favours is not None:
             set_initial_favours(replayed, favours)
-            if favour_timing == 0:
-                replayed._replay_legacy_favour_timing = True
+            set_favour_replay_timing(replayed, favour_timing)
         for event in actions:
             apply_recorded_action(replayed, event)
-        vars(replayed).pop("_replay_legacy_favour_timing", None)
+        clear_favour_replay_timing(replayed)
         if (
             replayed.game_end != game.game_end
             or replayed.round_number != game.round_number
             or replayed.rng.getstate() != game.rng.getstate()
+            or replayed.tile_to_buy != game.tile_to_buy
+            or getattr(replayed.first_bm_to_spend_on_tile, "type", None)
+            != getattr(game.first_bm_to_spend_on_tile, "type", None)
             or _public_outcome(replayed) != _public_outcome(game)
             or tuple(replayed.ai_action_mask()) != tuple(game.ai_action_mask())
         ):
