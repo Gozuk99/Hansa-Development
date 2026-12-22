@@ -32,11 +32,6 @@ _OPTIONS = (
     ("map_num", "Filter map", ((None, "All"), *_MAPS)),
     ("player_count", "Filter players", ((None, "All"), *_PLAYERS)),
     ("tiles", "Filter tiles", ((None, "Any"), (True, "On"), (False, "Off"))),
-    (
-        "recorded_controller",
-        "Game source",
-        ((None, "All"), ("human-only", "Human only"), ("mixed", "Mixed"), ("unknown", "Unknown")),
-    ),
     ("view_map", "View map", _MAPS),
     ("view_seats", "View players", _PLAYERS),
     (
@@ -98,6 +93,16 @@ def _archive_options(archive):
             "purchased_tile",
             "Tile purchased",
             ((None, "Any"), ("none", "None bought"), *_TILE_CHOICES),
+        ),
+        (
+            "recorded_controller",
+            "Game source",
+            (
+                (None, "All"),
+                ("human-only", "Human only"),
+                ("mixed", "Mixed"),
+                ("unknown", "Unknown"),
+            ),
         ),
     )
 
