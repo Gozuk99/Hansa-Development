@@ -517,10 +517,8 @@ def main(argv=None):
         _require_opening_output_copies(
             opening_outputs, read_only_roots=protected, allow_backup_root=default_run
         )
-        if not args.playable_model.is_file() or not args.csv.is_file():
-            raise SystemExit(
-                "Focused curriculum requires the completed playable model and results."
-            )
+        if not args.playable_model.is_file():
+            raise SystemExit("Focused curriculum requires the completed playable model.")
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
             f"Copy results.csv from the same completed batch to {args.csv}, "
@@ -556,6 +554,10 @@ def main(argv=None):
                     "Keep focused curriculum separate from undo and opening experiments."
                 )
             if "focused_profile" not in focused_state and args.focused_backup is None:
+                if not args.csv.is_file():
+                    raise SystemExit(
+                        "First-time focused training requires the completed results CSV."
+                    )
                 if not default_run:
                     raise SystemExit(
                         "Pass --focused-backup pointing to the original completed backup folder."
