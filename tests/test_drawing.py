@@ -1305,6 +1305,85 @@ class DrawingTests(unittest.TestCase):
                             ),
                         )
 
+    def test_favour_purchase_hands_desktop_turn_to_next_player(self):
+        tile = "+1Action"
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                for extra_marker in (None, "3Actions", "4Actions"):
+                    with self.subTest(map=map_num, seats=player_count, remaining=extra_marker):
+                        game = GameConfiguration(
+                            map_num=map_num,
+                            player_count=player_count,
+                            player_controls=(PlayerControl.HUMAN,) * player_count,
+                            seed=73,
+                            use_emperors_favour=True,
+                            emperor_tile_mode="manual",
+                            emperor_tiles=EMPERORS_FAVOUR_TILES[:player_count],
+                        ).create_game()
+                        buyer, incoming = game.players[:2]
+                        markers = ["SwapOffice", "SwapOffice"]
+                        remaining = [extra_marker, "UpgradeAbility"] if extra_marker else []
+                        for kind in [*markers, *remaining]:
+                            game.selected_map.bonus_marker_pool.remove(kind)
+                            marker = BonusMarker(kind)
+                            marker.owner = buyer
+                            buyer.bonus_markers.append(marker)
+
+                        window = GameWindow.__new__(GameWindow)
+                        window.game = game
+                        window.screen = pygame.Surface(
+                            (game.selected_map.map_width + 1100, game.selected_map.map_height)
+                        )
+                        window.font = pygame.font.Font(None, 22)
+                        window.choice_rects = {}
+                        window.page_rects = {}
+                        window.context_choices = ()
+                        window.context_page = 0
+                        window.live_rollouts = Mock()
+                        window._htn_actions = None
+                        panel = pygame.Rect(game.selected_map.map_width + 810, 10, 280, 488)
+                        legal = window.legal_actions()
+                        window.layout = redraw_window(window.screen, game, legal)
+                        action = window.action_for_click(
+                            window.layout.tile_rects[tile].center, 1, legal
+                        )
+                        self.assertEqual(action, 641)
+                        window._apply_action(action)
+
+                        if remaining:
+                            for _ in range(2):
+                                self.assertIs(window.acting_player, buyer)
+                                legal = window.legal_actions()
+                                window.layout = redraw_window(window.screen, game, legal)
+                                window.draw_context_choices(panel, legal)
+                                rect = (
+                                    window.choice_rects.get(592) or window.layout.action_rects[592]
+                                )
+                                action = window.action_for_click(rect.center, 1, legal)
+                                self.assertEqual(action, 592)
+                                window._apply_action(action)
+
+                        self.assertIs(window.acting_player, incoming)
+                        self.assertEqual(buyer.tiles, [tile])
+                        self.assertEqual(
+                            [marker.type for marker in buyer.used_bonus_markers], markers
+                        )
+                        self.assertEqual([marker.type for marker in buyer.bonus_markers], remaining)
+                        self.assertNotIn(tile, game.tile_pool)
+                        self.assertEqual(phase_prompt(game), "Choose an action — 2 remaining")
+                        self.assertTrue(
+                            all(
+                                not isinstance(
+                                    DEFAULT_ACTION_CODEC.decode(index), BonusMarkerInteraction
+                                )
+                                for index in window.legal_actions()
+                            )
+                        )
+                        font = drawing_utils.FONT_LARGE
+                        with patch.object(drawing_utils, "FONT_LARGE", wraps=font) as banner:
+                            drawing_utils.draw_actions_remaining(window.screen, game)
+                        banner.render.assert_called_once_with("Actions: 2", True, incoming.color)
+
     def test_tile_card_cannot_answer_an_income_favour(self):
         card = EMPERORS_FAVOUR_TILES[0]
         income_favour = "+1IncomeIfOthersIncome"
