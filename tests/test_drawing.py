@@ -1,5 +1,6 @@
 import random
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,6 +30,7 @@ from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import (
+    ADDITIONAL_TRADING_POST_SLOT,
     ROUTE_OUTCOME_SLOT_START,
     ActionSchemaCompatibilityError,
     BONUS_MARKER_SLOT_BY_TYPE,
@@ -48,7 +50,7 @@ from game.structured_actions import (
     TileInteraction,
 )
 from map_data.constants import COLOR_NAMES
-from map_data.map_attributes import BonusMarker
+from map_data.map_attributes import BonusMarker, Map
 from tests.test_htn_rotation_export import completed_rotation_game
 
 from tests.htn_fixtures import rules_of
@@ -1154,6 +1156,273 @@ class DrawingTests(unittest.TestCase):
                         self.assertFalse(
                             any(rect.colliderect(other) for other in layout.action_rects.values())
                         )
+
+    def test_marker_moves_show_the_owner_of_each_held_piece_in_order(self):
+        for kind, shapes, reversed_pickups in (
+            ("MoveAny2", ("square", "square"), False),
+            ("MoveAny2", ("square", "square"), True),
+            ("MoveAny2", ("square", "circle"), True),
+            ("Move3", ("square", "circle"), False),
+        ):
+            with self.subTest(kind=kind, shapes=shapes, reversed_pickups=reversed_pickups):
+                game = GameConfiguration(map_num=3, seed=124).create_game()
+                actor, blue, purple = game.players
+                route = next(
+                    route
+                    for route in game.selected_map.routes
+                    if route.has_permanent_bm_type == "MoveAny2"
+                    and route.cities[0].name == "Canterbury"
+                )
+                posts = [post for road in game.selected_map.routes for post in road.posts]
+
+                def occupy(post, player, shape):
+                    if shape == "circle" and not player.has_general_stock(shape):
+                        player.perform_upgrade("Book")
+                    stock = (
+                        "general_stock" if player.has_general_stock(shape) else "personal_supply"
+                    )
+                    attr = f"{stock}_{shape}s"
+                    setattr(player, attr, getattr(player, attr) - 1)
+                    post.claim(player, shape)
+
+                if kind == "MoveAny2":
+                    for post in route.posts:
+                        occupy(post, actor, post.required_shape or "square")
+                outside = [
+                    post
+                    for post in posts
+                    if post not in route.posts and post.region is None and not post.required_shape
+                ]
+                pieces = list(zip(outside[:2], (blue, purple), shapes, strict=True))
+                for post, owner, shape in pieces:
+                    occupy(post, owner, shape)
+                if reversed_pickups:
+                    pieces.reverse()
+                if kind == "MoveAny2":
+                    game.apply_structured_action(
+                        RouteInteraction(game.selected_map.routes.index(route), 0)
+                    )
+                else:
+                    game.selected_map.bonus_marker_pool.remove(kind)
+                    actor.bonus_markers.append(BonusMarker(kind, owner=actor))
+                    game.apply_structured_action(
+                        BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[kind])
+                    )
+
+                window = GameWindow.__new__(GameWindow)
+                window.game = game
+                window.choice_rects = {}
+                window.suggestion_model = object()
+                for post, _, shape in pieces:
+                    interaction = PostInteraction(
+                        posts.index(post),
+                        PieceShape.MERCHANT if shape == "circle" else PieceShape.TRADER,
+                    )
+                    index = DEFAULT_ACTION_CODEC.encode(interaction)
+                    button = 3 if shape == "circle" else 1
+                    self.assertEqual(
+                        window.action_for_click(post.pos, button, window.legal_actions()), index
+                    )
+                    game.apply_ai_action(index)
+                if kind == "Move3":
+                    game.apply_structured_action(ControlInteraction(0))
+
+                for held_count, (_, owner, shape) in zip((2, 1), pieces, strict=True):
+                    color = COLOR_NAMES[owner.color].title()
+                    piece = "Merchant" if shape == "circle" else "Trader"
+                    self.assertIn(
+                        f"Next placement: {color} {piece} ({held_count} held)", phase_prompt(game)
+                    )
+                    legal = window.legal_actions()
+                    index = next(
+                        i
+                        for i in legal
+                        if isinstance(DEFAULT_ACTION_CODEC.decode(i), PostInteraction)
+                    )
+                    self.assertTrue(
+                        action_label(index, game).startswith(f"Move {color} {piece.lower()} here")
+                    )
+                    with patch.object(window, "_rank_legal_actions", return_value=[(index, 1.0)]):
+                        window.suggest_move(legal)
+                    self.assertIn(f"Move {color} {piece.lower()} here", window.suggestion[1])
+                    dest = game.post_context(DEFAULT_ACTION_CODEC.decode(index).post_slot)[1]
+                    self.assertEqual(
+                        window.action_for_click(dest.pos, 3 if shape == "circle" else 1, legal),
+                        index,
+                    )
+                    game.apply_ai_action(index)
+                    self.assertIs(dest.owner, owner)
+                self.assertIs(game.current_player, actor)
+                self.assertFalse(game.waiting_for_bm_move_any_2)
+                self.assertFalse(game.waiting_for_bm_move3)
+
+    def test_tribute_route_posts_map_to_one_canonical_action(self):
+        marker = "Tribute4EstablishingTP"
+        supply = [
+            kind for kind, count in Map.STANDARD_BONUS_MARKER_SUPPLY.items() for _ in range(count)
+        ]
+        supply.remove("PlaceAdjacent")
+        supply.append(marker)
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    game = GameConfiguration(
+                        map_num=map_num,
+                        player_count=player_count,
+                        player_controls=(PlayerControl.HUMAN,) * player_count,
+                        use_promo_markers=True,
+                        promo_marker_mode="manual",
+                        promo_markers=tuple(supply),
+                        seed=124,
+                    ).create_game()
+                    actor = game.current_player
+                    game.selected_map.bonus_marker_pool.remove(marker)
+                    actor.bonus_markers.append(BonusMarker(marker, owner=actor))
+                    game.apply_structured_action(
+                        BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[marker])
+                    )
+
+                    window = GameWindow.__new__(GameWindow)
+                    window.game = game
+                    window.choice_rects = {}
+                    legal = window.legal_actions()
+                    self.assertTrue(legal)
+                    for index in legal:
+                        action = DEFAULT_ACTION_CODEC.decode(index)
+                        route, canonical = game.post_context(action.post_slot)
+                        self.assertIs(canonical, route.posts[0])
+                        for post in route.posts:
+                            self.assertEqual(window.action_for_click(post.pos, 1, legal), index)
+                            self.assertIsNone(window.action_for_click(post.pos, 3, legal))
+                        secondary = route.posts[1]
+                        self.assertIsNone(
+                            window.action_for_click(
+                                secondary.pos, 1, [choice for choice in legal if choice != index]
+                            )
+                        )
+                    index = legal[0]
+                    route, _ = game.post_context(DEFAULT_ACTION_CODEC.decode(index).post_slot)
+                    posts_before = [(post.owner, post.owner_piece_shape) for post in route.posts]
+                    before = actor.personal_supply_squares
+                    game.apply_ai_action(window.action_for_click(route.posts[1].pos, 1, legal))
+                    self.assertEqual(route.tribute_owners, [actor])
+                    self.assertEqual(actor.personal_supply_squares, before - 1)
+                    self.assertEqual(
+                        [(post.owner, post.owner_piece_shape) for post in route.posts], posts_before
+                    )
+
+    def test_additional_trading_post_names_the_route_for_each_choice(self):
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    game = GameConfiguration(
+                        map_num=map_num,
+                        player_count=player_count,
+                        player_controls=(PlayerControl.HUMAN,) * player_count,
+                        seed=124,
+                    ).create_game()
+                    actor, rival = game.players[:2]
+                    options = {
+                        city: [
+                            route
+                            for route in city.routes
+                            if route.permanent_bonus_marker is None
+                            and any(post.required_shape is None for post in route.posts)
+                        ]
+                        for city in game.selected_map.cities
+                        if city.offices
+                    }
+                    city, routes = min(
+                        (
+                            (city, routes[:2])
+                            for city, routes in options.items()
+                            if len(routes) >= 2
+                        ),
+                        key=lambda option: sum(len(route.posts) for route in option[1]),
+                    )
+
+                    def stock_piece(player, shape):
+                        stock = (
+                            "general_stock"
+                            if player.has_general_stock(shape)
+                            else "personal_supply"
+                        )
+                        attr = f"{stock}_{shape}s"
+                        setattr(player, attr, getattr(player, attr) - 1)
+
+                    office = city.offices[0]
+                    stock_piece(rival, office.shape)
+                    office.controller = rival
+                    office.owner_piece_shape = office.shape
+                    actor.perform_upgrade("Book")
+                    for route in routes:
+                        for post in route.posts:
+                            shape = post.required_shape or "square"
+                            stock_piece(actor, shape)
+                            post.claim(actor, shape)
+                    actor.bonus_markers.append(BonusMarker("PlaceAdjacent", owner=actor))
+                    game.selected_map.bonus_marker_pool.remove("PlaceAdjacent")
+                    game.apply_structured_action(
+                        BonusMarkerInteraction(ADDITIONAL_TRADING_POST_SLOT)
+                    )
+
+                    window = GameWindow.__new__(GameWindow)
+                    window.game = game
+                    window.screen = pygame.Surface(
+                        (game.selected_map.map_width + 1100, game.selected_map.map_height)
+                    )
+                    window.font = Mock(wraps=pygame.font.Font(None, 22))
+                    window.compact_suggestion_font = Mock(wraps=pygame.font.Font(None, 16))
+                    window.choice_rects, window.page_rects = {}, {}
+                    window.context_choices, window.context_page = (), 0
+                    window.suggestion_model = object()
+                    legal = window.legal_actions()
+                    panel = pygame.Rect(game.selected_map.map_width + 810, 10, 280, 488)
+                    window.draw_context_choices(panel, legal)
+                    rendered = {
+                        call.args[0]
+                        for font in (window.font, window.compact_suggestion_font)
+                        for call in font.render.call_args_list
+                    }
+                    indices, labels = [], []
+                    for route in routes:
+                        endpoint = route.cities.index(city)
+                        route_slot = game.selected_map.routes.index(route)
+                        index = DEFAULT_ACTION_CODEC.encode(
+                            RouteInteraction(route_slot, ROUTE_OUTCOME_SLOT_START + 2 * endpoint)
+                        )
+                        label = f"Trader: {city.name} · via {route.cities[1 - endpoint].name}"
+                        self.assertIn(label, rendered)
+                        self.assertEqual(
+                            window.action_for_click(window.choice_rects[index].center, 1, legal),
+                            index,
+                        )
+                        copy = deepcopy(game)
+                        copy.apply_ai_action(index)
+                        self.assertTrue(
+                            all(
+                                post.owner is None
+                                for post in copy.selected_map.routes[route_slot].posts
+                            )
+                        )
+                        other_route = game.selected_map.routes.index(
+                            next(r for r in routes if r is not route)
+                        )
+                        self.assertTrue(
+                            all(
+                                post.owner is copy.current_player
+                                for post in copy.selected_map.routes[other_route].posts
+                            )
+                        )
+                        indices.append(index)
+                        labels.append(label)
+                    with patch.object(
+                        window, "_rank_legal_actions", return_value=[(i, 1.0) for i in indices]
+                    ):
+                        window.suggest_move(legal)
+                    self.assertEqual(
+                        set(window.suggestion[1:]), {f"50.0%: {label}" for label in labels}
+                    )
 
     def test_place_two_prompts_distinguish_route_pieces_and_optional_regional_bonus(self):
         for map_num, blocked in ((2, False), (3, False), (3, True)):
