@@ -47,6 +47,7 @@ def validate_loaded_game(game):
         "player orders must be consecutive and match their seats",
     )
     _require(len({player.color for player in players}) == len(players), "player colors repeat")
+    _validate_east_west_awards(game, players)
     configuration = getattr(game, "configuration", None)
     if configuration is not None:
         configuration.validate()
@@ -115,6 +116,18 @@ def _reference_route_layout(map_type, player_count):
     # Keep only immutable layout data, never the mutable reference map itself.
     reference = map_type() if map_type is Map2 else map_type(player_count)
     return _route_layout(reference)
+
+
+def _validate_east_west_awards(game, players):
+    count = game.east_west_completed_count
+    awardees = game.players_who_completed_east_west
+    _require(type(count) is int and 0 <= count <= 3, "invalid East-West award count")
+    _require(type(awardees) is set, "East-West awardees must be a set")
+    _require(
+        all(any(owner is player for player in players) for owner in awardees),
+        "East-West awardee is not a player in this game",
+    )
+    _require(len(awardees) == count, "East-West award count and players disagree")
 
 
 def _validate_map_graph(game, known_players, expected_map_type):
@@ -307,6 +320,26 @@ def _validate_pending_state(game, known_players):
         all(player in known_players for player in game.pending_tribute_income_owners),
         "pending Income references an unknown player",
     )
+    favour_owner = game.pending_income_favour_owner
+    if favour_owner is not None:
+        _require(
+            favour_owner is game.income_favour_responder(game.current_player),
+            "pending Emperor's Favour income has the wrong recipient",
+        )
+        _require(
+            game.active_player == favour_owner.order - 1,
+            "active player does not match the Emperor's Favour income recipient",
+        )
+    if game.pending_tribute_income_owners:
+        tribute_actor = (
+            game.current_player
+            if game.route_pieces_before_tribute
+            else game.pending_tribute_income_owners[0]
+        )
+        _require(
+            game.active_player == tribute_actor.order - 1,
+            "active player does not match the pending Tribute workflow",
+        )
     _require(game.replace_bonus_marker >= 0, "negative replacement bonus-marker count")
     _require(
         len(game.pending_bonus_markers) <= game.replace_bonus_marker,
@@ -334,11 +367,21 @@ def _validate_pending_state(game, known_players):
     if game.waiting_for_buy_tile_with_bm:
         _require(game.use_emperors_favour, "tile purchase is pending while its module is disabled")
         _require(game.tile_to_buy in game.tile_pool, "pending tile purchase is unavailable")
+        first_marker = game.first_bm_to_spend_on_tile
+        _require(
+            first_marker is None
+            or any(first_marker is marker for marker in game.current_player.bonus_markers),
+            "pending tile payment references an unavailable bonus marker",
+        )
     else:
         _require(game.tile_to_buy is None, "stale pending tile purchase")
         _require(game.first_bm_to_spend_on_tile is None, "stale tile payment marker")
     if game.waiting_for_displaced_player:
         displaced = game.displaced_player
+        _require(
+            game.active_player == displaced.player.order - 1,
+            "active player does not match the displaced player",
+        )
         initial_piece_count = 3 if displaced.displaced_shape == "circle" else 2
         if (
             displaced.displaced_shape == "square"
