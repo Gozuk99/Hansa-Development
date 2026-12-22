@@ -694,10 +694,10 @@ class Game:
         sizes = {}
         cities_by_player = {player: {} for player in self.players}
         for city in self.selected_map.cities:
-            counts = Counter(office.controller for office in city.offices)
-            for player, count in counts.items():
-                if player in cities_by_player:
-                    cities_by_player[player][city] = count
+            for office in city.offices:
+                counts = cities_by_player.get(office.controller)
+                if counts is not None:
+                    counts[city] = counts.get(city, 0) + 1
         for player, counts in cities_by_player.items():
             largest = 0
             seen = set()
