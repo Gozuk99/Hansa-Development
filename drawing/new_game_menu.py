@@ -105,6 +105,7 @@ class NewGameMenu:
         self.font = pygame.font.Font(None, 28)
         self.small_font = pygame.font.Font(None, 22)
         self.buttons: list[tuple[pygame.Rect, object]] = []
+        self.optional_button_range = range(0)
         self.error = ""
         self.game_question = None
         self.analysis_process = None
@@ -169,6 +170,7 @@ class NewGameMenu:
                     enabled=active_seat,
                 )
 
+        optional_start = len(self.buttons)
         y = 398
         if self.state.map_num == 1:
             self.label("Mission Cards", 48, y + 7)
@@ -248,6 +250,8 @@ class NewGameMenu:
                         small=True,
                     )
                 y += 113
+
+        self.optional_button_range = range(optional_start, len(self.buttons))
 
         if self.error:
             self.label(self.error, 48, 836, small=True, color=ERROR)
@@ -436,12 +440,21 @@ class NewGameMenu:
         finally:
             self._close_game_analysis()
 
+    def _optional_layout(self):
+        state = self.state
+        return (
+            state.map_num == 1,
+            state.emperor_tile_mode if state.use_emperors_favour else None,
+            state.promo_marker_mode if state.use_promo_markers else None,
+        )
+
     def _run_menu(self):
         self.result = None
         self.running = True
         while self.running:
             self._show_game_answer()
             self.draw()
+            painted_layout = self._optional_layout()
             load_picker_closed = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
@@ -459,9 +472,16 @@ class NewGameMenu:
                         return None
                 if event.type == pygame.MOUSEBUTTONUP and event.button in (1, 3):
                     logical_position = self.display.to_logical(event.pos)
-                    for rect, action in reversed(self.buttons):
+                    for index in range(len(self.buttons) - 1, -1, -1):
+                        rect, action = self.buttons[index]
                         if not rect.collidepoint(logical_position):
                             continue
+                        if (
+                            index in self.optional_button_range
+                            and painted_layout != self._optional_layout()
+                        ):
+                            # This queued click refers to a control drawn before the change.
+                            break
                         if isinstance(action, tuple) and action[0] == "promo_count":
                             self._change_promo_count(
                                 action[1],

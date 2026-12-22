@@ -164,6 +164,13 @@ def action_label(index: int, game=None) -> str:
             return "Skip permanent bonus"
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:
             return "Finish displacement (decline optional pieces)"
+        if (
+            game is not None
+            and action.control_slot == 0
+            and game.turn_phase is TurnPhase.BONUS_MARKER_CHOICE
+            and (game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2)
+        ):
+            return "Finish picking up pieces"
         return "Finish / End turn"
     if isinstance(action, SupplyInteraction):
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:

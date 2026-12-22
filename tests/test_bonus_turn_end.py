@@ -3,7 +3,7 @@
 import unittest
 from random import Random
 
-from drawing.action_ui import phase_prompt
+from drawing.action_ui import action_label, phase_prompt
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_actions import InvalidActionError
@@ -140,6 +140,7 @@ class BonusTurnEndTests(unittest.TestCase):
         self.assertIs(game.turn_phase, TurnPhase.TURN_COMPLETE)
         self.assertEqual(actor.paid_actions_spent_this_turn, 2)
         self.assertEqual(set(game.get_legal_actions()), {END, bonus("3Actions")})
+        self.assertEqual(action_label(DEFAULT_ACTION_CODEC.encode(END), game), "Finish / End turn")
         game.apply_structured_action(END)
         self.assertIs(game.current_player, opponent)
         validate_game(game)
