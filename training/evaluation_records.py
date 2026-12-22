@@ -61,6 +61,11 @@ def save_evaluation_record(directory, start, trajectory, row):
             trajectory, "green_city_tribute_rules_version", 0
         ),
     }
+    favour = getattr(trajectory, "use_emperors_favour", None)
+    if favour is None:
+        favour = row.get("emperors_favour_enabled")
+    if favour is True:
+        record["favour_action_timing_version"] = 1
     raw = json.dumps(record, separators=(",", ":")).encode()
     game_id = hashlib.sha256(raw).hexdigest()
     path = directory / f"batch-{record['batch']}" / f"game-{record['game']}-{game_id[:16]}.json.gz"

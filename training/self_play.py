@@ -569,6 +569,7 @@ class CompletedTrajectory:
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
     green_city_tribute_rules_version: int = 0
+    use_emperors_favour: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -3855,6 +3856,7 @@ class SelfPlayTrainer:
         explicit_bonus_end_turn=False,
         britannia_rules_version=0,
         green_city_tribute_rules_version=0,
+        use_emperors_favour=None,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -3967,6 +3969,7 @@ class SelfPlayTrainer:
             explicit_bonus_end_turn=explicit_bonus_end_turn,
             britannia_rules_version=britannia_rules_version,
             green_city_tribute_rules_version=green_city_tribute_rules_version,
+            use_emperors_favour=use_emperors_favour,
         )
         if completed:
             self.progress.completed_games += 1
@@ -4327,6 +4330,7 @@ class SelfPlayTrainer:
                                 explicit_bonus_end_turn=game.explicit_bonus_end_turn,
                                 britannia_rules_version=game.britannia_rules_version,
                                 green_city_tribute_rules_version=game.green_city_tribute_rules_version,
+                                use_emperors_favour=game.use_emperors_favour,
                             )
                         error = IncompleteGameError(
                             "The game has no legal interaction at "
@@ -5463,6 +5467,7 @@ class SelfPlayTrainer:
                     explicit_bonus_end_turn=game.explicit_bonus_end_turn,
                     britannia_rules_version=game.britannia_rules_version,
                     green_city_tribute_rules_version=game.green_city_tribute_rules_version,
+                    use_emperors_favour=game.use_emperors_favour,
                 )
 
         finalize_all_move_turn(
@@ -5499,6 +5504,7 @@ class SelfPlayTrainer:
             explicit_bonus_end_turn=game.explicit_bonus_end_turn,
             britannia_rules_version=game.britannia_rules_version,
             green_city_tribute_rules_version=game.green_city_tribute_rules_version,
+            use_emperors_favour=game.use_emperors_favour,
         )
 
         if credited_opening_upgrades:
