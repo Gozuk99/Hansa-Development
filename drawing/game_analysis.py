@@ -254,6 +254,93 @@ def _count_label(values, matching):
     return f"{average} ({len(known)}/{matching})" if len(known) < matching else average
 
 
+def _draw_player_marker_counts(canvas, games):
+    columns = (
+        ("Seat", 100),
+        ("Claimed", 325),
+        ("Used for effects", 550),
+        ("Unused at finish", 880),
+        ("Paid for tiles", 1260),
+    )
+    fields = ("claimed", "activated", "unused", "tile_payment")
+    rows = []
+    if games:
+        counts_by_game = [game.player_marker_counts for game in games]
+        for seat in range(games[0].player_count):
+            counts = [records[seat] for records in counts_by_game]
+            rows.append(
+                (
+                    f"Player {seat + 1}",
+                    *(
+                        _count_label((getattr(row, field) for row in counts), len(games))
+                        for field in fields
+                    ),
+                )
+            )
+    _draw_analysis_table(
+        canvas,
+        "Markers by player",
+        _player_count_subtitle(len(games)),
+        columns,
+        rows,
+        top=620,
+    )
+
+
+def _player_count_subtitle(matching):
+    if not matching:
+        return "No verified games match this view."
+    if matching == 1:
+        return "Event counts; n/a = unverified."
+    return "Average per game; n/a = unverified; partial figures show (verified/matching)."
+
+
+def _draw_player_tile_purchases(canvas, games):
+    matching = len(games)
+    if matching == 1:
+        purchases = games[0].purchased_tiles
+        labels = dict(_TILE_CHOICES)
+        rows = [
+            (str(index), f"Player {seat}", labels[tile])
+            for index, (seat, tile) in enumerate(purchases or (), 1)
+        ]
+        subtitle = "Exact order from the recording."
+        if purchases is None:
+            subtitle = "Tile purchase order is unverified."
+        elif not purchases:
+            subtitle = "No tiles were bought in this game."
+        _draw_analysis_table(
+            canvas,
+            "Tile purchase order",
+            subtitle,
+            (("Purchase #", 100), ("Player", 420), ("Tile", 740)),
+            rows,
+            top=620,
+        )
+        return
+    rows = []
+    if games:
+        counts_by_game = [game.player_marker_counts for game in games]
+        for seat in range(games[0].player_count):
+            purchases = [counts[seat].tiles_purchased for counts in counts_by_game]
+            rows.append(
+                (
+                    f"Player {seat + 1}",
+                    _count_label(
+                        (len(tiles) if tiles is not None else None for tiles in purchases), matching
+                    ),
+                )
+            )
+    _draw_analysis_table(
+        canvas,
+        "Tiles bought by player",
+        _player_count_subtitle(matching),
+        (("Seat", 100), ("Tiles bought", 420)),
+        rows,
+        top=620,
+    )
+
+
 def _draw_player_action_counts(canvas, games):
     core_fields = ("income", "moves", "placements", "route_claims", "upgrades")
     matching = len(games)
@@ -354,6 +441,9 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     elif metric == "favour_acquisition":
         matching, unknown, counts = archive.favour_acquisition_counts(board_filter)
         _draw_favour_acquisition(canvas, matching, unknown, counts)
+        _draw_player_tile_purchases(
+            canvas, [game for game in archive.games if board_filter.matches(game)]
+        )
         rates = ()
         summary = (
             "Buy %: offered games. First: first tile bought. Winners: bought by official winners."
@@ -362,6 +452,9 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         stats = archive.marker_acquisition_counts(board_filter)
         matching = stats.matching_games
         _draw_marker_acquisition(canvas, stats)
+        _draw_player_marker_counts(
+            canvas, [game for game in archive.games if board_filter.matches(game)]
+        )
         rates = ()
         summary = (
             f"{stats.total_events} acquired; {stats.winner_events} by official winners. "
