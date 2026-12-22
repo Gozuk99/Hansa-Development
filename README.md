@@ -65,17 +65,11 @@ available for saving, the dialog starts in your usual user save folder.
 **Load Saved Game** still starts in your user save folder. To reopen a project
 save, browse to the project's `saves/` folder. Existing files aren't moved.
 
-**Game Analysis** opens a separate, read-only window for completed HTN games
-in a local folder you select. It opens on the displacement heat map; switch
-views to see action counts by player, route claims and piece arrivals,
-where winners owned offices or
-controlled cities, or their first ordinary route placements/displacements, plus
-first upgrades, upgrade progression, and Favour tile, ordinary bonus-marker and
-special-prestige claim tables. Filter by map, player count, recorded starting
-marker assignments, and Emperor's Favour (including
-offered and purchased tiles). See
-[Game Analysis](notation/README.md#game-analysis) for supported games and scan
-limits.
+Choose **Game Analysis** to explore completed HTN recordings in a local folder,
+or **Single recording** to open one finished game directly. The read-only window
+has heat maps and tables, with filters for the board, player count, game source
+and recorded setup. See [Game Analysis](notation/README.md#game-analysis) for
+the available views, supported recordings and scan limits.
 
 **Ask about games** answers “How many completed games?” and “How often did
 player 2 win?” for a local folder you select. Player 2 means HTN seat 2, not
@@ -86,8 +80,10 @@ ruleset or starting seat, or listing the same starting markers in another order,
 does not make a new record. Other header differences still count separately.
 The answer reports unfinished, unsupported, oversized (over 256 KiB), and
 duplicate records as exclusions.
-Choose a folder with at most 30 HTN files and 1,000 total entries; subfolders,
-saved games, and training archives are not scanned.
+Choose an ordinary folder or the app's `played_games` folder, with at most
+30 HTN files and 1,000 total entries. Only the app archive's map and
+player-count subfolders are scanned. Native saved games and training results
+are not included.
 
 AI seats need a trusted `hansa_nn_model.pth` in the project folder. The model
 is not bundled; without it, choose Human seats. Only open model and training
