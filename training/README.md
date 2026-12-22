@@ -199,10 +199,11 @@ Training generates each start from its seed. Fixed evaluation reuses the
 committed boards without learning from them. Existing saved practice boards
 are used only when you opt in to practice on them.
 
-Independently,
-5% of training games disable only the broad epsilon-random branch for every
-seat; each tier retains its configured Top-K and `1 / sqrt(rank)` weighting.
-The zero-epsilon percentage is configurable from the curriculum runner CLI.
+By default, 5% of Fresh, Early, and Mid games, 50% of Late games, and all End
+games turn off the extra random draw from all legal choices for every seat.
+Each tier still samples its Top-K choices with `1 / sqrt(rank)` weighting.
+Focused games use the same percentages for their own starting stage. The
+percentages can be changed from the curriculum runner CLI.
 During round one of a fresh training game, each seat can place pieces but
 cannot take Income or start a Move. Only the last seat can start a
 displacement. Displacement responses and legal route claims still work.
@@ -258,9 +259,8 @@ evaluation boards (suite version 0) instead of the fixed 54. The generated
 boards can differ between batches. A suite version and size are labels, not
 proof that the underlying boards are identical.
 
-Across all generated states, a positive starting score is
-accepted only when that player controls a city or occupies a spent special
-prestige/bonus-VP circle.
+In balanced curriculum starts, a player can start with points only if they
+control a city or own a spent special prestige/bonus-VP circle.
 Every map/player-count combination deliberately covers default,
 all-promotional, and mixed bonus-marker supplies. Map 1's nine Fresh positions
 include four with mission cards and five without.

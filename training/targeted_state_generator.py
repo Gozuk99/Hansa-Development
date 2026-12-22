@@ -28,6 +28,7 @@ from map_data.constants import (
 from map_data.map_attributes import BonusMarker
 
 GENERATOR_VERSION = 9
+FAVOUR_PAYMENT_LAYOUT_VERSION = 1
 DEFAULT_OUTPUT_DIRECTORY = Path("training_data/generated")
 DEVELOPMENT_RANGES = ((7, 9), (9, 11), (11, 13))
 
@@ -980,8 +981,21 @@ def _assign_some_emperor_tiles(game, rng):
     }
     rng.shuffle(game.tile_pool)
     for _ in range(rng.randint(0, len(game.tile_pool))):
+        # Already used markers can represent tile payments, but each owned tile
+        # reserves two. Do not draw additional markers to fund a purchase.
+        funding = [
+            (player, max(0, 2 * (len(player.tiles) + 1) - len(player.used_bonus_markers)))
+            for player in game.players
+        ]
+        eligible = [
+            (player, needed) for player, needed in funding if needed <= len(player.bonus_markers)
+        ]
+        player, needed = rng.choice(eligible or funding)
+        if not eligible:
+            continue
+        for _ in range(needed):
+            player.used_bonus_markers.append(player.bonus_markers.pop())
         tile = game.tile_pool.pop()
-        player = rng.choice(game.players)
         player.tiles.append(tile)
         setattr(game, owner_fields[tile], player)
 
@@ -1217,6 +1231,8 @@ def _state_id(generated):
         "prepared_route_full": generated.prepared_route_full,
         "development_range": generated.development_range,
     }
+    if generated.game.use_emperors_favour:
+        identity["favour_payment_layout_version"] = FAVOUR_PAYMENT_LAYOUT_VERSION
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     return f"state-{digest}"
 
@@ -1261,6 +1277,8 @@ def save_generated_state(generated: GeneratedState, output_directory=DEFAULT_OUT
         },
         "save_file": save_path.name,
     }
+    if game.use_emperors_favour:
+        metadata["favour_payment_layout_version"] = FAVOUR_PAYMENT_LAYOUT_VERSION
     metadata_path = directory / f"{state_id}.json"
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return save_path, metadata_path
