@@ -14,19 +14,20 @@ if str(ROOT) not in sys.path:
 
 from game.game_info import GAME_END_SCORE  # noqa: E402
 from tools.evaluation_suite import suite_fingerprint  # noqa: E402
-from tools.review_evaluation import replay_record  # noqa: E402
+from tools.review_evaluation import _replay_loaded_evaluation, replay_record  # noqa: E402
 from training.balanced_state_generator import EndingCondition  # noqa: E402
 from training.evaluation_records import load_evaluation_record  # noqa: E402
 
 
-def conversion_result(record, game):
+def conversion_result(record, game, *, loaded_archive=False):
     """Check the actual result, without rewarding a particular route or move."""
     if game.game_end:
         raise ValueError("The starting position is already finished")
     actor = game.current_player
     starting_turn = game.turn_number
     starting_paid = actor.paid_actions_spent_this_turn
-    game = replay_record(record, game, emit=None)
+    replay = _replay_loaded_evaluation if loaded_archive else replay_record
+    game = replay(record, game, emit=None)
     same_turn = game.turn_number == starting_turn and game.current_player is actor
     paid = actor.paid_actions_spent_this_turn - starting_paid if same_turn else None
     if not game.game_end:
@@ -60,7 +61,7 @@ def conversion_result(record, game):
 
 def _read_result(path):
     record, game = load_evaluation_record(path, restore_ai_model=False)
-    return record, conversion_result(record, game)
+    return record, conversion_result(record, game, loaded_archive=True)
 
 
 def _locked_starts(manifest, expected_sha256):
@@ -177,7 +178,7 @@ def batch_result(directory, *, manifest=None, suite_sha256=None):
             ):
                 raise ValueError(f"{path.name}: unexpected, duplicate or mismatched locked start")
             covered.add(start)
-            result = conversion_result(record, game)
+            result = conversion_result(record, game, loaded_archive=True)
             condition = starts[start][1]
             result["intended_ending_condition"] = condition
             group = by_condition.setdefault(condition, dict(converted=0, miss=0, unfinished=0))
