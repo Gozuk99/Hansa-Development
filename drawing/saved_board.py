@@ -17,6 +17,8 @@ def show_saved_board(game):
     font = pygame.font.Font(None, 28)
     phase = game.turn_phase.value.replace("_", " ")
     text = f"READ ONLY | Turn {game.turn_number} | Seat {game.active_player + 1} | {phase}"
+    if game.legacy_britannia_result:
+        text += " | Historical scores (old Britannia scoring)"
     display.canvas.blit(font.render(text, True, (30, 25, 20)), (14, board.map_height + 7))
     display.present()
 
