@@ -16,6 +16,7 @@ from map_data.constants import TAN
 from notation.game_archive import (
     MAX_EXTENDED_FILES,
     MAX_FILES,
+    UPGRADE_ABILITIES,
     ArchiveScanCancelled,
     GameFilter,
     read_game_archive,
@@ -50,6 +51,7 @@ _OPTIONS = (
             ("route_arrivals", "Route piece arrivals"),
             ("upgrade_progression", "Upgrade progression"),
             ("displacement_players", "Actions by player"),
+            ("board_players", "Board and moves by player"),
         ),
     ),
 )
@@ -398,6 +400,98 @@ def _draw_player_action_counts(canvas, games):
     )
 
 
+def _draw_player_upgrades(canvas, games):
+    matching = len(games)
+    rows = []
+    if games:
+        by_game = [game.upgrades_by_ability for game in games]
+        for seat in range(games[0].player_count):
+            rows.append(
+                (
+                    f"Player {seat + 1}",
+                    *(
+                        _count_label(
+                            (
+                                counts[seat][ability] if counts is not None else None
+                                for counts in by_game
+                            ),
+                            matching,
+                        )
+                        for ability in range(len(UPGRADE_ABILITIES))
+                    ),
+                )
+            )
+    _draw_analysis_table(
+        canvas,
+        "Upgrade steps by player",
+        _player_count_subtitle(matching),
+        (("Seat", 100), *zip(UPGRADE_ABILITIES, (330, 560, 790, 1020, 1250), strict=True)),
+        rows,
+        top=555,
+    )
+
+
+def _trigger_label(triggers, seat):
+    known = [trigger for trigger in triggers if trigger is not None]
+    if not known:
+        return "n/a"
+    if len(triggers) == 1:
+        return "Yes" if known[0] == seat else "No"
+    share = f"{known.count(seat) / len(known):.1%}"
+    return f"{share} ({len(known)}/{len(triggers)})" if len(known) < len(triggers) else share
+
+
+def _draw_player_board_stats(canvas, games):
+    fields = (
+        "offices_established_by_seat",
+        "city_controls_acquired_by_seat",
+        "final_offices_by_seat",
+        "final_controlled_cities_by_seat",
+        "pieces_relocated_by_seat",
+        "bonus_pieces_relocated_by_seat",
+    )
+    matching = len(games)
+    board_rows = []
+    movement_rows = []
+    if games:
+        by_field = [[getattr(game, field) for game in games] for field in fields]
+        triggers = [game.end_trigger_seat for game in games]
+        for seat in range(games[0].player_count):
+            player = f"Player {seat + 1}"
+            counts = [
+                _count_label((row[seat] if row is not None else None for row in rows), matching)
+                for rows in by_field
+            ]
+            board_rows.append((player, *counts[:4]))
+            movement_rows.append((player, *counts[4:], _trigger_label(triggers, seat + 1)))
+    _draw_analysis_table(
+        canvas,
+        "Offices and city control by player",
+        _player_count_subtitle(matching),
+        (
+            ("Seat", 100),
+            ("Offices established", 330),
+            ("Control gains", 680),
+            ("Final offices", 1010),
+            ("Final cities controlled", 1290),
+        ),
+        board_rows,
+    )
+    _draw_analysis_table(
+        canvas,
+        "Movement and game end by player",
+        "Net relocations: pieces returned to their starting post do not count.",
+        (
+            ("Seat", 100),
+            ("Pieces moved (paid)", 360),
+            ("Pieces moved (bonus)", 740),
+            ("Triggered game end", 1160),
+        ),
+        movement_rows,
+        top=555,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -415,6 +509,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     canvas.fill(TAN)
     if metric not in (
         "displacement_players",
+        "board_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
@@ -470,8 +565,19 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     elif metric == "upgrade_progression":
         matching, unknown, counts = archive.upgrade_progression_counts(board_filter)
         _draw_upgrade_progression(canvas, matching, unknown, counts)
+        _draw_player_upgrades(
+            canvas, [game for game in archive.games if board_filter.matches(game)]
+        )
         rates = ()
         summary = "Average numbered turn (all seats); marker/automatic upgrades included."
+    elif metric == "board_players":
+        games = [game for game in archive.games if board_filter.matches(game)]
+        matching = len(games)
+        _draw_player_board_stats(canvas, games)
+        rates = ()
+        summary = (
+            "Control gains include taking or regaining control; game end uses the verified trigger."
+        )
     elif metric in ("winner_cities", "winner_offices"):
         if metric == "winner_offices":
             matching, unknown, rates = archive.winner_office_rates(board_filter)
@@ -525,6 +631,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         "winner_cities",
         "winner_offices",
         "displacement_players",
+        "board_players",
         "first_upgrades",
         "favour_acquisition",
         "marker_acquisition",
