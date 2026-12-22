@@ -1428,13 +1428,6 @@ def _latest_complete_evaluation_summary(records, map_value="all", player_value="
         movement_totals.update(record["movementTotals"])
         movement_games.update(record["movementGames"])
 
-    def covered_ratio(numerator, denominator):
-        coverage = movement_games[numerator]
-        if not coverage or coverage != movement_games[denominator]:
-            return None
-        denominator_value = movement_totals[denominator]
-        return movement_totals[numerator] / denominator_value if denominator_value > 0 else None
-
     def covered_ratio_to_sum(numerator, denominator_fields):
         coverage = movement_games[numerator]
         if not coverage or any(movement_games[field] != coverage for field in denominator_fields):
@@ -1458,9 +1451,9 @@ def _latest_complete_evaluation_summary(records, map_value="all", player_value="
             ("full_effective_capacity_moves", "under_effective_capacity_moves"),
         ),
         **{
-            f"move{capacity}FullCapacityRate": covered_ratio(
+            f"move{capacity}FullCapacityRate": covered_ratio_to_sum(
                 f"normal_move_capacity_{capacity}_moved_{capacity}",
-                f"normal_move_effective_capacity_{capacity}_moves",
+                (f"normal_move_effective_capacity_{capacity}_moves",),
             )
             for capacity in range(2, 6)
         },

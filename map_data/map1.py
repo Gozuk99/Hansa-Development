@@ -1,6 +1,6 @@
 # map1.py
 from map_data.constants import BLACKISH_BROWN, DARK_RED
-from map_data.map_attributes import City, Map, Office, Route, Upgrade
+from map_data.map_attributes import City, Map, Office, Route
 
 
 class Map1(Map):
@@ -260,57 +260,11 @@ class Map1(Map):
             city.update_city_size_based_on_offices()
 
         # Upgrades
-        UPGRADE_Y_AXIS_OFFSET = 29
-        self.upgrade_cities.append(
-            Upgrade(
-                "Halle",
-                "Keys",
-                Halle.x_pos,
-                Halle.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Halle.width,
-                height=Halle.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Stade",
-                "Privilege",
-                Stade.x_pos,
-                Stade.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Stade.width,
-                height=Stade.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Groningen",
-                "Book",
-                Groningen.x_pos,
-                Groningen.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Groningen.width,
-                height=Groningen.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Gottingen",
-                "Actions",
-                Gottingen.x_pos,
-                Gottingen.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Gottingen.width,
-                height=Gottingen.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Lubeck",
-                "Bank",
-                Lubeck.x_pos,
-                Lubeck.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Lubeck.width,
-                height=Lubeck.height - 30,
-            )
-        )
+        self.upgrade_cities.append(self._create_city_upgrade(Halle, "Keys"))
+        self.upgrade_cities.append(self._create_city_upgrade(Stade, "Privilege"))
+        self.upgrade_cities.append(self._create_city_upgrade(Groningen, "Book"))
+        self.upgrade_cities.append(self._create_city_upgrade(Gottingen, "Actions"))
+        self.upgrade_cities.append(self._create_city_upgrade(Lubeck, "Bank"))
 
         self.specialprestigepoints = self._create_special_prestige_upgrade(Coellen)
 

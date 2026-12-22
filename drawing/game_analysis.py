@@ -433,9 +433,7 @@ def play_view(archive, scope, *, view_map, view_seats):
         labels, choices = _draw_controls(display, scope, view, opened, archive, options)
         display.present()
         event = pygame.event.wait()
-        if event.type == pygame.QUIT or (
-            event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
-        ):
+        if _closing(event):
             return
         if event.type == pygame.VIDEORESIZE:
             display.resize(event.size)
@@ -465,21 +463,14 @@ def play_view(archive, scope, *, view_map, view_seats):
 
 def show_archive_error(message):
     display = ScaledDisplay((700, 220), "Hansa | Game Analysis")
-    display.canvas.fill((47, 44, 39))
-    font = pygame.font.Font(None, 27)
-    lines = [
-        "Could not open this HTN archive.",
-        *wrap(message, 65)[:4],
-        "Close this window to retry.",
-    ]
-    for index, line in enumerate(lines):
-        display.canvas.blit(font.render(line, True, (255, 255, 255)), (18, 16 + 31 * index))
-    display.present()
+    _paint_status(
+        display,
+        ["Could not open this HTN archive.", *wrap(message, 65)[:4], "Close this window to retry."],
+        font_size=27,
+    )
     while True:
         event = pygame.event.wait()
-        if event.type == pygame.QUIT or (
-            event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
-        ):
+        if _closing(event):
             return
         if event.type == pygame.VIDEORESIZE:
             display.resize(event.size)
@@ -492,10 +483,10 @@ def _closing(event):
     )
 
 
-def _paint_status(display, lines, buttons=()):
+def _paint_status(display, lines, buttons=(), *, font_size=28):
     canvas = display.canvas
     canvas.fill((47, 44, 39))
-    font = pygame.font.Font(None, 28)
+    font = pygame.font.Font(None, font_size)
     for index, text in enumerate(lines):
         canvas.blit(font.render(text, True, (255, 255, 255)), (18, 16 + 31 * index))
     for rect, text in buttons:

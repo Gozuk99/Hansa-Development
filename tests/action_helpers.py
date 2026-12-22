@@ -8,6 +8,7 @@ from game.persistence import load_game, save_game
 
 
 EVALUATION_DIRECTORY = Path("training_data/generated/evaluation")
+MAX_POSTS = 121
 
 
 def evaluation_state(name):
@@ -76,3 +77,23 @@ def self_play_test_state():
 def legal_action_mask(game):
     """Return a tensor mask for assertions that use PyTorch indexing helpers."""
     return torch.tensor(game.ai_action_mask(), dtype=torch.uint8)
+
+
+def post_index(game, target, shape="square"):
+    index = 0
+    for route in game.selected_map.routes:
+        for post in route.posts:
+            if post is target:
+                return index + (MAX_POSTS if shape == "circle" else 0)
+            index += 1
+    raise AssertionError("Post is not on the map")
+
+
+def occupy_route(player, route, shapes=None):
+    shapes = shapes or ["square"] * len(route.posts)
+    for post, shape in zip(route.posts, shapes):
+        post.claim(player, shape)
+        if shape == "square":
+            player.personal_supply_squares -= 1
+        else:
+            player.personal_supply_circles -= 1
