@@ -5,7 +5,13 @@ from unittest.mock import Mock, patch
 import pygame
 
 from drawing import game_analysis
-from notation.game_archive import CompletedGame, GameArchive, GameFilter, _completed_facts
+from notation.game_archive import (
+    CompletedGame,
+    GameArchive,
+    GameFilter,
+    PlayerActionCounts,
+    _completed_facts,
+)
 from notation.htn import parse
 from notation.replay import replay
 from tests.htn_fixtures import base_seed_124_htn
@@ -55,26 +61,35 @@ class DisplacementCountsTests(unittest.TestCase):
             3,
             False,
             ((1, "GOS-HIL", 2), (2, "LUN-PER", 1)),
+            claims_by_seat=((1, "GOS-HIL", 2),),
+            upgrade_steps=((1, 4, 2, "Book", 1),),
             displacements_received_by_seat=(1, 0, 2),
+            recorded_actions_by_seat=(
+                PlayerActionCounts(income=1, moves=2, placements=3, paid_actions=8, turns_taken=2),
+                PlayerActionCounts(income=0, moves=0, placements=1, paid_actions=2, turns_taken=1),
+                PlayerActionCounts(income=0, moves=1, placements=0, paid_actions=1, turns_taken=1),
+            ),
         )
         unknown = CompletedGame(1, 3, False, ((2, "GOS-HIL", 1),))
         other_count = CompletedGame(1, 4, False, ((4, "GOS-HIL", 1),))
+        other_map = CompletedGame(2, 3, False, ((1, "GOS-HIL", 9),))
+        other_favour = CompletedGame(1, 3, True, ((1, "GOS-HIL", 9),))
         cases = (
             ((game,), [("Player 1", "2", "1"), ("Player 2", "1", "0"), ("Player 3", "0", "2")]),
             (
-                (game, unknown, other_count),
+                (game, unknown, other_count, other_map, other_favour),
                 [
-                    ("Player 1", "1.0", "1.0"),
-                    ("Player 2", "1.0", "0.0"),
-                    ("Player 3", "0.0", "2.0"),
+                    ("Player 1", "1.0", "1.0 (1/2)"),
+                    ("Player 2", "1.0", "0.0 (1/2)"),
+                    ("Player 3", "0.0", "2.0 (1/2)"),
                 ],
             ),
             (
                 (unknown,),
                 [
-                    ("Player 1", "0", "Unavailable"),
-                    ("Player 2", "1", "Unavailable"),
-                    ("Player 3", "0", "Unavailable"),
+                    ("Player 1", "0", "n/a"),
+                    ("Player 2", "1", "n/a"),
+                    ("Player 3", "0", "n/a"),
                 ],
             ),
             ((), []),
@@ -86,9 +101,44 @@ class DisplacementCountsTests(unittest.TestCase):
                 ) as draw:
                     game_analysis.render_heat_board(
                         GameArchive(games, 0, 0, 0),
-                        GameFilter(),
+                        GameFilter(tiles=False),
                         view_map=1,
                         view_seats=3,
                         metric="displacement_players",
                     )
-                self.assertEqual(draw.call_args.args[-1], expected)
+                core, other = draw.call_args_list
+                self.assertEqual(core.args[1], "Actions by player")
+                self.assertEqual(other.args[1], "Turns and displacements")
+                self.assertIn(("Turns taken", 595), other.args[3])
+                self.assertEqual(
+                    [
+                        (seat, initiated, received)
+                        for seat, _, _, initiated, received in other.args[-1]
+                    ],
+                    expected,
+                )
+                if games == (game,):
+                    self.assertEqual(core.args[-1][0], ("Player 1", "1", "2", "3", "2", "1"))
+                    self.assertEqual(other.args[-1][0], ("Player 1", "8", "2", "2", "1"))
+                elif len(games) > 1:
+                    self.assertEqual(
+                        core.args[-1][0],
+                        (
+                            "Player 1",
+                            "1.0 (1/2)",
+                            "2.0 (1/2)",
+                            "3.0 (1/2)",
+                            "2.0 (1/2)",
+                            "1.0 (1/2)",
+                        ),
+                    )
+                    self.assertEqual(
+                        other.args[-1][0],
+                        ("Player 1", "8.0 (1/2)", "2.0 (1/2)", "1.0", "1.0 (1/2)"),
+                    )
+                elif games:
+                    self.assertEqual(
+                        core.args[-1][0], ("Player 1", "n/a", "n/a", "n/a", "n/a", "n/a")
+                    )
+                else:
+                    self.assertEqual(core.args[-1], [])
