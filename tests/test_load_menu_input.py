@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pygame
 
 from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
+from game.game_config import EMPERORS_FAVOUR_TILES
 
 
 class LoadMenuInputTests(unittest.TestCase):
@@ -22,13 +23,16 @@ class LoadMenuInputTests(unittest.TestCase):
 
     def click(self, menu, handler):
         button = next(rect for rect, action in menu.buttons if action == handler)
+        return self.click_at(menu, button.center)
+
+    def click_at(self, menu, center, button=1):
         width, height = menu.display.logical_size
         target = menu.display.presentation_rect()
         position = (
-            target.x + round(button.centerx * target.width / width),
-            target.y + round(button.centery * target.height / height),
+            target.x + round(center[0] * target.width / width),
+            target.y + round(center[1] * target.height / height),
         )
-        return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=position)
+        return pygame.event.Event(pygame.MOUSEBUTTONUP, button=button, pos=position)
 
     def test_load_cancel_or_failure_ignores_queued_start_then_accepts_fresh_click(self):
         for filename in (None, Path("synthetic.hansa")):
@@ -77,3 +81,74 @@ class LoadMenuInputTests(unittest.TestCase):
             self.assertIsNone(menu.run())
         get.assert_called_once()
         self.assertIsNone(menu.result)
+
+    def run_one_batch(self, menu, clicks):
+        def events():
+            return [
+                *clicks(),
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+            ]
+
+        batches = iter((events, lambda: [pygame.event.Event(pygame.QUIT)]))
+        with patch("pygame.event.get", side_effect=lambda: next(batches)()) as get:
+            result = menu.run()
+        self.assertIsInstance(result, FreshGame)
+        get.assert_called_once()
+        return result
+
+    def test_queued_mission_click_is_ignored_after_leaving_map_one(self):
+        for target_map in (2, 3):
+            for initially_enabled in (False, True):
+                with self.subTest(target_map=target_map, enabled=initially_enabled):
+                    menu = self.menu()
+                    menu.state.use_mission_cards = initially_enabled
+                    result = self.run_one_batch(
+                        menu,
+                        lambda: [
+                            self.click_at(menu, (609 + (target_map - 1) * 68, 111)),
+                            self.click(menu, menu._toggle_missions),
+                        ],
+                    )
+                    self.assertEqual(result.game.map_num, target_map)
+                    self.assertFalse(result.game.use_mission_cards)
+
+    def test_queued_manual_choice_is_ignored_after_module_layout_changes(self):
+        for module in ("emperor", "promo"):
+            for disable in (False, True):
+                with self.subTest(module=module, disable=disable):
+                    menu = self.menu()
+                    if module == "emperor":
+                        menu.state.use_emperors_favour = True
+                        menu.state.emperor_tile_mode = "manual"
+                        toggle = menu._toggle_emperor
+                        random_position, old_choice = (437, 466), (205, 539)
+                    else:
+                        menu.state.use_promo_markers = True
+                        menu.state.promo_marker_mode = "manual"
+                        toggle = menu._toggle_promos
+                        random_position, old_choice = (517, 514), (205, 588)
+                    self.run_one_batch(
+                        menu,
+                        lambda: [
+                            self.click(menu, toggle)
+                            if disable
+                            else self.click_at(menu, random_position),
+                            self.click_at(menu, old_choice),
+                        ],
+                    )
+                    self.assertEqual(menu.state.emperor_tiles, [])
+                    self.assertEqual(menu.state.promo_markers, [])
+
+    def test_multiple_visible_tile_choices_still_work_in_one_batch(self):
+        menu = self.menu()
+        menu.state.use_emperors_favour = True
+        menu.state.emperor_tile_mode = "manual"
+        menu.state.emperor_tiles.append(EMPERORS_FAVOUR_TILES[0])
+        self.run_one_batch(
+            menu,
+            lambda: [
+                self.click_at(menu, (490, 539)),
+                self.click_at(menu, (775, 539)),
+            ],
+        )
+        self.assertEqual(menu.state.emperor_tiles, list(EMPERORS_FAVOUR_TILES[:3]))

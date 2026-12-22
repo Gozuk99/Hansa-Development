@@ -2,6 +2,7 @@
 
 import unittest
 
+from drawing.action_ui import action_label
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
 from game.game_runner import create_headless_game
@@ -138,6 +139,12 @@ class MoveMarkerDestinationTests(unittest.TestCase):
                 merchant_post = next(post for post in scotland if post.required_shape == "circle")
                 trader_post = next(post for post in scotland if post.required_shape is None)
                 game.apply_structured_action(click(merchant_post, merchant=True))
+                finish = ControlInteraction(0)
+                self.assertIn(finish, game.get_legal_actions())
+                self.assertEqual(
+                    action_label(DEFAULT_ACTION_CODEC.encode(finish), game),
+                    "Finish picking up pieces",
+                )
                 game.apply_structured_action(click(trader_post))
                 if marker == "Move3":
                     game.apply_structured_action(ControlInteraction(0))
