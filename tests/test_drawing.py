@@ -27,11 +27,19 @@ from drawing.new_game_menu import FreshGame, NewGameMenu, NewGameMenuState
 from drawing.scaled_display import ScaledDisplay
 from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import ActionSchemaCompatibilityError
+from game.action_schema import ActionSchemaCompatibilityError, BONUS_MARKER_SLOT_BY_TYPE
 from game.game_config import EMPERORS_FAVOUR_TILES, GameConfiguration, PlayerControl
 from game.game_runner import replay_game
-from game.structured_actions import CityInteraction, PieceShape, PostInteraction
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    CityInteraction,
+    ControlInteraction,
+    PieceShape,
+    PostInteraction,
+    RouteInteraction,
+)
 from map_data.constants import COLOR_NAMES
+from map_data.map_attributes import BonusMarker
 from tests.test_htn_rotation_export import completed_rotation_game
 
 from tests.htn_fixtures import rules_of
@@ -41,6 +49,71 @@ class DrawingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pygame.font.init()
+
+    def test_move_marker_control_labels_preserve_board_button_geometry(self):
+        finish = DEFAULT_ACTION_CODEC.encode(ControlInteraction(0))
+        for map_num in (1, 2):
+            with self.subTest(map_num=map_num):
+                window = GameWindow.__new__(GameWindow)
+                game = window.game = GameConfiguration(map_num=map_num, seed=124).create_game()
+                actor, opponent = game.players[:2]
+                window.layout = drawing_utils.DrawLayout()
+                with (
+                    patch("drawing.drawing_utils.draw_shape"),
+                    patch("drawing.drawing_utils.draw_text") as draw_text,
+                ):
+                    regular = drawing_utils.draw_end_turn(Mock(), game)
+                    self.assertEqual(regular.size, (75, 70))
+                    self.assertEqual(
+                        [call.args[1] for call in draw_text.call_args_list], ["End", "Turn"]
+                    )
+                    if map_num == 1:
+                        game.selected_map.bonus_marker_pool.remove("Move3")
+                        actor.bonus_markers.append(BonusMarker("Move3", actor))
+                        game.apply_structured_action(
+                            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["Move3"])
+                        )
+                    else:
+                        idx, route = next(
+                            (idx, route)
+                            for idx, route in enumerate(game.selected_map.routes)
+                            if route.has_permanent_bm_type == "MoveAny2"
+                        )
+                        for post in route.posts:
+                            if post.required_shape == "circle":
+                                if actor.personal_supply_circles == 0:
+                                    actor.perform_upgrade("book")
+                                actor.personal_supply_circles -= 1
+                                post.claim(actor, "circle")
+                            else:
+                                actor.personal_supply_squares -= 1
+                                post.claim(actor, "square")
+                        game.apply_structured_action(RouteInteraction(idx, 0))
+                    _, post = game.post_context(0)
+                    opponent.personal_supply_squares -= 1
+                    post.claim(opponent, "square")
+                    for picked_up, expected in (
+                        (False, ["Skip", "Bonus"]),
+                        (True, ["Finish", "Pickups"]),
+                    ):
+                        if picked_up:
+                            game.apply_structured_action(PostInteraction(0, PieceShape.TRADER))
+                        draw_text.reset_mock()
+                        rect = drawing_utils.draw_end_turn(Mock(), game)
+                        self.assertEqual(rect, regular)
+                        calls = draw_text.call_args_list
+                        self.assertEqual([call.args[1] for call in calls], expected)
+                        for call in calls:
+                            self.assertLess(call.args[4].size(call.args[1])[0], rect.width)
+                        window.layout.action_rects[finish] = rect
+                        legal = window.legal_actions()
+                        self.assertIn(finish, legal)
+                        self.assertEqual(window.action_for_click(rect.center, 1, legal), finish)
+                    paid_remaining = actor.actions_remaining
+                    game.apply_ai_action(finish)
+                    self.assertIs(game.current_player, actor)
+                    self.assertEqual(actor.actions_remaining, paid_remaining)
+                    self.assertEqual(len(actor.holding_pieces), 1)
 
     def test_overlapping_post_hitboxes_use_nearest_drawn_post(self):
         pygame.display.init()
