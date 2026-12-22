@@ -84,7 +84,6 @@ documented below:
 - normal Move;
 - displacement or being displaced;
 - Move 3;
-- +3 or +4 Actions;
 - Swap Office;
 - Block Route;
 - buying Emperor's Favour; and
@@ -111,6 +110,13 @@ movement, or later reward-to-go.
 ### Current training-only adjustments
 
 The current trainer also applies these deliberately shaped signals:
+
+- `+50` for activating a +3 Actions marker or `+75` for activating a +4 Actions
+  marker, only when it actually grants the full number of actions.
+- An extra `+75` when Swap Office actually moves the acting player’s square
+  from a printed square office to an adjacent, higher-Privilege printed circle
+  office held by an opponent. Added offices do not qualify. Ordinary score
+  changes still count separately.
 
 - `+50` for a paid route claim, before subtracting prestige awarded to opponents.
   The paid Additional Trading Post claim also qualifies; free marker activation
