@@ -143,12 +143,8 @@ def suggested_save_name(game: Game) -> str:
     return f"hansa-map{game.map_num}-turn{game.turn_number}-{timestamp}{SAVE_EXTENSION}"
 
 
-def _metadata(game: Game, payload_hash: str) -> dict[str, object]:
+def _position_summary(game: Game) -> dict[str, object]:
     return {
-        "save_format": SAVE_FORMAT,
-        "save_format_version": SAVE_FORMAT_VERSION,
-        **action_schema_metadata(),
-        "created_at": datetime.now(UTC).isoformat(),
         "map_num": game.map_num,
         "player_count": len(game.players),
         "turn_number": game.turn_number,
@@ -159,6 +155,16 @@ def _metadata(game: Game, payload_hash: str) -> dict[str, object]:
         "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
         "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
         "green_city_tribute_rules_version": getattr(game, "green_city_tribute_rules_version", 0),
+    }
+
+
+def _metadata(game: Game, payload_hash: str) -> dict[str, object]:
+    return {
+        "save_format": SAVE_FORMAT,
+        "save_format_version": SAVE_FORMAT_VERSION,
+        **action_schema_metadata(),
+        "created_at": datetime.now(UTC).isoformat(),
+        **_position_summary(game),
         "payload_sha256": payload_hash,
     }
 
@@ -301,18 +307,7 @@ def load_game(
     except Exception as error:
         raise SaveGameError(f"Saved game contains invalid engine state: {error}") from error
 
-    expected = {
-        "map_num": game.map_num,
-        "player_count": len(game.players),
-        "turn_number": game.turn_number,
-        "round_number": game.round_number,
-        "current_player_index": game.current_player_index,
-        "turn_phase": game.turn_phase.value,
-        "game_end": game.game_end,
-        "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
-        "britannia_rules_version": getattr(game, "britannia_rules_version", 0),
-        "green_city_tribute_rules_version": getattr(game, "green_city_tribute_rules_version", 0),
-    }
+    expected = _position_summary(game)
     if "explicit_bonus_end_turn" not in metadata:
         expected.pop("explicit_bonus_end_turn")
     elif type(metadata["explicit_bonus_end_turn"]) is not bool:

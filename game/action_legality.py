@@ -2,6 +2,7 @@ from game.action_schema import (
     BONUS_MARKER_PAYMENT_TYPES,
     BONUS_MARKER_SLOT_BY_TYPE,
     TILE_SLOT_BY_TYPE,
+    special_prestige_endpoint,
 )
 from game.britannia_place_two import is_regional_destination, plan_britannia_place_two
 from game.game_actions import (
@@ -334,14 +335,7 @@ def mask_claim_route(game):
         if route.is_controlled_by(game.current_player):
             claim_route_for_points_tensor[route_idx] = 1
 
-            special_city = next(
-                (
-                    city
-                    for city in route.cities
-                    if "SpecialPrestigePoints" in city.upgrade_city_type
-                ),
-                None,
-            )
+            special_city = special_prestige_endpoint(route)
             if special_city is not None and route.contains_a_circle():
                 prestige_values = [7, 8, 9, 11]
                 for prestige_index, prestige_value in enumerate(prestige_values):

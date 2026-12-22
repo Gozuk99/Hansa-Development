@@ -49,6 +49,14 @@ def city_pair_catalogue(cities):
     return [(city, (left, left + 1)) for city in cities for left in range(len(city.offices) - 1)]
 
 
+def special_prestige_endpoint(route):
+    """Return the first endpoint whose upgrades use the route's prestige slots."""
+    return next(
+        (city for city in route.cities if "SpecialPrestigePoints" in city.upgrade_city_type),
+        None,
+    )
+
+
 def green_city_catalogue(cities):
     """Return the stable green-city/shape ordering used by city actions."""
     return [
