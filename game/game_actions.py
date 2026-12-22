@@ -104,10 +104,10 @@ def displace_action(game, post, route, displacing_piece_shape):
     refresh_displacement_targets(game)
 
 
-def _post_accepts_any_shape(post, shapes, unavailable_posts=()):
+def _post_accepts_any_shape(post, shapes, unavailable_posts=(), *, vacated_post=None):
     return (
         post not in unavailable_posts
-        and not post.is_owned()
+        and (post is vacated_post or not post.is_owned())
         and (post.required_shape is None or post.required_shape in shapes)
     )
 
@@ -125,6 +125,8 @@ def gather_empty_adjacent_posts(
     start_route,
     required_shapes=("square", "circle"),
     unavailable_posts=(),
+    *,
+    vacated_post=None,
 ):
     """Return compatible empty posts at the nearest reachable route distance."""
     if not start_route:
@@ -150,7 +152,9 @@ def gather_empty_adjacent_posts(
                     next_level_routes.append(route)
 
             for post in current_route.posts:
-                if _post_accepts_any_shape(post, required_shapes, unavailable_posts):
+                if _post_accepts_any_shape(
+                    post, required_shapes, unavailable_posts, vacated_post=vacated_post
+                ):
                     empty_posts.append(post)
 
         if empty_posts:
@@ -315,16 +319,30 @@ def select_optional_displaced_shape(game):
 
 def can_pick_up_displacement_fallback(game, post):
     displaced = game.displaced_player
-    return (
+    if not (
         displacement_uses_board_fallback(game)
         and displaced.player.pieces_to_pickup > 0
         and post.owner == displaced.player
-        and any(
-            not target.is_owned()
-            and target.required_shape in (None, post.owner_piece_shape)
-            and displaced.player.is_valid_region_transition(post.region, target.region)
-            for target in game.all_empty_posts
-        )
+    ):
+        return False
+
+    shape = post.owner_piece_shape
+    targets = game.all_empty_posts
+    if not targets and not displaced.player.holding_pieces:
+        # Before pickup there may be only shape-restricted vacancies, which the
+        # generic target refresh misses. Check the actual post-pickup distance.
+        if game.DisplaceAnywhereOwner == displaced.player:
+            targets = gather_all_empty_posts(game, (shape,))
+        else:
+            targets = gather_empty_adjacent_posts(
+                game.original_route_of_displacement, (shape,), vacated_post=post
+            )
+
+    return any(
+        not target.is_owned()
+        and target.required_shape in (None, shape)
+        and displaced.player.is_valid_region_transition(post.region, target.region)
+        for target in targets
     )
 
 
