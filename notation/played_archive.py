@@ -3,6 +3,7 @@
 import json
 from hashlib import sha256
 from pathlib import Path
+import re
 
 from game.action_schema import TILE_TYPES, action_schema_metadata, validate_action_schema_metadata
 from game.game_runner import ReplayRecord
@@ -13,6 +14,7 @@ from notation.recorded_action import valid_recorded_action
 from training.practice_positions import PRACTICE_ROOT
 
 MAX_INTERACTIONS = 20_000
+MAX_PROVENANCE_BYTES = 4 * 1024 * 1024
 
 
 def _require_compatible(path, text):
@@ -131,6 +133,20 @@ def save_played_game(
     _write_once(path.with_suffix(".json"), json.dumps(provenance, indent=2) + "\n")
     _write_once(path, text)
     return path
+
+
+def canonical_played_archive_parent(path):
+    """Return the root parameter for a canonical archive name, or None for portable HTN."""
+    path = Path(path)
+    archive = path.parent.parent.parent
+    if (
+        archive.name == "played_games"
+        and path.parent.parent.name in {"map1", "map2", "map3"}
+        and path.parent.name in {"3p", "4p", "5p"}
+        and re.fullmatch(r"[0-9a-f]{64}", path.stem)
+    ):
+        return archive.parent
+    return None
 
 
 def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):

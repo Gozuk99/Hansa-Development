@@ -1,6 +1,6 @@
 """Read-only board review. Never dispatch imported games to the play loop."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 
@@ -13,6 +13,11 @@ from game.action_codec import DEFAULT_ACTION_CODEC
 from game.structured_actions import PostInteraction, RouteInteraction
 from map_data.constants import COLOR_NAMES
 from notation.htn import HTNError, Record, parse
+from notation.played_archive import (
+    MAX_PROVENANCE_BYTES,
+    canonical_played_archive_parent,
+    read_played_archive,
+)
 from notation.replay import Replay, replay
 from notation.review import choice_label, suggestions
 
@@ -24,15 +29,18 @@ class HTNReview:
     through: int
     result: Replay
     item: int | None = None
+    replay_rules: dict = field(default_factory=dict)
 
     @classmethod
     def open(cls, text, through=None, missions=None):
-        record = parse(text)
+        return cls._from_record(parse(text), through, missions, {})
+
+    @classmethod
+    def _from_record(cls, record, through, missions, rules):
         if through is None:
             through = len(record.turns)
-        return cls(
-            record, missions, through, replay(record, through_turn=through, missions=missions)
-        )
+        result = replay(record, through_turn=through, missions=missions, **rules)
+        return cls(record, missions, through, result, replay_rules=rules)
 
     @property
     def items(self):
@@ -57,9 +65,46 @@ class HTNReview:
             )
 
         # A failed replay must leave both the board and the cursor at the last good position.
-        self.result = replay(record, through_turn=through, missions=self.missions)
+        self.result = replay(
+            record, through_turn=through, missions=self.missions, **self.replay_rules
+        )
         self.through = through
         self.item = item
+
+
+@dataclass(frozen=True)
+class _OpenedHTN:
+    text: str
+    record: Record | None = None
+    rules: dict = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path):
+        path = Path(path)
+        root = canonical_played_archive_parent(path)
+        if root is None:
+            return cls(path.read_text(encoding="utf-8-sig"))
+        try:
+            _, text, record, indexed, _, _ = read_played_archive(
+                path, root, max_sidecar_bytes=MAX_PROVENANCE_BYTES
+            )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise HTNError(f"Cannot verify the played-game metadata: {error}") from error
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return cls(
+            text,
+            record,
+            {
+                "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
+                "britannia_rules_version": indexed.britannia_rules_version,
+                "green_city_tribute_rules_version": indexed.green_city_tribute_rules_version,
+            },
+        )
+
+    def review(self, text, through, missions):
+        if self.record is not None and text == self.text:
+            return HTNReview._from_record(self.record, through, missions, self.rules)
+        return HTNReview.open(text, through, missions)
 
 
 def import_dialog():
@@ -71,6 +116,7 @@ def import_dialog():
     root.title("Hansa Teutonica | Import HTN")
     result = None
     missions = None
+    opened = None
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     ttk.Label(
@@ -87,29 +133,30 @@ def import_dialog():
     status = ttk.Label(frame, foreground="#9e302b", wraplength=600)
     status.pack(fill="x", pady=8)
 
-    def read_file(extension):
-        path = filedialog.askopenfilename(
+    def choose_file(extension):
+        return filedialog.askopenfilename(
             parent=root, filetypes=[(extension.upper(), "*." + extension)]
         )
-        if path:
-            return Path(path).read_text(encoding="utf-8-sig")
 
     def load_text():
+        nonlocal opened
         try:
-            text = read_file("htn")
-            if text is not None:
+            path = choose_file("htn")
+            if path:
+                opened = _OpenedHTN.read(path)
                 editor.delete("1.0", "end")
-                editor.insert("1.0", text)
+                editor.insert("1.0", opened.text)
+                editor.edit_modified(False)
                 status.configure(text="")
-        except (OSError, UnicodeError) as error:
+        except (OSError, ValueError) as error:
             status.configure(text=str(error))
 
     def load_cards():
         nonlocal missions
         try:
-            text = read_file("json")
-            if text is not None:
-                cards = json.loads(text)
+            path = choose_file("json")
+            if path:
+                cards = json.loads(Path(path).read_text(encoding="utf-8-sig"))
                 if not isinstance(cards, dict):
                     raise HTNError("Expected a JSON object mapping mission IDs to cities.")
                 missions = cards
@@ -124,9 +171,12 @@ def import_dialog():
             number = through.get().strip()
             if number and not number.isdecimal():
                 raise HTNError("Enter a turn number, or leave blank for the latest position.")
-            result = HTNReview.open(
-                editor.get("1.0", "end-1c"), int(number) if number else None, missions
-            )
+            text = editor.get("1.0", "end-1c")
+            turn = int(number) if number else None
+            if opened is not None and not editor.edit_modified():
+                result = opened.review(text, turn, missions)
+            else:
+                result = HTNReview.open(text, turn, missions)
         except ValueError as error:
             status.configure(text=str(error).replace("--missions", "Mission IDs JSON"))
             return
