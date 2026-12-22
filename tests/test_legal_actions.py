@@ -47,6 +47,9 @@ class LegalActionTests(unittest.TestCase):
                 with self.subTest(map_num=map_num, players=players):
                     game = create_headless_game(map_num, players, seed=124)
                     self.assert_structured_matches_mask(game)
+                    encoded = [DEFAULT_ACTION_CODEC.encode(a) for a in game.get_legal_actions()]
+                    post_actions = [index for index in encoded if index < MAX_POSTS * 2]
+                    self.assertEqual(post_actions, sorted(post_actions))
 
     def test_post_mask_reuses_route_permission_only_for_this_call(self):
         game = create_headless_game(3, 3, seed=124)
