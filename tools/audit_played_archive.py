@@ -17,7 +17,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_groups import unmasked_action_groups  # noqa: E402
-from game.game_runner import create_headless_game, legal_action_indices  # noqa: E402
+from game.game_runner import (  # noqa: E402
+    FAVOUR_ACTION_TIMING_VERSION,
+    create_headless_game,
+    legal_action_indices,
+    set_favour_replay_timing,
+)
 from game.invariants import validate_game  # noqa: E402
 from notation.export_base import _public_outcome, export_base_game  # noqa: E402
 from notation.export_favours import set_initial_favours  # noqa: E402
@@ -35,6 +40,11 @@ MAX_IN_MEMORY_EXAMPLES = 2_000
 
 
 def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_example=None):
+    timing = (
+        record.favour_action_timing_version
+        if capture_example is None
+        else FAVOUR_ACTION_TIMING_VERSION
+    )
     # Re-encoding binds the actual transcript, not just an accidentally matching final score.
     if export_base_game(record, initial_favours=tiles) != text:
         raise ValueError("The exact action trace does not reproduce this HTN export")
@@ -43,7 +53,7 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
         explicit_bonus_end_turn=record.explicit_bonus_end_turn,
         britannia_rules_version=record.britannia_rules_version,
         green_city_tribute_rules_version=record.green_city_tribute_rules_version,
-        favour_action_timing_version=record.favour_action_timing_version,
+        favour_action_timing_version=timing,
     )
     game = create_headless_game(
         record.map_num,
@@ -54,12 +64,7 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
         britannia_rules_version=record.britannia_rules_version,
         green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     )
-    if (
-        record.use_emperors_favour
-        and record.favour_action_timing_version == 0
-        and capture_example is None
-    ):
-        game._replay_legacy_favour_timing = True
+    set_favour_replay_timing(game, timing)
     if tiles is not None:
         set_initial_favours(game, tiles)
 

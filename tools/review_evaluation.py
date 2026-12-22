@@ -14,6 +14,11 @@ if str(ROOT) not in sys.path:
 
 from drawing.action_ui import action_label  # noqa: E402
 from game.game_info import apply_replay_action, is_recorded_green_city_skip  # noqa: E402
+from game.game_runner import (  # noqa: E402
+    FAVOUR_ACTION_TIMING_VERSION,
+    clear_favour_replay_timing,
+    set_favour_replay_timing,
+)
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import ROUTE_OFFICE_SLOT_START, ROUTE_OUTCOME_SLOT_START  # noqa: E402
 from game.game_actions import InvalidActionError  # noqa: E402
@@ -100,16 +105,15 @@ def review(path, *, step=None, emit=print):
 
 def _replay_loaded_evaluation(record, game, **kwargs):
     """Allow older Favour timing only while reviewing a verified archive."""
-    timing = record.get("favour_action_timing_version", 0 if game.use_emperors_favour else 1)
-    if type(timing) is not int or timing not in (0, 1):
-        raise ValueError("Evaluation Favour action timing version must be 0 or 1")
-    if not game.use_emperors_favour or timing == 1:
-        return replay_record(record, game, **kwargs)
-    game._replay_legacy_favour_timing = True
+    timing = record.get(
+        "favour_action_timing_version",
+        0 if game.use_emperors_favour else FAVOUR_ACTION_TIMING_VERSION,
+    )
+    set_favour_replay_timing(game, timing)
     try:
         return replay_record(record, game, **kwargs)
     finally:
-        vars(game).pop("_replay_legacy_favour_timing", None)
+        clear_favour_replay_timing(game)
 
 
 def replay_record(record, game, *, step=None, emit=print, before_interaction=None):
