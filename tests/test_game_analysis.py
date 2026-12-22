@@ -23,6 +23,59 @@ from tests.test_htn_rotation_export import completed_rotation_game
 
 
 class GameAnalysisTests(unittest.TestCase):
+    def test_footer_describes_only_a_single_verified_game_sample(self):
+        pygame.display.init()
+        pygame.font.init()
+        self.addCleanup(pygame.display.quit)
+        real_font = pygame.font.Font
+        counts = []
+
+        def capture(*args):
+            font = real_font(*args)
+            wrapper = Mock(wraps=font)
+
+            def render(label, *render_args):
+                surface = font.render(label, *render_args)
+                if label[:1].isdigit() and "verified games match this view" in label:
+                    counts.append((label, surface.get_width()))
+                return surface
+
+            wrapper.render.side_effect = render
+            return wrapper
+
+        for map_num in (1, 2, 3):
+            verified = CompletedGame(map_num, 3, False, (), route_arrivals=())
+            missing = CompletedGame(map_num, 3, False, ())
+            outside = CompletedGame(map_num, 4, False, ())
+            for rows, matching, unknown in (
+                ((), 0, 0),
+                ((verified,), 1, 0),
+                ((verified, verified), 2, 0),
+                ((verified, missing), 2, 1),
+                ((missing,), 1, 1),
+            ):
+                with self.subTest(map_num=map_num, matching=matching, unknown=unknown):
+                    counts.clear()
+                    with patch.object(pygame.font, "Font", side_effect=capture):
+                        display = game_analysis.render_heat_board(
+                            GameArchive((*rows, outside), 0, 0, 0),
+                            GameFilter(),
+                            view_map=map_num,
+                            view_seats=3,
+                            metric="route_arrivals",
+                        )
+                    ((line, width),) = counts
+                    prefix = f"{matching} of {len(rows) + 1} verified games match this view"
+                    self.assertTrue(line.startswith(prefix))
+                    self.assertEqual(
+                        "One-game sample; descriptive only." in line, matching - unknown == 1
+                    )
+                    if unknown:
+                        self.assertIn(f"{unknown} route records unavailable", line)
+                    self.assertLessEqual(
+                        width + 12, display.canvas.get_width() - game_analysis._SIDEBAR_WIDTH
+                    )
+
     def test_child_reads_real_archive_selects_filter_and_draws_heat(self):
         # Match the real launcher: pygame.quit() must not run in the parent.
         result = subprocess.run(
