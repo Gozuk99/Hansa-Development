@@ -49,7 +49,7 @@ _OPTIONS = (
             ("prestige_claims", "Extra VP claims"),
             ("route_arrivals", "Route piece arrivals"),
             ("upgrade_progression", "Upgrade progression"),
-            ("displacement_players", "Displacements by player"),
+            ("displacement_players", "Actions by player"),
         ),
     ),
 )
@@ -97,7 +97,7 @@ def _archive_options(archive):
     )
 
 
-def _draw_analysis_table(canvas, heading, subtitle, columns, rows):
+def _draw_analysis_table(canvas, heading, subtitle, columns, rows, *, top=0):
     """Draw a small table in the same area as the map, using the visible board scope."""
     title = pygame.font.Font(None, 56)
     font = pygame.font.Font(None, 40)
@@ -106,12 +106,12 @@ def _draw_analysis_table(canvas, heading, subtitle, columns, rows):
     def label(text, x, y, font=font):
         canvas.blit(font.render(text, True, ink), (x, y))
 
-    label(heading, 100, 80, title)
-    label(subtitle, 100, 152)
+    label(heading, 100, top + 80, title)
+    label(subtitle, 100, top + 152)
     for heading, x in columns:
-        label(heading, x, 240)
+        label(heading, x, top + 240)
     for index, row in enumerate(rows):
-        y = 310 + index * 70
+        y = top + 310 + index * 70
         for value, (_, x) in zip(row, columns, strict=True):
             label(value, x, y)
 
@@ -234,6 +234,73 @@ def _draw_upgrade_progression(canvas, matching, unknown, counts):
     )
 
 
+def _count_label(values, matching):
+    known = [value for value in values if value is not None]
+    if not known:
+        return "n/a"
+    if matching == 1:
+        return str(known[0])
+    average = f"{sum(known) / len(known):.1f}"
+    return f"{average} ({len(known)}/{matching})" if len(known) < matching else average
+
+
+def _draw_player_action_counts(canvas, games):
+    core_fields = ("income", "moves", "placements", "route_claims", "upgrades")
+    matching = len(games)
+    action_rows = []
+    other_rows = []
+    if matching:
+        by_game = [(game.player_action_counts, game.displacement_counts) for game in games]
+        fields = (*core_fields, "paid_actions", "turns_taken")
+        for seat in range(games[0].player_count):
+            actions = [rows[seat] if rows is not None else None for rows, _ in by_game]
+            displacements = [rows[seat] for _, rows in by_game]
+            counts = {
+                field: _count_label((getattr(row, field, None) for row in actions), matching)
+                for field in fields
+            }
+            player = f"Player {seat + 1}"
+            action_rows.append((player, *(counts[field] for field in core_fields)))
+            other_rows.append(
+                (
+                    player,
+                    counts["paid_actions"],
+                    counts["turns_taken"],
+                    _count_label((initiated for initiated, _ in displacements), matching),
+                    _count_label((received for _, received in displacements), matching),
+                )
+            )
+    subtitle = "Event counts" if matching == 1 else "Average per matching game"
+    _draw_analysis_table(
+        canvas,
+        "Actions by player",
+        f"{subtitle}. Income and Move count paid actions only; claims and upgrades can overlap.",
+        (
+            ("Seat", 100),
+            ("Income", 330),
+            ("Moves", 570),
+            ("Placements", 810),
+            ("Route claims", 1060),
+            ("Upgrades", 1340),
+        ),
+        action_rows,
+    )
+    _draw_analysis_table(
+        canvas,
+        "Turns and displacements",
+        "Displacements count once; response placements do not add to the totals.",
+        (
+            ("Seat", 100),
+            ("Paid actions", 330),
+            ("Turns taken", 595),
+            ("Displacements", 855),
+            ("Was displaced", 1170),
+        ),
+        other_rows,
+        top=555,
+    )
+
+
 def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacements"):
     """Draw one board; 'all' in the shared scope never mixes route layouts."""
     board_filter = replace(
@@ -264,30 +331,11 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     if metric == "displacement_players":
         games = [game for game in archive.games if board_filter.matches(game)]
         matching = len(games)
-        counts = [game.displacement_counts for game in games]
-        rows = []
-        for seat, stats in enumerate(zip(*counts, strict=True), start=1):
-            initiated = sum(value for value, _ in stats)
-            known = [value for _, value in stats if value is not None]
-            initiated_label = str(initiated) if matching == 1 else f"{initiated / matching:.1f}"
-            received_label = "Unavailable"
-            if known:
-                received_label = (
-                    str(known[0]) if matching == 1 else f"{sum(known) / len(known):.1f}"
-                )
-            rows.append((f"Player {seat}", initiated_label, received_label))
-        _draw_analysis_table(
-            canvas,
-            "Displacements by player",
-            "Event counts" if matching == 1 else "Average per matching game",
-            (("Seat", 100), ("Initiated", 330), ("Received", 560)),
-            rows,
-        )
+        _draw_player_action_counts(canvas, games)
         rates = ()
-        summary = "One event per displacement; response placements do not add to these counts."
-        verified = sum(game.displacements_received_by_seat is not None for game in games)
-        if verified < matching:
-            summary += f" Received: {verified} of {matching} games verified."
+        summary = (
+            "n/a = not verified; (verified/matching) follows averages based on partial coverage."
+        )
     elif metric == "first_upgrades":
         matching, total_seats, counts = archive.first_upgrade_counts(board_filter)
         _draw_first_upgrades(canvas, total_seats, counts)
