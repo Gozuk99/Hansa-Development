@@ -8,11 +8,60 @@ from game.game_runner import ReplayRecord, run_game
 from notation.game_archive import ArchiveScanCancelled, GameFilter, read_game_archive
 from notation.export_base import export_base_game
 from notation.played_archive import save_played_game
-from tests.htn_fixtures import base_seed_124_htn, east_seed_185_htn
+from tests.htn_fixtures import base_seed_124_htn, base_seed_124_record, east_seed_185_htn
 from tests.test_htn_permanent_markers import play_fixture
 
 
 class PlayedGameAnalysisScanTests(unittest.TestCase):
+    def test_recorded_controller_prefers_canonical_and_keeps_conflicts_unknown(self):
+        trace = base_seed_124_record()
+        text = base_seed_124_htn()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "played_games"
+            leaf = archive / "map1" / "3p"
+            leaf.mkdir(parents=True)
+            (leaf / "000.htn").write_text(text, encoding="utf-8")
+
+            def check(group, seats, duplicates):
+                before = {path: path.read_bytes() for path in leaf.iterdir()}
+                scanned = read_game_archive(archive, played_archive=True)
+                self.assertEqual(
+                    (len(scanned.games), scanned.duplicates, scanned.excluded), (1, duplicates, 0)
+                )
+                game = scanned.games[0]
+                self.assertEqual((game.recorded_controller, game.human_seats), (group, seats))
+                for choice in (None, "human-only", "mixed", "unknown"):
+                    self.assertEqual(
+                        GameFilter(recorded_controller=choice).matches(game),
+                        choice in (None, group),
+                    )
+                self.assertEqual({path: path.read_bytes() for path in leaf.iterdir()}, before)
+
+            def canonical(body, seats):
+                return save_played_game(
+                    body,
+                    map_num=1,
+                    player_count=3,
+                    setup_seed=124,
+                    human_seats=seats,
+                    action_trace=trace.action_trace,
+                    root=root,
+                )
+
+            check("unknown", None, 0)
+            mixed = canonical(text, (2,))
+            check("mixed", (2,), 1)
+            human = canonical(text + "\n", (1, 2, 3))
+            self.assertNotEqual(mixed, human)
+            check("unknown", None, 2)
+            matching_mixed = canonical(text + "\n\n", (2,))
+            check("unknown", None, 3)
+            for duplicate in (mixed, matching_mixed):
+                duplicate.unlink()
+                duplicate.with_suffix(".json").unlink()
+            check("human-only", (1, 2, 3), 1)
+
     def test_only_explicit_canonical_branches_populate_all_maps(self):
         with TemporaryDirectory() as directory:
             root = Path(directory) / "played_games"

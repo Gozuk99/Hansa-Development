@@ -121,6 +121,43 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
                 self.assertEqual(render.call_args.kwargs["view_map"], expected_view)
                 options.assert_called_once_with(archive)
 
+    def test_source_selection_keeps_other_filters_and_visible_board(self):
+        archive = GameArchive((), 0, 0, 0)
+        scope = GameFilter(tiles=False, recorded_controller="unknown")
+        display = Mock()
+        display.to_logical.side_effect = lambda pos: pos
+        button = pygame.Rect(0, 0, 20, 20)
+        row = pygame.Rect(0, 30, 20, 20)
+        # Source dropdown entries can overlap a later filter; the entry wins.
+        labels = [(button, "recorded_controller"), (row, "view_map")]
+        controls = (
+            (labels, []),
+            (labels, [(row, "recorded_controller", "human-only", "Human only")]),
+            (labels, []),
+            (labels, [(row, "recorded_controller", None, "All")]),
+            (labels, []),
+        )
+        events = [
+            pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=rect.center)
+            for rect in (button, row, button, row)
+        ]
+        events.append(pygame.event.Event(pygame.QUIT))
+        with (
+            patch.object(game_analysis, "render_heat_board", return_value=display) as render,
+            patch.object(game_analysis, "_draw_controls", side_effect=controls),
+            patch.object(pygame.event, "wait", side_effect=events),
+        ):
+            game_analysis.play_view(archive, scope, view_map=2, view_seats=4)
+        self.assertEqual(
+            [call.args[1].recorded_controller for call in render.call_args_list],
+            ["unknown", "human-only", None],
+        )
+        for call in render.call_args_list:
+            self.assertIs(call.args[1].tiles, False)
+            self.assertEqual(
+                call.kwargs, {"view_map": 2, "view_seats": 4, "metric": "displacements"}
+            )
+
     def test_all_dropdown_choices_fit_smallest_logical_board(self):
         pygame.font.init()
         games = []
@@ -143,6 +180,7 @@ class GameAnalysisSetupFilterTests(unittest.TestCase):
         view = {"view_map": 1, "view_seats": 3, "metric": "displacements"}
         scope = GameFilter()
         for field in (
+            "recorded_controller",
             "metric",
             "starter_ap",
             "starter_m3",

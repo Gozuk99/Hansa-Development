@@ -63,6 +63,14 @@ class CompletedGame:
     upgrade_steps: tuple[tuple[int, int, int, str, int], ...] | None = None
     displacements_received_by_seat: tuple[int, ...] | None = None
     recorded_actions_by_seat: tuple[PlayerActionCounts, ...] | None = None
+    # Locally recorded HTN seats, or None when unavailable or conflicting.
+    human_seats: tuple[int, ...] | None = None
+
+    @property
+    def recorded_controller(self):
+        if self.human_seats is None:
+            return "unknown"
+        return "human-only" if len(self.human_seats) == self.player_count else "mixed"
 
     @property
     def player_action_counts(self):
@@ -104,6 +112,7 @@ class GameFilter:
     starter_ex: tuple[int, str] | None = None
     offered_tile: str | None = None
     purchased_tile: str | None = None
+    recorded_controller: str | None = None
 
     def __post_init__(self):
         if self.map_num is not None and (
@@ -134,12 +143,18 @@ class GameFilter:
             type(self.purchased_tile) is not str or self.purchased_tile not in (*TILES, "none")
         ):
             raise ValueError("Choose a purchased tile or none.")
+        if self.recorded_controller not in (None, "human-only", "mixed", "unknown"):
+            raise ValueError("Choose a recorded controller group.")
 
     def matches(self, game):
         return (
             (self.map_num is None or self.map_num == game.map_num)
             and (self.player_count is None or self.player_count == game.player_count)
             and (self.tiles is None or self.tiles == game.tiles)
+            and (
+                self.recorded_controller is None
+                or self.recorded_controller == game.recorded_controller
+            )
             and all(
                 assignment is None
                 or (
@@ -715,6 +730,7 @@ def read_game_archive(
     excluded = duplicates = 0
     seen = set()
     canonical_keys = set()
+    controller_seats_by_key = {}
     for attempted, path in enumerate(sorted(files)):
         report(attempted)
         try:
@@ -728,6 +744,7 @@ def read_game_archive(
             # Canonical local archive filenames bind the exact trace and rules.
             # Arbitrary imported HTN filenames remain portable records.
             replay_rules = {}
+            human_seats = None
             archive_root = path.parent.parent.parent
             canonical = (
                 archive_root.name == "played_games"
@@ -751,9 +768,10 @@ def read_game_archive(
                 excluded += 1
                 continue
             if canonical:
-                _, _, record, indexed, _, _ = read_played_archive(
+                _, _, record, indexed, humans, _ = read_played_archive(
                     path, archive_root.parent, raw=data, max_sidecar_bytes=MAX_PROVENANCE_BYTES
                 )
+                human_seats = tuple(sorted(humans))
                 replay_rules = {
                     "explicit_bonus_end_turn": indexed.explicit_bonus_end_turn,
                     "britannia_rules_version": indexed.britannia_rules_version,
@@ -810,6 +828,8 @@ def read_game_archive(
         except (OSError, UnicodeError, HTNError, KeyError, TypeError, ValueError):
             excluded += 1
             continue
+        if result.game.game_end and human_seats is not None:
+            controller_seats_by_key.setdefault(key, set()).add(human_seats)
         if key in seen:
             duplicates += 1
             continue
@@ -849,7 +869,13 @@ def read_game_archive(
     def portable_duplicate(key):
         return not key[1] and key[0] in canonical_keys
 
-    completed = tuple(game for key, game in games if not portable_duplicate(key))
+    completed = []
+    for key, game in games:
+        if portable_duplicate(key):
+            continue
+        known_seats = controller_seats_by_key.get(key, ())
+        human_seats = next(iter(known_seats)) if len(known_seats) == 1 else None
+        completed.append(replace(game, human_seats=human_seats))
     unfinished_count = sum(not portable_duplicate(key) for key in unfinished)
     duplicates += len(games) - len(completed) + len(unfinished) - unfinished_count
-    return GameArchive(completed, unfinished_count, excluded, duplicates)
+    return GameArchive(tuple(completed), unfinished_count, excluded, duplicates)
