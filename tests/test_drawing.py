@@ -41,6 +41,7 @@ from game.structured_actions import (
     PieceShape,
     PostInteraction,
     RouteInteraction,
+    SupplyInteraction,
     TileInteraction,
 )
 from map_data.constants import COLOR_NAMES
@@ -1072,6 +1073,138 @@ class DrawingTests(unittest.TestCase):
                         )
                         self.assertFalse(
                             any(rect.colliderect(other) for other in layout.action_rects.values())
+                        )
+
+    def test_displacement_labels_fit_and_follow_the_active_victim(self):
+        finish = DEFAULT_ACTION_CODEC.encode(ControlInteraction(0))
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                for shape in (PieceShape.TRADER, PieceShape.MERCHANT):
+                    with self.subTest(map_num=map_num, player_count=player_count, shape=shape):
+                        anywhere = (map_num, player_count) == (1, 3)
+                        game = GameConfiguration(
+                            map_num=map_num,
+                            player_count=player_count,
+                            player_controls=(PlayerControl.HUMAN,) * player_count,
+                            seed=124,
+                            use_emperors_favour=anywhere,
+                            emperor_tile_mode="manual" if anywhere else "random",
+                            emperor_tiles=EMPERORS_FAVOUR_TILES[:player_count] if anywhere else (),
+                        ).create_game()
+                        attacker, victim = game.players[:2]
+                        if anywhere:
+                            game.tile_pool.remove("DisplaceAnywhere")
+                            victim.tiles.append("DisplaceAnywhere")
+                            game.DisplaceAnywhereOwner = victim
+                            victim.used_bonus_markers = [
+                                BonusMarker(game.selected_map.bonus_marker_pool.pop(), victim)
+                                for _ in range(2)
+                            ]
+                        posts = [post for route in game.selected_map.routes for post in route.posts]
+                        mask = game.ai_action_mask()
+                        origin = min(
+                            (
+                                slot
+                                for slot, post in enumerate(posts)
+                                if post.required_shape is None
+                                and mask[
+                                    DEFAULT_ACTION_CODEC.encode(
+                                        PostInteraction(slot, PieceShape.TRADER)
+                                    )
+                                ]
+                            ),
+                            key=lambda slot: posts[slot].region is not None,
+                        )
+                        if shape is PieceShape.MERCHANT:
+                            victim.perform_upgrade("Book")
+                            victim.perform_upgrade("Book")
+                            victim.personal_supply_circles -= 2
+                            victim.general_stock_circles += 1
+                        else:
+                            victim.personal_supply_squares -= 1
+                        posts[origin].claim(
+                            victim, "square" if shape is PieceShape.TRADER else "circle"
+                        )
+                        game.apply_structured_action(PostInteraction(origin, PieceShape.TRADER))
+
+                        window = GameWindow.__new__(GameWindow)
+                        window.game = game
+                        window.screen = pygame.Surface(
+                            (game.selected_map.map_width + 1100, game.selected_map.map_height)
+                        )
+                        window.font = Mock(wraps=pygame.font.Font(None, 22))
+                        window.compact_suggestion_font = pygame.font.Font(None, 20)
+                        window.suggestion_model = object()
+                        window.choice_rects = {}
+                        self.assertIs(game.current_player, attacker)
+                        self.assertIs(window.acting_player, victim)
+                        self.assertIn(
+                            "any legal route" if anywhere else "nearest legal route",
+                            phase_prompt(game),
+                        )
+                        with patch.object(
+                            drawing_utils, "FONT_LARGE", wraps=drawing_utils.FONT_LARGE
+                        ) as banner:
+                            drawing_utils.draw_actions_remaining(window.screen, game)
+                        self.assertEqual(
+                            banner.render.call_args.args,
+                            (
+                                f"{COLOR_NAMES[victim.color]}: Resolve displacement",
+                                True,
+                                victim.color,
+                            ),
+                        )
+                        actions = window.legal_actions()
+                        self.assertNotIn(finish, actions)
+                        supply = next(
+                            i
+                            for i in actions
+                            if isinstance(DEFAULT_ACTION_CODEC.decode(i), SupplyInteraction)
+                        )
+                        mandatory = next(
+                            i
+                            for i in actions
+                            if isinstance(choice := DEFAULT_ACTION_CODEC.decode(i), PostInteraction)
+                            and choice.shape is shape
+                        )
+                        label = action_label(mandatory, game)
+                        self.assertTrue(label.startswith(f"Relocate displaced {shape.value}"))
+                        panel = pygame.Rect(0, 0, 280, 488)
+
+                        def verify_suggestion(index, legal, label):
+                            window._rank_legal_actions = Mock(return_value=[(index, 100.0)])
+                            window.font.render.reset_mock()
+                            window.suggest_move(legal)
+                            window.draw_suggestions(panel)
+                            self.assertIn(
+                                f"100.0%: {label}",
+                                [call.args[0] for call in window.font.render.call_args_list],
+                            )
+
+                        verify_suggestion(supply, actions, f"Use extra {shape.value.title()} first")
+                        window.layout = redraw_window(window.screen, game, actions)
+                        destination = posts[DEFAULT_ACTION_CODEC.decode(mandatory).post_slot]
+                        self.assertEqual(
+                            window.action_for_click(
+                                destination.pos, 3 if shape is PieceShape.MERCHANT else 1, actions
+                            ),
+                            mandatory,
+                        )
+                        game.apply_ai_action(mandatory)
+                        actions = window.legal_actions()
+                        self.assertIn(finish, actions)
+                        verify_suggestion(finish, actions, "Finish: skip extra pieces")
+                        with patch.object(
+                            drawing_utils, "FONT_LARGE", wraps=drawing_utils.FONT_LARGE
+                        ) as banner:
+                            drawing_utils.draw_actions_remaining(window.screen, game)
+                        self.assertEqual(
+                            banner.render.call_args.args,
+                            (
+                                f"{COLOR_NAMES[victim.color]}: Place extra pieces or finish",
+                                True,
+                                victim.color,
+                            ),
                         )
 
     def test_tile_card_cannot_answer_an_income_favour(self):

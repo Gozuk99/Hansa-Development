@@ -600,7 +600,7 @@ class GameConfigurationTests(unittest.TestCase):
         self.assertIn(736, updated_actions)
         self.assertEqual(
             action_label(736, game),
-            "Finish displacement (decline optional pieces)",
+            "Finish: skip extra pieces",
         )
 
     def test_game_window_city_click_maps_to_legal_route_outcome(self):
