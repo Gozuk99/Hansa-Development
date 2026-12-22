@@ -539,11 +539,19 @@ Ordinary custom checkpoint paths use `<checkpoint filename>.run/backups/`.
 Mixed-position experiments use `backups/` beside the experiment checkpoint.
 
 An active checkpoint can be marked incomplete while the batch is in progress.
-It cannot resume partway through a batch. If the ordinary runner stops on an
-incomplete checkpoint or a mismatched CSV, keep the originals and copy all
-three files from the newest verified completed snapshot to new paths. Pass
-those paths as `--checkpoint`, `--csv`, and `--playable-model` with the same
-curriculum settings. For mixed-position experiments, follow the recovery steps
+It cannot resume partway through a batch. For the default run, with training
+stopped, copy `training_checkpoint.pth` to `training_output/curriculum/` and
+`hansa_nn_model.pth` to the repository root from the same verified completed
+backup. To keep the old log, also restore that backup's matching `results.csv`
+to `training_output/curriculum/`. To start a fresh log instead, leave the live
+`results.csv` absent and run the same command. The runner creates the CSV
+without resetting the completed checkpoint's weights or optimizer. The first
+switch to focused training still requires all three matching files.
+
+For custom output paths, keep the originals and copy all three files from the
+newest verified completed snapshot to new paths. Pass those paths as
+`--checkpoint`, `--csv`, and `--playable-model` with the same curriculum
+settings. For mixed-position experiments, follow the recovery steps
 in [Try 250 fresh games and 250 games from saved positions](../docs/TRAINING_EXPERIMENTS.md#resume-or-recover-mixed-training)
 instead; that mode does not accept `--csv` or `--playable-model`.
 The error identifies a compatible snapshot when one is available. You can also
