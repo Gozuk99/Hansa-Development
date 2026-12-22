@@ -1312,11 +1312,11 @@ class CoreActionTests(unittest.TestCase):
                 self.assertFalse(game.has_east_west_connection(start_name, end_name))
 
     def test_first_three_east_west_completions_score_seven_four_two_once(self):
-        game = create_headless_game(1, 3, seed=124)
+        game = create_headless_game(1, 5, seed=124)
         start_name, end_name = game.selected_map.east_west_cities
         path = self.city_path(game, start_name, end_name)
 
-        for player, expected_points in zip(game.players, (7, 4, 2)):
+        for player, expected_points in zip(game.players, (7, 4, 2, 0, 0), strict=True):
             for city in path:
                 open_office = next(
                     (office for office in city.offices if office.controller is None),
@@ -1335,7 +1335,7 @@ class CoreActionTests(unittest.TestCase):
             self.assertEqual(player.score, before + expected_points)
 
         self.assertEqual(game.east_west_completed_count, 3)
-        self.assertEqual(game.players_who_completed_east_west, set(game.players))
+        self.assertEqual(game.players_who_completed_east_west, set(game.players[:3]))
 
     def test_added_office_counts_for_east_west_and_largest_network(self):
         game = create_headless_game(1, 3, seed=125)

@@ -1,9 +1,11 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import pygame
 
+from drawing import drawing_utils
 from drawing.drawing_utils import draw_circle_office, draw_square_office
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
@@ -45,6 +47,92 @@ class OfficeOwnerColorTests(unittest.TestCase):
                         self.assertNotIn(office.color, colors)
                     empty = Office("square", "WHITE")
                     self.assertIn((255, 255, 255), self.rendered_colors(draw, empty))
+
+    def test_swapped_occupant_glyph_preserves_slot_outline_and_survives_reload(self):
+        def rendered(office):
+            surface = pygame.Surface((48, 48))
+            surface.fill((23, 25, 29))
+            draw = draw_square_office if office.shape == "square" else draw_circle_office
+            draw(surface, office, 4, 4)
+            return surface
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "swapped-offices.hansa"
+            for map_num in (1, 2, 3):
+                for seats in (3, 4, 5):
+                    for legacy in (False, True):
+                        with self.subTest(map_num=map_num, seats=seats, legacy=legacy):
+                            game = create_headless_game(map_num, seats, seed=124)
+                            city = next(
+                                city
+                                for city in game.selected_map.cities
+                                if {office.shape for office in city.offices[:2]}
+                                == {"square", "circle"}
+                            )
+                            actor, opponent = game.players[:2]
+                            for office, owner in zip(
+                                city.offices[:2], (actor, opponent), strict=True
+                            ):
+                                supply = (
+                                    "general_stock"
+                                    if owner.has_general_stock(office.shape)
+                                    else "personal_supply"
+                                )
+                                attr = f"{supply}_{office.shape}s"
+                                setattr(owner, attr, getattr(owner, attr) - 1)
+                                office.controller = owner
+                                office.owner_piece_shape = None if legacy else office.shape
+                                original = rendered(office)
+                                with patch.object(
+                                    drawing_utils,
+                                    "_draw_office_occupant",
+                                    drawing_utils.draw_office_awards_points,
+                                ):
+                                    expected = rendered(office)
+                                self.assertEqual(
+                                    pygame.image.tostring(original, "RGB"),
+                                    pygame.image.tostring(expected, "RGB"),
+                                )
+                            marker = BonusMarker("SwapOffice", owner=actor)
+                            actor.bonus_markers.append(marker)
+                            game.selected_map.bonus_marker_pool.remove(marker.type)
+                            game.current_full_cities_count = sum(
+                                c.city_is_full() for c in game.selected_map.cities
+                            )
+                            game.apply_structured_action(
+                                BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
+                            )
+                            game.apply_structured_action(
+                                CityInteraction(
+                                    city_pair_catalogue(game.selected_map.cities).index(
+                                        (city, (0, 1))
+                                    )
+                                )
+                            )
+                            loaded = load_game(save_game(game, path), restore_ai_model=False)
+                            reloaded_city = next(
+                                candidate
+                                for candidate in loaded.selected_map.cities
+                                if candidate.name == city.name
+                            )
+                            for office, copy in zip(
+                                city.offices[:2], reloaded_city.offices[:2], strict=True
+                            ):
+                                image = rendered(office)
+                                self.assertEqual(
+                                    pygame.image.tostring(image, "RGB"),
+                                    pygame.image.tostring(rendered(copy), "RGB"),
+                                )
+                                center = 17 if office.shape == "square" else 24
+                                corner = (center - 6, center - 6)
+                                expected_corner = (
+                                    (255, 255, 255)
+                                    if office.owner_piece_shape == "square"
+                                    else office.controller.color
+                                )
+                                self.assertEqual(image.get_at(corner)[:3], expected_corner)
+                                self.assertEqual(image.get_at((center, 4))[:3], (0, 0, 0))
+                                self.assertNotEqual(office.owner_piece_shape, office.shape)
 
     def test_swap_preserves_physical_shapes_from_legacy_occupied_offices(self):
         game = create_headless_game(2, 3, seed=124)
