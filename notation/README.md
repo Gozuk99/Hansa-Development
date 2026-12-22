@@ -206,13 +206,19 @@ where the tile was bought first; Winners counts purchases by any official winner
 including co-winners. Games with no purchase are included when the tile was
 available. An unoffered tile has no buy percentage, and unavailable tile facts
 are reported separately. These descriptive counts do not establish that a tile
-causes wins.
+causes wins. With one matching game, purchase order is shown as recorded. With
+multiple games, the lower table shows each player’s average number of tiles bought
+over verified games.
 **Marker acquisition** counts ordinary bonus markers actually received,
 by marker type, and the subset acquired by official winners (including
 co-winners). Games without acquisitions contribute zero; unavailable facts
 are reported separately. Replacement draws, permanent route effects, and
 unsupported Promo profiles do not count as acquisitions. These are event
-counts, not win probabilities or evidence that a marker causes wins.
+counts, not win probabilities or evidence that a marker causes wins. The lower
+table shows ordinary markers claimed, used for effects, unused at finish, and
+paid for tiles by player. Tile payments are not counted as effects. One matching
+game gives counts; multiple give averages over verified facts. Unverified counts
+show n/a.
 **Extra VP claims** shows how many matching games had each of the four
 special prestige boxes (7, 8, 9 or 11 VP) claimed, and how many claims were
 made by official winners. Claims come from verified HTN route rewards and

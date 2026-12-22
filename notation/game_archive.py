@@ -36,6 +36,17 @@ class PlayerActionCounts:
 
 
 @dataclass(frozen=True)
+class PlayerMarkerCounts:
+    """One player's ordinary marker and Favour facts; None means unavailable."""
+
+    claimed: int | None
+    activated: int | None
+    unused: int | None
+    tile_payment: int | None
+    tiles_purchased: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
 class CompletedGame:
     map_num: int
     player_count: int
@@ -65,6 +76,34 @@ class CompletedGame:
     recorded_actions_by_seat: tuple[PlayerActionCounts, ...] | None = None
     # Locally recorded HTN seats, or None when unavailable or conflicting.
     human_seats: tuple[int, ...] | None = None
+    # One (activated, unused) pair per HTN seat; None means unavailable.
+    marker_uses_by_seat: tuple[tuple[int | None, int], ...] | None = None
+
+    @property
+    def player_marker_counts(self):
+        """Separate marker activations from Favour payment and preserve purchase order."""
+        claimed = Counter(event[0] for event in self.marker_acquisitions or ())
+        purchases = {}
+        for seat, code in self.purchased_tiles or ():
+            purchases.setdefault(seat, []).append(code)
+        rows = []
+        for seat in range(1, self.player_count + 1):
+            activated, unused = (
+                self.marker_uses_by_seat[seat - 1]
+                if self.marker_uses_by_seat is not None
+                else (None, None)
+            )
+            tiles = tuple(purchases.get(seat, ())) if self.purchased_tiles is not None else None
+            rows.append(
+                PlayerMarkerCounts(
+                    claimed=claimed[seat] if self.marker_acquisitions is not None else None,
+                    activated=activated,
+                    unused=unused,
+                    tile_payment=2 * len(tiles) if tiles is not None else None,
+                    tiles_purchased=tiles,
+                )
+            )
+        return tuple(rows)
 
     @property
     def recorded_controller(self):
@@ -499,6 +538,7 @@ def _completed_facts(
     claims = Counter()
     first_routes = {}
     purchased_tiles = []
+    marker_activations = Counter()
     prestige_claims = []
     action_counts = Counter()
     turns_taken = Counter()
@@ -519,12 +559,31 @@ def _completed_facts(
                 displacements[turn.seat, parts[1].partition(".")[0]] += 1
             elif parts[0] == "C":
                 claims[turn.seat, parts[1]] += 1
+                # Additional Trading Post is activated within the claim item.
+                if any(part.startswith(">>") for part in parts[2:]):
+                    marker_activations[turn.seat] += 1
                 reward = next((part for part in parts[2:] if part.startswith("$")), None)
                 if reward:
                     value = PRESTIGE_VALUES[int(reward[1:]) - 1]
                     prestige_claims.append((turn.seat, turn.number, parts[1], value))
             elif parts[0] == "F":
                 purchased_tiles.append((turn.seat, parts[1][:2]))
+            elif parts[0] == "B":
+                marker_activations[turn.seat] += 1
+    marker_uses = None
+    if record.profile is None:
+        tile_purchases = Counter(seat for seat, _ in purchased_tiles)
+        rows = [None] * len(game.players)
+        for index, player in enumerate(game.players):
+            seat = result.seat(index)
+            activated = marker_activations[seat]
+            # The engine's used pile includes markers paid for tiles.
+            used = len(player.used_bonus_markers)
+            rows[seat - 1] = (
+                activated if used == activated + 2 * tile_purchases[seat] else None,
+                len(player.bonus_markers),
+            )
+        marker_uses = tuple(rows)
     recorded_actions = tuple(
         PlayerActionCounts(
             income=action_counts[seat, "Income"],
@@ -616,6 +675,7 @@ def _completed_facts(
             (seat, first_routes[seat], 1) for seat in sorted(winner_seats) if seat in first_routes
         ),
         marker_acquisitions=acquisitions,
+        marker_uses_by_seat=marker_uses,
         first_upgrades=(
             tuple(
                 first_upgrades[index] for index in sorted(range(len(game.players)), key=result.seat)
