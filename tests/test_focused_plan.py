@@ -5,6 +5,7 @@ from training.focused_plan import (
     FOCUSED_BATCH_SIZE,
     FOCUSED_PROFILE,
     FOCUSED_SEED_WINDOW,
+    LEGACY_FOCUSED_PROFILE,
     focused_resume_origin,
     focused_seed,
     focused_slot,
@@ -28,16 +29,16 @@ class FocusedPlanTests(unittest.TestCase):
 
     def test_each_stratum_rotates_only_supported_families(self):
         for board, seats in CONFIGURATIONS:
-            slots = [focused_slot(124, i) for i in range(216) if i % 2]
+            slots = [focused_slot(124, i) for i in range(360) if i % 2]
             actual = [s.family for s in slots if (s.map_num, s.player_count) == (board, seats)]
-            expected = {"early_upgrade", "move_to_claim", "network_keys"}
+            expected = {"early_upgrade", "move_to_claim", "network_keys", "merchant_office"}
             if board == 3:
                 expected.add("regional_move_to_claim")
             for offset in range(0, len(actual), len(expected)):
                 self.assertEqual(set(actual[offset : offset + len(expected)]), expected)
 
     def test_keys_occurrences_rotate_all_network_sizes_in_every_stratum(self):
-        slots = [focused_slot(124, i) for i in range(288) if i % 2]
+        slots = [focused_slot(124, i) for i in range(360) if i % 2]
         for board, seats in CONFIGURATIONS:
             occurrences = [
                 s.occurrence
@@ -47,6 +48,25 @@ class FocusedPlanTests(unittest.TestCase):
             self.assertGreaterEqual(len(occurrences), 4)
             self.assertEqual(occurrences, list(range(len(occurrences))))
             self.assertEqual({occurrence % 4 for occurrence in occurrences[:4]}, {0, 1, 2, 3})
+
+    def test_v3_preserves_normal_slots_and_v2_golden_diagnostics(self):
+        goldens = {
+            1: (0, 1, 3, "move_to_claim", 0),
+            53: (26, 1, 4, "move_to_claim", 0),
+            499: (249, 3, 5, "move_to_claim", 6),
+            501: (250, 3, 4, "regional_move_to_claim", 7),
+            999: (499, 1, 5, "move_to_claim", 18),
+        }
+        for cursor, expected in goldens.items():
+            slot = focused_slot(124, cursor, profile=LEGACY_FOCUSED_PROFILE)
+            self.assertEqual(
+                (slot.index, slot.map_num, slot.player_count, slot.family, slot.occurrence),
+                expected,
+            )
+        for cursor in range(0, 1000, 2):
+            self.assertEqual(
+                focused_slot(124, cursor), focused_slot(124, cursor, profile=LEGACY_FOCUSED_PROFILE)
+            )
 
     def test_retry_windows_are_disjoint_and_cursor_reproducible(self):
         generated = [focused_seed(i, retry, 5) for i in range(50, 60) for retry in range(6)]
@@ -66,6 +86,17 @@ class FocusedPlanTests(unittest.TestCase):
         }
         self.assertEqual(focused_resume_origin({}, 1000, "original", policy), 1000)
         self.assertEqual(focused_resume_origin(metadata, 1500, "original", policy), 1000)
+        previous = {**metadata, "focused_profile": LEGACY_FOCUSED_PROFILE}
+        self.assertEqual(focused_resume_origin(previous, 1500, "original", policy), 1000)
+        with self.assertRaises(ValueError):
+            focused_resume_origin(previous, 1499, "original", policy)
+        for invalid in (
+            {"focused_profile": LEGACY_FOCUSED_PROFILE},
+            {**previous, "focused_holdout_id": "changed"},
+            {**previous, "focused_policy": {}},
+        ):
+            with self.assertRaises(ValueError):
+                focused_resume_origin(invalid, 1500, "original", policy)
         for invalid in (
             {**metadata, "focused_profile": "wrong"},
             {**metadata, "focused_profile": "generated_focus_v1"},

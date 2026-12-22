@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tools import run_curriculum_training as cli
 from training.curriculum import CurriculumRunner
-from training.focused_plan import FOCUSED_PROFILE
+from training.focused_plan import FOCUSED_PROFILE, LEGACY_FOCUSED_PROFILE
 
 
 class FocusedCurriculumCLITests(unittest.TestCase):
@@ -85,12 +85,15 @@ class FocusedCurriculumCLITests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "First-time focused training requires"):
             cli.main(self.args)
         self.runner.assert_not_called()
-        self.trainer.curriculum_state = {**self.state, "focused_profile": FOCUSED_PROFILE}
-        with self.assertRaisesRegex(RuntimeError, "stop before games"):
-            cli.main(self.args)
-        self.runner.return_value.run.assert_called_once()
-        self.verify.assert_not_called()
-        self.assertFalse(self.csv.exists())
+        for profile in (LEGACY_FOCUSED_PROFILE, FOCUSED_PROFILE):
+            with self.subTest(profile=profile):
+                self.runner.reset_mock()
+                self.trainer.curriculum_state = {**self.state, "focused_profile": profile}
+                with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                    cli.main(self.args)
+                self.runner.return_value.run.assert_called_once()
+                self.verify.assert_not_called()
+                self.assertFalse(self.csv.exists())
 
     def test_copy_mismatch_and_protected_eval_fail_before_loading(self):
         self.csv.write_text("tampered")

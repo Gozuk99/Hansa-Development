@@ -19,7 +19,13 @@ from training.focused_curriculum import (
     _useful_focused_claim,
     verify_focused_policy,
 )
-from training.focused_plan import FOCUSED_SEED_WINDOW, FocusedSlot, focused_seed, focused_slot
+from training.focused_plan import (
+    FOCUSED_SEED_WINDOW,
+    LEGACY_FOCUSED_PROFILE,
+    FocusedSlot,
+    focused_seed,
+    focused_slot,
+)
 from training.focused_states import focused_position_key, generate_focused_start
 from training.self_play import TrainingConfig
 from training.targeted_state_generator import StateGenerationError
@@ -29,7 +35,7 @@ class FocusedCurriculumTests(unittest.TestCase):
     def test_final_move_retry_searches_bounded_extra_seed_blocks(self):
         # Synthetic Batch 6 game 70: actual 5-player Britannia Book4 End
         # setup can fail all 32 original attempts. Preserve the earlier path.
-        slot = focused_slot(124, 2569)
+        slot = focused_slot(124, 2569, profile=LEGACY_FOCUSED_PROFILE)
         seed = focused_seed(451261, 5, 5)
         config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
         with redirect_stdout(StringIO()):
@@ -48,7 +54,7 @@ class FocusedCurriculumTests(unittest.TestCase):
         self.assertEqual(verify_focused_policy(start, config).proof, start.proof)
 
     def test_final_move_fallback_preserves_success_and_rejects_exhaustion(self):
-        slot = focused_slot(124, 2569)
+        slot = focused_slot(124, 2569, profile=LEGACY_FOCUSED_PROFILE)
         seed = focused_seed(451261, 0, 5)
         config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
         module = "training.focused_curriculum"
@@ -117,11 +123,72 @@ class FocusedCurriculumTests(unittest.TestCase):
                 else:
                     self.fail("No policy-visible focused witness in the bounded test seeds")
 
+    def test_merchant_office_practice_preserves_both_real_choices(self):
+        config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)
+        for board in (1, 2, 3):
+            for seats in (3, 4, 5):
+                for occurrence in (0, 1):
+                    slot = FocusedSlot(0, True, board, seats, "merchant_office", occurrence)
+                    with self.subTest(board=board, seats=seats, occurrence=occurrence):
+                        with redirect_stdout(StringIO()):
+                            start = generate_focused_start(slot, 600_001)
+                            verified = verify_focused_policy(start, config)
+                        game = start.game
+                        actor = game.current_player
+                        validate_loaded_game(game)
+                        self.assertEqual(verified.proof, start.proof)
+                        self.assertEqual(start.alternatives, start.alternate_proof)
+                        fingerprint = focused_position_key(game)
+                        count = (
+                            actor.general_stock_circles
+                            + actor.personal_supply_circles
+                            + sum(
+                                post.owner is actor and post.owner_piece_shape == "circle"
+                                for route in game.selected_map.routes
+                                for post in route.posts
+                            )
+                        )
+                        if occurrence == 0:
+                            self.assertEqual(count, 1)
+                        else:
+                            self.assertGreaterEqual(count, 2)
+                        for trace, shape in (
+                            (start.proof, "circle"),
+                            (start.alternate_proof, "square"),
+                        ):
+                            with self.subTest(shape=shape):
+                                trial = deepcopy(game)
+                                player = trial.current_player
+                                action = DEFAULT_ACTION_CODEC.decode(trace[0])
+                                city = trial.selected_map.routes[action.route_slot].cities[
+                                    action.interaction_slot - 1
+                                ]
+                                office = next(o for o in city.offices if o.is_open())
+                                self.assertEqual(office.shape, shape)
+                                trial.apply_ai_action(trace[0])
+                                self.assertIs(office.controller, player)
+                                self.assertEqual(office.owner_piece_shape, shape)
+                                self.assertEqual(
+                                    player.general_stock_circles + player.personal_supply_circles,
+                                    count - (shape == "circle"),
+                                )
+                                self.assertFalse(trial.game_end)
+                                validate_loaded_game(trial)
+                        self.assertEqual(focused_position_key(game), fingerprint)
+                        self.assertEqual(
+                            focused_position_key(generate_focused_start(slot, 600_001).game),
+                            fingerprint,
+                        )
+        with self.assertRaisesRegex(StateGenerationError, "wrong office shape"):
+            verify_focused_policy(replace(start, proof=start.alternate_proof), config)
+
     def test_keys_positions_with_same_route_layout_are_distinct(self):
         # Actual v2 seed124 first-batch collision: the old layout-only key
         # falsely rejects the later four-office network after the one-office network.
         starts = [
-            generate_focused_start(focused_slot(124, index), focused_seed(index, 0, 5))
+            generate_focused_start(
+                focused_slot(124, index, profile=LEGACY_FOCUSED_PROFILE), focused_seed(index, 0, 5)
+            )
             for index in (51, 173)
         ]
         first, second = (start.game for start in starts)
