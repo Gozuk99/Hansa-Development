@@ -368,11 +368,12 @@ def draw_actions_remaining(win, game):
     if game.waiting_for_displaced_player:
         displaced = game.displaced_player
         banner_player = displaced.player
-        color = COLOR_NAMES[banner_player.color]
+        attacker = COLOR_NAMES[game.current_player.color]
+        victim = COLOR_NAMES[banner_player.color]
         if displaced.played_displaced_shape and not banner_player.holding_pieces:
-            text_str = f"{color}: Place extra pieces or finish"
+            text_str = f"{attacker} displaced {victim}: Place extra pieces or finish"
         else:
-            text_str = f"{color}: Resolve displacement"
+            text_str = f"{attacker} displaced {victim}: Resolve displacement"
     elif game.pending_tribute_income_owners and game.active_player != game.current_player_index:
         banner_player = game.players[game.active_player]
         text_str = f"{COLOR_NAMES[banner_player.color]}: Choose Tribute income"

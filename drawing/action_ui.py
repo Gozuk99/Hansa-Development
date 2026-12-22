@@ -122,7 +122,7 @@ def phase_prompt(game) -> str:
     prompt = prompts[phase]
     if (
         phase is TurnPhase.DISPLACEMENT
-        and game.DisplaceAnywhereOwner is game.displaced_player.player
+        and getattr(game, "DisplaceAnywhereOwner", None) is game.players[game.active_player]
     ):
         prompt = "Resolve displacement on any legal route"
     if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
