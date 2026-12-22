@@ -41,6 +41,7 @@ from game.structured_actions import (
     PieceShape,
     PostInteraction,
     RouteInteraction,
+    TileInteraction,
 )
 from map_data.constants import COLOR_NAMES
 from map_data.map_attributes import BonusMarker
@@ -963,6 +964,66 @@ class DrawingTests(unittest.TestCase):
             draw_used_bm_section(surface, board, player)
 
         draw_text.assert_not_called()
+
+    def test_tile_card_cannot_answer_an_income_favour(self):
+        card = EMPERORS_FAVOUR_TILES[0]
+        income_favour = "+1IncomeIfOthersIncome"
+        trader_choice = DEFAULT_ACTION_CODEC.encode(TileInteraction(0))
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    game = GameConfiguration(
+                        map_num=map_num,
+                        player_count=player_count,
+                        player_controls=(PlayerControl.HUMAN,) * player_count,
+                        seed=124,
+                        use_emperors_favour=True,
+                        emperor_tile_mode="manual",
+                        emperor_tiles=EMPERORS_FAVOUR_TILES[:player_count],
+                    ).create_game()
+                    actor, responder = game.players[:2]
+                    actor.bonus_markers = [BonusMarker("SwapOffice"), BonusMarker("Move3")]
+                    window = GameWindow.__new__(GameWindow)
+                    window.game = game
+                    window.screen = pygame.Surface(
+                        (game.selected_map.map_width + 1100, game.selected_map.map_height)
+                    )
+                    window.font = pygame.font.Font(None, 22)
+                    window.choice_rects = {}
+                    window.page_rects = {}
+                    window.context_choices = ()
+                    window.context_page = 0
+                    layout = redraw_window(window.screen, game, window.legal_actions())
+                    window.layout = layout
+                    self.assertEqual(
+                        window.action_for_click(
+                            layout.tile_rects[card].center, 1, window.legal_actions()
+                        ),
+                        trader_choice,
+                    )
+
+                    game.tile_pool.remove(income_favour)
+                    responder.tiles.append(income_favour)
+                    game.OneIncomeIfOthersIncomeOwner = responder
+                    game.begin_income_favour_response(actor)
+                    self.assertIs(game.pending_income_favour_owner, responder)
+                    legal = window.legal_actions()
+                    self.assertIn(trader_choice, legal)
+                    layout = redraw_window(window.screen, game, legal)
+                    window.layout = layout
+                    panel = pygame.Rect(game.selected_map.map_width + 790, 20, 290, 485)
+                    window.draw_context_choices(panel, legal)
+                    self.assertIsNone(
+                        window.action_for_click(layout.tile_rects[card].center, 1, legal)
+                    )
+                    response = window.action_for_click(
+                        window.choice_rects[trader_choice].center, 1, legal
+                    )
+                    self.assertEqual(response, trader_choice)
+                    before = responder.general_stock_squares
+                    game.apply_action(response)
+                    self.assertEqual(responder.general_stock_squares, before - 1)
+                    self.assertIsNone(game.pending_income_favour_owner)
 
     def test_render_pass_does_not_store_layout_on_engine_objects(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
