@@ -279,19 +279,31 @@ class GameWindow:
         font = self.font
         if lines is None:
             lines = self.suggestion
+
+        def line_parts(line):
+            if " · " in line:
+                return tuple(line.split(" · ", 1))
+            if any(
+                f": {action}: " in line
+                for action in ("Complete route (no office)", "Place marker", "Route choice")
+            ):
+                heading, _, route = line.rpartition(": ")
+                return (f"{heading}:", route)
+            return (line,)
+
         spacing = 18
-        if any(" · " in line and font.size(line)[0] > width for line in lines):
+        parts = tuple(line_parts(line) for line in lines)
+        if any(
+            len(split) > 1 and font.size(line)[0] > width
+            for line, split in zip(lines, parts, strict=True)
+        ):
             # Three suggestions can each use two compact lines between the choices and Save.
             font = self.compact_suggestion_font
             spacing = 11
             lines = tuple(
                 part
-                for line in lines
-                for part in (
-                    line.split(" · ", 1)
-                    if " · " in line and font.size(line)[0] > width
-                    else (line,)
-                )
+                for line, split in zip(lines, parts, strict=True)
+                for part in (split if font.size(line)[0] > width else (line,))
             )
         # Seven rows need the full space between pagination and Save.
         top = panel.y + (322 if len(lines) > 6 else 326)
