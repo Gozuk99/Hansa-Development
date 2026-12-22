@@ -1,6 +1,6 @@
 # map3.py
 from map_data.constants import BLACKISH_BROWN, DARK_BLUE, DARK_RED, GREY
-from map_data.map_attributes import City, Map, Office, Route, Upgrade
+from map_data.map_attributes import City, Map, Office, Route
 
 
 class Map3(Map):
@@ -279,57 +279,11 @@ class Map3(Map):
             city.update_city_size_based_on_offices()
 
         # Upgrades
-        UPGRADE_Y_AXIS_OFFSET = 29
-        self.upgrade_cities.append(
-            Upgrade(
-                "York",
-                "Keys",
-                York.x_pos,
-                York.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=York.width,
-                height=York.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "London",
-                "Privilege",
-                London.x_pos,
-                London.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=London.width,
-                height=London.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Norwich",
-                "Book",
-                Norwich.x_pos,
-                Norwich.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Norwich.width,
-                height=Norwich.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Chester",
-                "Actions",
-                Chester.x_pos,
-                Chester.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Chester.width,
-                height=Chester.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Newcastle",
-                "Bank",
-                Newcastle.x_pos,
-                Newcastle.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Newcastle.width,
-                height=Newcastle.height - 30,
-            )
-        )
+        self.upgrade_cities.append(self._create_city_upgrade(York, "Keys"))
+        self.upgrade_cities.append(self._create_city_upgrade(London, "Privilege"))
+        self.upgrade_cities.append(self._create_city_upgrade(Norwich, "Book"))
+        self.upgrade_cities.append(self._create_city_upgrade(Chester, "Actions"))
+        self.upgrade_cities.append(self._create_city_upgrade(Newcastle, "Bank"))
 
         self.specialprestigepoints = self._create_special_prestige_upgrade(Plymouth)
 

@@ -228,36 +228,9 @@ class Map2(Map):
 
         # Upgrades
         UPGRADE_Y_AXIS_OFFSET = 29
-        self.upgrade_cities.append(
-            Upgrade(
-                "Dresden",
-                "Keys",
-                Dresden.x_pos,
-                Dresden.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Dresden.width,
-                height=Dresden.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Magdeburg",
-                "Privilege",
-                Magdeburg.x_pos,
-                Magdeburg.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Magdeburg.width,
-                height=Magdeburg.height - 30,
-            )
-        )
-        self.upgrade_cities.append(
-            Upgrade(
-                "Breslau",
-                "Book",
-                Breslau.x_pos,
-                Breslau.y_pos - UPGRADE_Y_AXIS_OFFSET,
-                width=Breslau.width,
-                height=Breslau.height - 30,
-            )
-        )
+        self.upgrade_cities.append(self._create_city_upgrade(Dresden, "Keys"))
+        self.upgrade_cities.append(self._create_city_upgrade(Magdeburg, "Privilege"))
+        self.upgrade_cities.append(self._create_city_upgrade(Breslau, "Book"))
         self.upgrade_cities.append(
             Upgrade(
                 "Waren",

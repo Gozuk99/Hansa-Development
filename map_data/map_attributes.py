@@ -45,6 +45,18 @@ class Map:
         self.assign_bm_pool_default()
 
     @staticmethod
+    def _create_city_upgrade(city, upgrade_type):
+        """Create a full-width ability upgrade above its city."""
+        return Upgrade(
+            city.name,
+            upgrade_type,
+            city.x_pos,
+            city.y_pos - 29,
+            width=city.width,
+            height=city.height - 30,
+        )
+
+    @staticmethod
     def _create_special_prestige_upgrade(city):
         """Create the four-slot prestige upgrade centered above its city."""
         circle_size = CIRCLE_RADIUS * 2
