@@ -7,6 +7,9 @@ import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import hansa_game
 
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
 from game.action_validation import state_fingerprint
@@ -626,6 +629,19 @@ class BritanniaTests(unittest.TestCase):
                         ],
                         [3, 23, 10],
                     )
+                    self.assertEqual(path.read_bytes(), original)
+                    with (
+                        patch("pygame.init"),
+                        patch("pygame.quit"),
+                        patch("drawing.saved_board.show_saved_board") as show,
+                    ):
+                        self.assertEqual(hansa_game.main(["--inspect-save", str(path)]), 0)
+                    show.assert_called_once()
+                    inspected = show.call_args.args[0]
+                    self.assertTrue(inspected.legacy_britannia_result)
+                    self.assertEqual([p.final_score for p in inspected.players], [8, 23, 8])
+                    self.assertEqual(inspected.get_legal_actions(), [])
+                    self.assertIsNone(inspected.ai_model)
                     self.assertEqual(path.read_bytes(), original)
                     with self.assertRaises(SaveGameError):
                         save_game(review, path)

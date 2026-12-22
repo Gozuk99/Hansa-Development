@@ -113,6 +113,8 @@ def phase_prompt(game) -> str:
         and not game.current_player.ending_turn
     ):
         return "Use an optional marker or End Turn to place replacements"
+    if phase is TurnPhase.BUY_TILE_PAYMENT and game.first_bm_to_spend_on_tile is not None:
+        return "Choose one more bonus marker to complete payment"
     prompt = prompts[phase]
     if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
         held = game.players[game.active_player].holding_pieces

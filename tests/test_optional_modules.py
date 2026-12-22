@@ -5,6 +5,7 @@ import unittest
 from tests.action_helpers import legal_action_mask
 
 from ai.observation_encoder import ObservationEncoder
+from drawing.action_ui import phase_prompt
 from game.game_actions import buy_tile
 from game.game_runner import create_headless_game
 from map_data.constants import UPGRADE_MAX_VALUES
@@ -107,9 +108,11 @@ class OptionalModuleTests(unittest.TestCase):
 
         game.apply_action(TILE_ACTION_START + 1)
         self.assertTrue(game.waiting_for_buy_tile_with_bm)
+        self.assertEqual(phase_prompt(game), "Choose two unused bonus markers as payment")
         game.apply_action(BM_ACTION_START)
         self.assertIs(game.first_bm_to_spend_on_tile, markers[0])
         self.assertEqual(legal_action_mask(game)[BM_ACTION_START].item(), 1)
+        self.assertEqual(phase_prompt(game), "Choose one more bonus marker to complete payment")
 
         with contextlib.redirect_stdout(io.StringIO()):
             game.apply_action(BM_ACTION_START)
@@ -117,6 +120,7 @@ class OptionalModuleTests(unittest.TestCase):
         self.assertEqual(player.used_bonus_markers, markers[:2])
         self.assertEqual(player.bonus_markers, [markers[2]])
         self.assertEqual(player.tiles, [TILES[1]])
+        self.assertTrue(phase_prompt(game).startswith("Choose an action"))
 
     def test_additional_trading_post_marker_may_pay_for_tile(self):
         game = self.game()
