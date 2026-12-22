@@ -447,8 +447,22 @@ def draw_end_turn(win, game):
     start_x = game.selected_map.map_width + 415
     start_y = game.selected_map.map_height - 170
     is_displacement = game.waiting_for_displaced_player
-    skip_bonus = game.pending_britannia_place2 or game.green_city_bonus_active
-    end_turn_width = 145 if is_displacement or skip_bonus else 75
+    finish_pickups = game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2
+    skip_bonus = (
+        game.pending_britannia_place2
+        or game.green_city_bonus_active
+        or (finish_pickups and not game.current_player.holding_pieces)
+    )
+    if skip_bonus:
+        top_label, bottom_label = "Skip", "Bonus"
+    elif finish_pickups:
+        top_label, bottom_label = "Finish", "Pickups"
+    elif is_displacement:
+        top_label, bottom_label = "Finish", "Displacement"
+    else:
+        top_label, bottom_label = "End", "Turn"
+    wide_button = is_displacement or game.pending_britannia_place2 or game.green_city_bonus_active
+    end_turn_width = 145 if wide_button else 75
     end_turn_height = 70
 
     # Draw the End Turn rectangle background
@@ -462,20 +476,20 @@ def draw_end_turn(win, game):
     acting_player = game.players[game.active_player]
     draw_text(
         win,
-        "Skip" if skip_bonus else "Finish" if is_displacement else "End",
+        top_label,
         label_center_x,
         label_center_y,
-        FONT_LARGE,
+        FONT_SMALL if finish_pickups else FONT_LARGE,
         acting_player.color,
         centered=True,
     )
     label_center_y += end_turn_height // 3
     draw_text(
         win,
-        "Bonus" if skip_bonus else "Displacement" if is_displacement else "Turn",
+        bottom_label,
         label_center_x,
         label_center_y,
-        FONT_SMALL if is_displacement else FONT_LARGE,
+        FONT_SMALL if is_displacement or finish_pickups else FONT_LARGE,
         acting_player.color,
         centered=True,
     )

@@ -155,7 +155,8 @@ This opens a separate read-only window. A Standard scan allows up to 30 HTN
 files; choose Extended to allow up to 120. An ordinary folder reads only its
 own HTN files. To analyze the app's saved games together, choose the
 `played_games` folder and confirm the scan size. Only the known map and
-player-count folders are included, never their subfolders or JSON sidecars.
+player-count folders are scanned, not deeper subfolders. Canonical app archives
+use their paired JSON files to verify the recording and replay rules.
 Cancel waits for the current replay and
 does not show partial results.
 
@@ -218,10 +219,9 @@ count as zero; unavailable facts are reported separately.
 The footer also shows the average final score per player for the displayed
 board and all active filters. Switching layers or changing filters does
 not rescan the folder.
-Filters count each supported, completed portable HTN replay once. Two completed
-games with different setup seeds or exact interaction histories can produce
-identical HTN and count as one replay here; the learning archive preserves
-their separate IDs in the JSON sidecars that Game Analysis does not read.
+Portable copies with matching moves and headers count once. A verified app
+recording takes precedence over a matching portable copy; distinct verified
+rules modes are kept separate.
 The tiles filter means the Emperor's Favour module was enabled, not that a
 player bought a tile.
 Starting marker filters select the recorded type and route on the three canonical

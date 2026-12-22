@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pygame
 
@@ -18,6 +18,7 @@ class LoadMenuInputTests(unittest.TestCase):
 
     def menu(self):
         menu = NewGameMenu(NewGameMenuState(seed=124))
+        menu.clock = Mock()
         menu.display.resize(menu.display.logical_size)
         return menu
 

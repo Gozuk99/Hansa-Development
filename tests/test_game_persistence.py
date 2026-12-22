@@ -12,7 +12,7 @@ from ai.ai_model import HansaNN
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import ACTION_SCHEMA_VERSION, TILE_SLOT_BY_TYPE
+from game.action_schema import ACTION_SCHEMA_VERSION, BONUS_MARKER_SLOT_BY_TYPE, TILE_SLOT_BY_TYPE
 from game.game_config import GameConfiguration, PlayerControl
 from game.persistence import (
     SAVE_FORMAT_VERSION,
@@ -27,7 +27,9 @@ from game.game_runner import create_headless_game
 from game.invariants import GameInvariantError
 from game.loaded_state_validation import _reference_route_layout, validate_loaded_game
 from game.structured_actions import (
+    BonusMarkerInteraction,
     IncomeInteraction,
+    PlayerInteraction,
     PostInteraction,
     RouteInteraction,
     TileInteraction,
@@ -827,6 +829,50 @@ class PendingWorkflowPersistenceTests(unittest.TestCase):
             "does not match the pending Tribute",
             active_player=2,
         )
+
+    def test_selected_exchange_target_must_have_an_opponents_used_marker(self):
+        supply = [
+            marker
+            for marker, count in Map.STANDARD_BONUS_MARKER_SUPPLY.items()
+            for _ in range(count)
+        ]
+        supply[-1] = "ExchangeBonusMarker"
+        game = GameConfiguration(
+            map_num=1,
+            use_promo_markers=True,
+            promo_marker_mode="manual",
+            promo_markers=tuple(supply),
+            seed=124,
+        ).create_game()
+        actor, recipient, _ = game.players
+        for marker_type, owner, destination in (
+            ("ExchangeBonusMarker", actor, actor.bonus_markers),
+            ("3Actions", actor, actor.used_bonus_markers),
+            ("4Actions", recipient, recipient.used_bonus_markers),
+        ):
+            game.selected_map.bonus_marker_pool.remove(marker_type)
+            destination.append(BonusMarker(marker_type, owner))
+        game.apply_structured_action(
+            BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["ExchangeBonusMarker"])
+        )
+        game = self.load_snapshot(game)
+        game.apply_structured_action(PlayerInteraction(1))
+        restored = self.load_snapshot(game)
+        self.assertIs(restored.exchange_target_player, restored.players[1])
+        restored.apply_structured_action(restored.get_legal_actions()[0])
+        self.assertFalse(restored.waiting_for_bm_exchange_bm)
+        self.assertIn(
+            "4Actions",
+            [marker.type for marker in restored.current_player.bonus_markers],
+        )
+
+        for target in (game.current_player, game.players[2]):
+            with self.subTest(seat=target.order):
+                with mock.patch.object(game, "exchange_target_player", target):
+                    with self.assertRaisesRegex(
+                        SaveGameError, "target has no eligible used marker"
+                    ):
+                        self.load_snapshot(game)
 
     def test_pending_tribute_round_trip_preserves_route_piece_choice_priority(self):
         game = GameConfiguration(map_num=2, player_count=3, seed=124).create_game()
