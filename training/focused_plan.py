@@ -5,7 +5,8 @@ from random import Random
 
 from training.training_balance import CONFIGURATIONS, configuration_at
 
-FOCUSED_PROFILE = "generated_focus_v2"
+LEGACY_FOCUSED_PROFILE = "generated_focus_v2"
+FOCUSED_PROFILE = "generated_focus_v3"
 FOCUSED_BATCH_SIZE = 500
 FOCUSED_SEED_BASE = 1_000_000_000_000
 # The existing balanced generator may allow 10,000 attempts of +1,000,003.
@@ -23,7 +24,7 @@ class FocusedSlot:
     occurrence: int
 
 
-def focused_slot(seed, completed_since_origin):
+def focused_slot(seed, completed_since_origin, *, profile=FOCUSED_PROFILE):
     """One normal and one focus slot per pair; both use full nine-cell rotations."""
     if type(completed_since_origin) is not int or completed_since_origin < 0:
         raise ValueError("Focused curriculum cursor must be a nonnegative integer")
@@ -39,6 +40,10 @@ def focused_slot(seed, completed_since_origin):
     families = ("early_upgrade", "move_to_claim", "network_keys")
     if board == 3:
         families += ("regional_move_to_claim",)
+    if profile == FOCUSED_PROFILE:
+        families += ("merchant_office",)
+    elif profile != LEGACY_FOCUSED_PROFILE:
+        raise ValueError("Unknown focused schedule profile")
     block = rotation_index // cell_count
     # Every cell gets every supported focus once per cycle, with seed-varied order.
     cycle, offset = divmod(block, len(families))
@@ -84,7 +89,7 @@ def focused_resume_origin(saved, generation_number, holdout_id, policy):
     ):
         raise ValueError("Focused checkpoint must resume at a complete profile batch")
     if (
-        saved["focused_profile"] != FOCUSED_PROFILE
+        saved["focused_profile"] not in (LEGACY_FOCUSED_PROFILE, FOCUSED_PROFILE)
         or saved["focused_holdout_id"] != holdout_id
         or saved["focused_policy"] != policy
     ):

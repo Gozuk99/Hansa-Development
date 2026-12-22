@@ -32,6 +32,7 @@ from training.targeted_state_generator import (
     _configure_player,
     _divide_remaining_supply,
     _ensure_personal_piece,
+    _ensure_pool_count,
     _fill_prepared_route,
     _next_open_office,
     _place_office,
@@ -419,6 +420,123 @@ def _network_keys_start(slot, seed):
     raise StateGenerationError("Keys setup does not offer an exact legal upgrade and alternate")
 
 
+def _merchant_office_start(slot, seed):
+    """Offer two ordinary offices on one route without prescribing either claim."""
+    rng = Random(seed)
+    scarce = slot.occurrence % 2 == 0
+    baseline = GameConfiguration(
+        map_num=slot.map_num,
+        player_count=slot.player_count,
+        player_controls=human_players(slot.player_count),
+        seed=seed,
+    ).create_game()
+    baseline.set_interactive_errors(False)
+    candidates = [
+        (route_index, side, office_index)
+        for route_index, route in enumerate(baseline.selected_map.routes)
+        if route.region is None
+        and _can_prepare_route(route)
+        and not any(post.required_shape for post in route.posts)
+        and all(city.color != DARK_GREEN for city in route.cities)
+        for side, city in enumerate(route.cities)
+        if route.cities[1 - side].offices and route.cities[1 - side].offices[0].shape == "square"
+        for office_index, office in enumerate(city.offices)
+        if office.shape == "circle" and len(city.offices) > 1
+    ]
+    rng.shuffle(candidates)
+    for route_index, side, office_index in candidates:
+        game = deepcopy(baseline)
+        actor_index = rng.randrange(slot.player_count)
+        actor = game.players[actor_index]
+        rival = game.players[(actor_index + 1) % slot.player_count]
+        pools = {player: _configure_player(player) for player in game.players}
+        route = game.selected_map.routes[route_index]
+        merchant_city, trader_city = route.cities[side], route.cities[1 - side]
+        if not all(
+            _prepare_player_for_office(rival, office, pools, rng)
+            and _place_office(office, rival, pools)
+            for office in merchant_city.offices[:office_index]
+        ):
+            continue
+        if not all(
+            _prepare_player_for_office(actor, office, pools, rng)
+            for office in (merchant_city.offices[office_index], trader_city.offices[0])
+        ):
+            continue
+        if not _ensure_pool_count(actor, pools, "circle", 1 if scarce else rng.randint(2, 4), rng):
+            continue
+        if scarce and pools[actor]["circle"] != 1:
+            continue
+        if pools[actor]["square"] < len(route.posts) - 1:
+            continue
+        reusable = pools[actor]["circle"]
+        merchant_post = rng.randrange(len(route.posts))
+        for index, post in enumerate(route.posts):
+            shape = "circle" if index == merchant_post else "square"
+            post.claim(actor, shape)
+            pools[actor][shape] -= 1
+        _divide_remaining_supply(game.players, pools, rng)
+        for player in game.players:
+            player.score = sum(
+                office.awards_points
+                for city in game.selected_map.cities
+                for office in city.offices
+                if office.controller is player
+            )
+        game.current_full_cities_count = sum(
+            city.city_is_full() for city in game.selected_map.cities
+        )
+        _configure_turn(
+            game,
+            rng,
+            BalancedGenerationRequest(
+                seed=seed,
+                map_num=slot.map_num,
+                player_count=slot.player_count,
+                ending_condition=EndingCondition.NEAR_SCORE,
+                starting_position=StartingPosition.TWO_DECISIONS_BEFORE,
+                round_range=(4, 7),
+            ),
+            actor,
+        )
+        merchant = RouteInteraction(route_index, side + 1)
+        trader = RouteInteraction(route_index, 2 - side)
+        legal = game.get_legal_actions()
+        if merchant not in legal or trader not in legal:
+            continue
+        # Both outcomes are actual office claims, not just different action IDs.
+        for action, endpoint, target_index, shape in (
+            (merchant, side, office_index, "circle"),
+            (trader, 1 - side, 0, "square"),
+        ):
+            trial = deepcopy(game)
+            trial_actor = trial.current_player
+            office = trial.selected_map.routes[route_index].cities[endpoint].offices[target_index]
+            trial.apply_structured_action(action)
+            expected = reusable - int(shape == "circle")
+            if (
+                trial.game_end
+                or office.controller is not trial_actor
+                or office.owner_piece_shape != shape
+                or trial_actor.general_stock_circles + trial_actor.personal_supply_circles
+                != expected
+            ):
+                break
+            validate_loaded_game(trial)
+        else:
+            merchant_index = DEFAULT_ACTION_CODEC.encode(merchant)
+            trader_index = DEFAULT_ACTION_CODEC.encode(trader)
+            return FocusedStart(
+                game,
+                "early",
+                "merchant_office_scarce" if scarce else "merchant_office_surplus",
+                (merchant_index,),
+                (trader_index,),
+                (trader_index,),
+            )
+    raise StateGenerationError("No legal Merchant office with a competing Trader office")
+
+
 def generate_focused_start(slot, seed, *, move_profile=None):
     """Return one validated start and a useful witness, not a prescribed move."""
     if not slot.focused:
@@ -437,6 +555,8 @@ def generate_focused_start(slot, seed, *, move_profile=None):
         )
     elif slot.family == "network_keys":
         start = _network_keys_start(slot, seed)
+    elif slot.family == "merchant_office":
+        start = _merchant_office_start(slot, seed)
     elif slot.family == "regional_move_to_claim":
         transitions = regional_transitions(slot.player_count)
         origin, target = transitions[slot.occurrence % len(transitions)]

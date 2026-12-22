@@ -23,12 +23,12 @@ python tools/run_curriculum_training.py
 - **Start:** If neither the training checkpoint nor results file exists, the
   runner starts from `hansa_nn_model.pth` if present, or initializes a new model.
 - **Resume:** Run the same command with the same settings and output paths.
-  Use a completed checkpoint and its original CSV. A checkpoint with a CSV
-  hash verifies their exact pairing; for legacy files without that hash,
-  confirm provenance before resuming. Weights and optimizer state come from
-  `--checkpoint`, not `--playable-model`. For a separate resume, also copy the
-  playable model from the same completed backup so a new recovery backup can
-  include it. Never resume a half-finished batch.
+  Weights and optimizer state come from the completed `--checkpoint`, not
+  `--playable-model`. For current checkpoints, an existing results CSV must
+  match and is appended to. If it is missing, ordinary training creates a
+  new CSV using the same completed checkpoint and playable model. For legacy
+  files without a CSV hash, confirm they came from the same run. Never resume
+  a half-finished batch.
   See [Recover an interrupted run](#recover-an-interrupted-run).
 - **Start separately:** Choose a new checkpoint path to keep your existing run
   unchanged. The ordinary runner puts its default CSV and playable output in
@@ -340,15 +340,16 @@ For the opt-in lesson, see [Optional learning from avoidable Move undos](../docs
 The optional focused curriculum generates 250 ordinary games and 250 targeted
 positions per batch, with the same shared model and fixed evaluation after each
 batch. Targeted positions cover early upgrades, useful Move→Claim decisions,
-network/Keys decisions at varied network sizes and Britannia regional moves.
+network/Keys decisions at varied network sizes, competing Merchant/Trader
+offices with varied Merchant supply, and Britannia regional moves.
 All nine map/player combinations are represented. Positions are generated on
 demand and checked for an available useful choice under the actual training
 mask. The witness is not a forced model move. Only completed games train; this
 does not automatically select manually saved or close-call practice positions.
 
-The same training script and default files can be used. Begin with a verified
-**completed ordinary** backup matching the current checkpoint, model, and
-results CSV. From the repository root:
+The same training script and default files can be used. For the first switch
+to focused training, begin with a verified **completed ordinary** backup
+matching the current checkpoint, model, and results CSV. From the repository root:
 
 ```powershell
 python tools/run_curriculum_training.py --focused-curriculum --iterations 500 --batch 100 --disable-evaluation-sleep
@@ -361,10 +362,14 @@ continues from the same history and optimizer; separate custom paths remain
 supported. Normal backup retention keeps the newest two completed batches.
 
 After your first completed focused batch, use the same command to resume.
+An existing matching CSV is appended to; a missing CSV is created. Neither
+case resets the learned weights or optimizer state from the completed checkpoint.
 
-The saved full-Income and square-only green-office policy is retained. Focused
-v1 and mixed or unfinished checkpoints cannot resume as v2; use a verified
-completed ordinary backup instead. Do not combine this profile with mixed,
+The saved full-Income and square-only green-office policy is retained. A
+verified completed focused v2 checkpoint resumes under v3 automatically,
+without changing the model, origin, held-out evaluation or command. Focused
+v1 and mixed or unfinished checkpoints cannot resume under this schedule;
+use a verified completed compatible backup instead. Do not combine this profile with mixed,
 opening-preference, opening-upgrade or avoidable-Move-undo experiments.
 Change `--batch` to adjust the number of 500-game training and evaluation cycles.
 
