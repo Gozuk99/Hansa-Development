@@ -185,6 +185,75 @@ class PlayedGameAnalysisScanTests(unittest.TestCase):
                     [(19, 9, 14), (12, 9, 14)],
                 )
 
+    def test_single_recording_reads_only_the_selected_canonical_pair(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games"
+        expected = read_game_archive(root, played_archive=True)
+        source = next((root / "map2" / "3p").glob("*.htn"))
+        progress = []
+        with (
+            patch.object(Path, "iterdir", side_effect=AssertionError("Unexpected directory scan")),
+            patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
+        ):
+            selected = read_game_archive(
+                source,
+                single_recording=True,
+                progress=lambda attempted, total: progress.append((attempted, total)),
+            )
+        self.assertEqual(selected, expected)
+        self.assertEqual(
+            [call.args[0] for call in opened.call_args_list], [source, source.with_suffix(".json")]
+        )
+        self.assertEqual(progress, [(0, 1), (1, 1)])
+
+    def test_single_recording_validates_path_and_cancels_before_reading(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games"
+        source = next((root / "map2" / "3p").glob("*.htn"))
+        with patch.object(Path, "open", side_effect=AssertionError("Unexpected file read")):
+            for invalid in (root, source.with_suffix(".json")):
+                with self.subTest(path=invalid):
+                    with self.assertRaisesRegex(ValueError, "unlinked .htn"):
+                        read_game_archive(invalid, single_recording=True)
+            with patch("notation.game_archive._unlinked_path", return_value=False):
+                with self.assertRaisesRegex(ValueError, "unlinked .htn"):
+                    read_game_archive(source, single_recording=True)
+            with self.assertRaises(ArchiveScanCancelled):
+                read_game_archive(source, single_recording=True, cancelled=lambda: True)
+
+    def test_single_recording_preserves_provenance_boundary(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games"
+        original = next((root / "map2" / "3p").glob("*.htn"))
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            canonical = folder / "played_games" / "map2" / "3p" / original.name
+            canonical.parent.mkdir(parents=True)
+            canonical.write_bytes(original.read_bytes())
+            portable = folder / "portable.htn"
+            portable.write_bytes(original.read_bytes())
+            with patch.object(
+                Path, "iterdir", side_effect=AssertionError("Unexpected directory scan")
+            ):
+                rejected = read_game_archive(canonical, single_recording=True)
+                self.assertEqual((rejected.games, rejected.excluded), ((), 1))
+                standalone = read_game_archive(portable, single_recording=True)
+            self.assertEqual(len(standalone.games), 1)
+            self.assertIsNone(standalone.games[0].human_seats)
+
+    def test_single_recording_rejects_a_symlinked_ancestor(self):
+        root = Path(__file__).parent / "fixtures/htn-draft-v1-33e0997/played_games"
+        leaf = root / "map2" / "3p"
+        original = next(leaf.glob("*.htn"))
+        with TemporaryDirectory() as directory:
+            alias = Path(directory) / "alias"
+            try:
+                alias.symlink_to(leaf, target_is_directory=True)
+            except (NotImplementedError, OSError):
+                self.skipTest("Directory symlinks unavailable")
+            with (
+                patch.object(Path, "open", side_effect=AssertionError("Unexpected file read")),
+                self.assertRaisesRegex(ValueError, "unlinked .htn"),
+            ):
+                read_game_archive(alias / original.name, single_recording=True)
+
     def test_tree_uses_one_budget_and_cancels_between_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory) / "played_games"

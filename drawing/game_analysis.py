@@ -790,6 +790,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         draw_cities_and_offices(canvas, board.cities)
         draw_routes(canvas, board.routes)
 
+    unknown = 0
     if metric == "displacement_players":
         games = [game for game in archive.games if board_filter.matches(game)]
         matching = len(games)
@@ -815,7 +816,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         )
     elif metric == "marker_acquisition":
         stats = archive.marker_acquisition_counts(board_filter)
-        matching = stats.matching_games
+        matching, unknown = stats.matching_games, stats.unknown_games
         _draw_marker_acquisition(canvas, stats)
         _draw_player_marker_counts(
             canvas, [game for game in archive.games if board_filter.matches(game)]
@@ -825,7 +826,7 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
             f"{stats.total_events} acquired; {stats.winner_events} by official winners. "
             "Replacement draws and permanent effects excluded."
         )
-        if matching == stats.unknown_games:
+        if matching == unknown:
             summary = "Verified marker acquisition facts are unavailable for this view."
     elif metric == "prestige_claims":
         matching, unknown, counts = archive.prestige_claim_counts(board_filter)
@@ -858,13 +859,10 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
         comparison = archive.compare_player_outcomes(
             board_filter, _outcome_measure_rows, metric_count=len(_OUTCOME_METRICS)
         )
-        matching = comparison.matching_games
+        matching, unknown = comparison.matching_games, comparison.unknown_winner_games
         _draw_winner_comparison(canvas, comparison)
         rates = ()
-        summary = (
-            f"{comparison.unknown_winner_games} matching games have unverified winners. "
-            "n/a = no verified values."
-        )
+        summary = f"{unknown} matching games have unverified winners. n/a = no verified values."
     elif metric == "final_cities_players":
         games = [game for game in archive.games if board_filter.matches(game)]
         matching = len(games)
@@ -940,6 +938,8 @@ def render_heat_board(archive, scope, *, view_map, view_seats, metric="displacem
     elif metric == "route_arrivals" and unknown:
         count_text += f"; {unknown} route records unavailable"
     count_text += "."
+    if matching - unknown == 1:
+        count_text += " One-game sample; descriptive only."
     if not matching:
         summary = "No verified games match this view."
 
@@ -1009,8 +1009,8 @@ def _draw_controls(display, scope, view, opened, archive, options=None):
     return labels, choices
 
 
-def play_view(archive, scope, *, view_map, view_seats):
-    view = {"view_map": view_map, "view_seats": view_seats, "metric": "displacements"}
+def play_view(archive, scope, *, view_map, view_seats, metric="displacements"):
+    view = {"view_map": view_map, "view_seats": view_seats, "metric": metric}
     display = render_heat_board(archive, scope, **view)
     opened = None
     options = _archive_options(archive)
@@ -1110,7 +1110,7 @@ def choose_scan_size(*, played_archive=False):
                 return True
 
 
-def scan_folder(folder, *, extended, played_archive=False):
+def scan_folder(folder, *, extended, played_archive=False, single_recording=False):
     display = ScaledDisplay((620, 165), "Hansa | Reading HTN archive")
     cancel_rect = pygame.Rect(18, 95, 152, 38)
     cancelled = Event()
@@ -1124,6 +1124,7 @@ def scan_folder(folder, *, extended, played_archive=False):
                 played_archive=played_archive,
                 progress=lambda attempted, total: updates.put(("progress", (attempted, total))),
                 cancelled=cancelled.is_set,
+                **({"single_recording": True} if single_recording else {}),
             )
             updates.put(("complete", archive))
         except Exception as error:
@@ -1131,7 +1132,9 @@ def scan_folder(folder, *, extended, played_archive=False):
 
     job = Thread(target=worker)
     job.start()
-    message = "Checking the selected folder…"
+    message = (
+        "Checking the selected recording…" if single_recording else "Checking the selected folder…"
+    )
     try:
         while True:
             buttons = () if cancelled.is_set() else ((cancel_rect, "Cancel scan"),)
@@ -1171,7 +1174,7 @@ def scan_folder(folder, *, extended, played_archive=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "archive", type=Path, help=f"The chosen HTN folder (up to {MAX_FILES} files)"
+        "archive", type=Path, help=f"HTN folder (up to {MAX_FILES} files) or selected recording"
     )
     parser.add_argument("--map", type=int, choices=(1, 2, 3), dest="map_num")
     parser.add_argument("--players", type=int, choices=(3, 4, 5))
@@ -1182,26 +1185,45 @@ def main(argv=None):
         "--extended", action="store_true", help=f"Allow up to {MAX_EXTENDED_FILES} HTN files"
     )
     scan.add_argument("--choose-scan", action="store_true", help=argparse.SUPPRESS)
+    scan.add_argument("--single-recording", action="store_true", help="Open one completed HTN file")
     args = parser.parse_args(argv)
     scope = GameFilter(map_num=args.map_num, player_count=args.players)
+    view = {"view_map": args.view_map, "view_seats": args.view_players}
     pygame.init()
     try:
         try:
-            if args.archive.is_symlink() or not args.archive.is_dir():
-                raise ValueError("Choose an existing HTN folder, not a symbolic link.")
-            played_archive = args.choose_scan and args.archive.name == "played_games"
-            extended = args.extended
-            if args.choose_scan:
-                extended = choose_scan_size(played_archive=played_archive)
-            if extended is None:
-                return
-            archive = scan_folder(args.archive, extended=extended, played_archive=played_archive)
-            if archive is None:
-                return
+            if args.single_recording:
+                archive = scan_folder(args.archive, extended=False, single_recording=True)
+                if archive is None:
+                    return
+                if not archive.games:
+                    if archive.unfinished:
+                        raise ValueError("The selected recording is not a completed game.")
+                    raise ValueError("The selected recording could not be verified.")
+                (game,) = archive.games
+                view.update(
+                    view_map=game.map_num,
+                    view_seats=game.player_count,
+                    metric="final_cities_players",
+                )
+            else:
+                if args.archive.is_symlink() or not args.archive.is_dir():
+                    raise ValueError("Choose an existing HTN folder, not a symbolic link.")
+                played_archive = args.choose_scan and args.archive.name == "played_games"
+                extended = args.extended
+                if args.choose_scan:
+                    extended = choose_scan_size(played_archive=played_archive)
+                if extended is None:
+                    return
+                archive = scan_folder(
+                    args.archive, extended=extended, played_archive=played_archive
+                )
+                if archive is None:
+                    return
         except (OSError, ValueError) as error:
             show_archive_error(str(error))
             return
-        play_view(archive, scope, view_map=args.view_map, view_seats=args.view_players)
+        play_view(archive, scope, **view)
     finally:
         pygame.quit()
 
