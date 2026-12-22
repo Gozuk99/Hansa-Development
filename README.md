@@ -67,7 +67,7 @@ save, browse to the project's `saves/` folder. Existing files aren't moved.
 
 **Game Analysis** opens a separate, read-only window for completed HTN games
 in a local folder you select. It opens on the displacement heat map; switch
-views to see displacement counts by player, route claims and piece arrivals,
+views to see action counts by player, route claims and piece arrivals,
 where winners owned offices or
 controlled cities, or their first ordinary route placements/displacements, plus
 first upgrades, upgrade progression, and Favour tile, ordinary bonus-marker and
