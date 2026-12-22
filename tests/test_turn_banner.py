@@ -41,9 +41,11 @@ class TurnBannerTests(unittest.TestCase):
         game.selected_map.routes[0].posts[0].claim(responder, "square")
         game.apply_structured_action(PostInteraction(0, PieceShape.TRADER))
 
-        text, color = self.banner(game)
-        self.assertIn(
-            f"{COLOR_NAMES[claimant.color]} displaced {COLOR_NAMES[responder.color]}", text
+        self.assertEqual(
+            self.banner(game),
+            (
+                f"{COLOR_NAMES[claimant.color]} displaced "
+                f"{COLOR_NAMES[responder.color]}: Resolve displacement",
+                responder.color,
+            ),
         )
-        self.assertIn(f"waiting for {COLOR_NAMES[responder.color]}", text)
-        self.assertEqual(color, claimant.color)
