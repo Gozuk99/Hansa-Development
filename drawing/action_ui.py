@@ -120,6 +120,11 @@ def phase_prompt(game) -> str:
     if phase is TurnPhase.BUY_TILE_PAYMENT and game.first_bm_to_spend_on_tile is not None:
         return "Choose one more bonus marker to complete payment"
     prompt = prompts[phase]
+    if (
+        phase is TurnPhase.DISPLACEMENT
+        and game.DisplaceAnywhereOwner is game.displaced_player.player
+    ):
+        prompt = "Resolve displacement on any legal route"
     if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
         held = game.players[game.active_player].holding_pieces
         if held:
@@ -166,7 +171,7 @@ def action_label(index: int, game=None) -> str:
         if game is not None and (game.pending_britannia_place2 or game.green_city_bonus_active):
             return "Skip permanent bonus"
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:
-            return "Finish displacement (decline optional pieces)"
+            return "Finish: skip extra pieces"
         if (
             game is not None
             and action.control_slot == 0
@@ -179,7 +184,7 @@ def action_label(index: int, game=None) -> str:
         if game is not None and game.turn_phase == TurnPhase.DISPLACEMENT:
             shape = game.displaced_player.displaced_shape
             piece = "Merchant" if shape == "circle" else "Trader"
-            return f"Place optional {piece} before displaced piece"
+            return f"Use extra {piece} first"
         return "Select player supply"
     return f"Action {index}"
 
