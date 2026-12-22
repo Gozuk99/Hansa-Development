@@ -144,6 +144,7 @@ def mask_post_action(game):
     supply_circles = current_player.personal_supply_circles
     total_supply = supply_squares + supply_circles
     move_feasibility = None
+    check_move_feasibility = len(current_player.holding_pieces) > 1
     # After a marker's pickups, incompatible regions or maritime shapes can
     # strand a later held piece. Unrestricted Base destinations need no solver.
     check_marker_move_feasibility = (
@@ -226,15 +227,14 @@ def mask_post_action(game):
                 # the piece's shape during pickup.
                 if current_player.holding_pieces:
                     if is_post_empty:
-                        if move_feasibility is None:
+                        if check_move_feasibility and move_feasibility is None:
                             move_feasibility = _MovePlacementFeasibility(game)
                         shape_to_place, _, origin_region = current_player.holding_pieces[0]
                         if current_player.is_valid_region_transition(
                             origin_region, post.region
-                        ) and _can_finish_move_after_placement(
-                            game,
-                            post,
-                            move_feasibility,
+                        ) and (
+                            move_feasibility is None
+                            or _can_finish_move_after_placement(game, post, move_feasibility)
                         ):
                             if shape_to_place == "square" and (
                                 not post.required_shape or post.required_shape == "square"

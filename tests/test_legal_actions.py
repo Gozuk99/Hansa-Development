@@ -171,12 +171,27 @@ class LegalActionTests(unittest.TestCase):
         ]
         player.pieces_to_pickup = 0
 
-        actions = game.get_legal_actions()
-        circle_slot = posts.index(circle_post)
-        flexible_slot = posts.index(flexible_post)
+        circle_action = DEFAULT_ACTION_CODEC.decode(MAX_POSTS + posts.index(circle_post))
+        flexible_action = DEFAULT_ACTION_CODEC.decode(MAX_POSTS + posts.index(flexible_post))
 
-        self.assertIn(DEFAULT_ACTION_CODEC.decode(MAX_POSTS + circle_slot), actions)
-        self.assertNotIn(DEFAULT_ACTION_CODEC.decode(MAX_POSTS + flexible_slot), actions)
+        with mock.patch.object(
+            action_legality, "_MovePlacementFeasibility", wraps=_MovePlacementFeasibility
+        ) as feasibility:
+            actions = game.get_legal_actions()
+        feasibility.assert_called_once_with(game)
+        self.assertIn(circle_action, actions)
+        self.assertNotIn(flexible_action, actions)
+        self.assert_structured_matches_mask(game)
+
+        player.holding_pieces.pop()
+        with mock.patch.object(
+            action_legality, "_MovePlacementFeasibility", wraps=_MovePlacementFeasibility
+        ) as feasibility:
+            actions = game.get_legal_actions()
+        feasibility.assert_not_called()
+        self.assertEqual(
+            actions, sorted((circle_action, flexible_action), key=DEFAULT_ACTION_CODEC.encode)
+        )
         self.assert_structured_matches_mask(game)
 
     def test_move_feasibility_matches_uncached_search_across_maps_and_regions(self):

@@ -778,6 +778,8 @@ class GameWindow:
             replacement = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_index, 0))
             return replacement if replacement in legal_actions else None
 
+        if self.game.turn_phase != TurnPhase.ACTIONS:
+            return None
         tile_rects = layout.tile_rects if layout is not None else {}
         for tile, rect in tile_rects.items():
             if rect.collidepoint(position):
