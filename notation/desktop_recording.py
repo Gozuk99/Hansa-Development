@@ -16,8 +16,8 @@ def _setup(game):
     return (game.map_num, len(game.players), game.seed, game.use_emperors_favour)
 
 
-def capture_recording(game, actions, initial_favours):
-    return {
+def capture_recording(game, actions, initial_favours, *, favour_action_timing_version=1):
+    result = {
         "version": 1 if all(type(event) is int for event in actions) else 2,
         "setup": _setup(game),
         "explicit_bonus_end_turn": getattr(game, "explicit_bonus_end_turn", False),
@@ -27,6 +27,9 @@ def capture_recording(game, actions, initial_favours):
         "initial_favours": initial_favours,
         **action_schema_metadata(),
     }
+    if game.use_emperors_favour:
+        result["favour_action_timing_version"] = favour_action_timing_version
+    return result
 
 
 def restore_recording(game, saved):
@@ -55,6 +58,9 @@ def restore_recording(game, saved):
     if type(explicit_end) is not bool or explicit_end != getattr(
         game, "explicit_bonus_end_turn", False
     ):
+        return None
+    favour_timing = saved.get("favour_action_timing_version", 0)
+    if type(favour_timing) is not int or favour_timing not in (0, 1):
         return None
     configuration = getattr(game, "configuration", None)
     if (
@@ -96,8 +102,11 @@ def restore_recording(game, saved):
         )
         if favours is not None:
             set_initial_favours(replayed, favours)
+            if favour_timing == 0:
+                replayed._replay_legacy_favour_timing = True
         for event in actions:
             apply_recorded_action(replayed, event)
+        vars(replayed).pop("_replay_legacy_favour_timing", None)
         if (
             replayed.game_end != game.game_end
             or replayed.round_number != game.round_number
