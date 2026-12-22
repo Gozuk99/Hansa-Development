@@ -75,7 +75,8 @@ class FavourAcquisitionTests(unittest.TestCase):
                 archive, GameFilter(), view_map=1, view_seats=3, metric="favour_acquisition"
             )
         routes.assert_not_called()
-        _, title, subtitle, columns, rows = table.call_args.args
+        upper, lower = table.call_args_list
+        _, title, subtitle, columns, rows = upper.args
         self.assertEqual(title, "Favour tile acquisition")
         self.assertIn("1 unavailable", subtitle)
         self.assertEqual(
@@ -85,6 +86,57 @@ class FavourAcquisitionTests(unittest.TestCase):
         self.assertIn(("Income on others' Income", "2", "1", "50.0%", "1", "1"), rows)
         self.assertIn(("Displace anywhere", "2", "0", "0.0%", "0", "0"), rows)
         self.assertIn(("+1 action", "0", "0", "n/a", "0", "0"), rows)
+        self.assertEqual(lower.args[1], "Tiles bought by player")
+        self.assertEqual(
+            lower.args[-1],
+            [("Player 1", "0.0 (2/3)"), ("Player 2", "0.0 (2/3)"), ("Player 3", "0.5 (2/3)")],
+        )
+
+    def test_lower_table_shows_recorded_purchase_order_not_seat_order(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        game = CompletedGame(
+            1,
+            4,
+            True,
+            (),
+            winner_seats=(1,),
+            offered_tiles=("DA", "XA", "IT", "CS"),
+            purchased_tiles=((3, "XA"), (2, "IT"), (1, "CS")),
+            human_seats=(1, 2, 3, 4),
+        )
+        mixed = CompletedGame(
+            1, 4, True, (), offered_tiles=("DA",), purchased_tiles=(), human_seats=(1,)
+        )
+        with patch.object(game_analysis, "_draw_analysis_table") as table:
+            game_analysis.render_heat_board(
+                GameArchive((game, mixed), 0, 0, 0),
+                GameFilter(tiles=True, recorded_controller="human-only"),
+                view_map=1,
+                view_seats=4,
+                metric="favour_acquisition",
+            )
+        self.assertEqual(table.call_args.args[1], "Tile purchase order")
+        self.assertEqual(
+            table.call_args.args[-1],
+            [
+                ("1", "Player 3", "+1 action"),
+                ("2", "Player 2", "Income on others' Income"),
+                ("3", "Player 1", "4 pts per owned city"),
+            ],
+        )
+
+    def test_single_game_without_verified_order_is_not_zero_purchases(self):
+        known = CompletedGame(1, 3, True, (), purchased_tiles=())
+        unknown = CompletedGame(1, 3, True, ())
+        with patch.object(game_analysis, "_draw_analysis_table") as table:
+            game_analysis._draw_player_tile_purchases(None, [known])
+            game_analysis._draw_player_tile_purchases(None, [unknown])
+        self.assertEqual(
+            [call.args[2] for call in table.call_args_list],
+            ["No tiles were bought in this game.", "Tile purchase order is unverified."],
+        )
+        self.assertTrue(all(call.args[-1] == [] for call in table.call_args_list))
 
 
 if __name__ == "__main__":
