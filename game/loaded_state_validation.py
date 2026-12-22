@@ -360,6 +360,12 @@ def _validate_pending_state(game, known_players):
 
     if game.waiting_for_bm_exchange_bm:
         _require(game.pending_exchange_marker is not None, "Exchange Bonus Marker has no marker")
+        target = game.exchange_target_player
+        if target is not None:
+            _require(
+                target is not game.current_player and bool(target.used_bonus_markers),
+                "pending Exchange Bonus Marker target has no eligible used marker",
+            )
     else:
         _require(game.pending_exchange_marker is None, "stale Exchange Bonus Marker")
         _require(game.exchange_target_player is None, "stale Exchange Bonus Marker target")
