@@ -18,8 +18,9 @@ file.
 - Ordinary moves can include rotations when the HTN swaps are legal. Supported
   displacement replies preserve optional pieces and one-at-a-time board pickups.
 - Emperor’s Favour records the initial public tile display, the two markers
-  paid for each purchase, and the chosen Income replies. Use `--emperors-favour`
-  to enable the module in the terminal.
+  paid for each purchase, and the chosen Income replies. In a new game, paying
+  for a tile ends the buyer’s turn immediately. Use `--emperors-favour` to enable
+  the module in the terminal.
 
 The exporter stops rather than guess when the draft cannot express the recorded
 choice. Examples include a paid Move that puts a piece back without moving it,
@@ -31,9 +32,9 @@ exporter also refuses moves where any starting post is reused as a destination.
 
 A resumed game can be exported once finished if its save contains a verified
 move history. Older saves without that history can still be played, but cannot
-be exported. Exact indexed histories preserve their original turn and
-Britannia rule versions; portable HTN imports use current Britannia rules and
-the recorded turn order. No new notation syntax is required.
+be exported. Exact indexed histories preserve their original turn, Britannia,
+and Favour timing rules. Portable HTN imports use current Britannia and Favour
+rules and the recorded turn order. No new notation syntax is required.
 
 # Import a game for analysis
 
