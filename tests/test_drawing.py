@@ -1149,6 +1149,7 @@ class DrawingTests(unittest.TestCase):
                         self.assertEqual(
                             banner.render.call_args.args,
                             (
+                                f"{COLOR_NAMES[attacker.color]} displaced "
                                 f"{COLOR_NAMES[victim.color]}: Resolve displacement",
                                 True,
                                 victim.color,
@@ -1201,6 +1202,7 @@ class DrawingTests(unittest.TestCase):
                         self.assertEqual(
                             banner.render.call_args.args,
                             (
+                                f"{COLOR_NAMES[attacker.color]} displaced "
                                 f"{COLOR_NAMES[victim.color]}: Place extra pieces or finish",
                                 True,
                                 victim.color,
