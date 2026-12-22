@@ -309,9 +309,11 @@ class City:
         left_index, right_index = pair
         left, right = self.offices[left_index], self.offices[right_index]
         left.controller, right.controller = right.controller, left.controller
+        # Older occupied offices can omit the physical shape. Resolve it from
+        # the original slot before moving that piece into a differently shaped one.
         left.owner_piece_shape, right.owner_piece_shape = (
-            right.owner_piece_shape,
-            left.owner_piece_shape,
+            right.owner_piece_shape or right.shape,
+            left.owner_piece_shape or left.shape,
         )
         if game is not None and game.map_num == 3 and getattr(game, "britannia_rules_version", 0) == 1:
             current_player.sync_map3_priv_actions(game)
