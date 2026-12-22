@@ -3,13 +3,16 @@
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-import re
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
 from game.action_schema import PRESTIGE_VALUES
 from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from notation.htn import HTNError, parse
-from notation.played_archive import read_played_archive
+from notation.played_archive import (
+    MAX_PROVENANCE_BYTES,
+    canonical_played_archive_parent,
+    read_played_archive,
+)
 from notation.replay import replay
 from notation.setup import TILES, city_code
 
@@ -17,7 +20,6 @@ MAX_FILES = 30
 MAX_EXTENDED_FILES = 120
 MAX_ENTRIES = 1000
 MAX_BYTES = 256 * 1024
-MAX_PROVENANCE_BYTES = 4 * 1024 * 1024
 UPGRADE_ABILITIES = ("Actions", "Bank", "Book", "Keys", "Privilege")
 FIRST_UPGRADE_LABELS = (*UPGRADE_ABILITIES, "No upgrade", "Unknown")
 
@@ -1010,12 +1012,8 @@ def read_game_archive(
             replay_rules = {}
             human_seats = None
             archive_root = path.parent.parent.parent
-            canonical = (
-                archive_root.name == "played_games"
-                and path.parent.parent.name in {"map1", "map2", "map3"}
-                and path.parent.name in {"3p", "4p", "5p"}
-                and re.fullmatch(r"[0-9a-f]{64}", path.stem)
-            )
+            archive_parent = canonical_played_archive_parent(path)
+            canonical = archive_parent is not None
             if canonical:
                 if (
                     not _unlinked_path(path, S_ISREG)
@@ -1033,7 +1031,7 @@ def read_game_archive(
                 continue
             if canonical:
                 _, _, record, indexed, humans, _ = read_played_archive(
-                    path, archive_root.parent, raw=data, max_sidecar_bytes=MAX_PROVENANCE_BYTES
+                    path, archive_parent, raw=data, max_sidecar_bytes=MAX_PROVENANCE_BYTES
                 )
                 human_seats = tuple(sorted(humans))
                 replay_rules = {
