@@ -12,11 +12,13 @@ from ai.ai_model import HansaNN
 from drawing.game_window import GameWindow
 from drawing.new_game_menu import NewGameMenu
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_schema import ACTION_SCHEMA_VERSION
+from game.action_schema import ACTION_SCHEMA_VERSION, TILE_SLOT_BY_TYPE
 from game.game_config import GameConfiguration, PlayerControl
 from game.persistence import (
     SAVE_FORMAT_VERSION,
     SaveGameError,
+    _metadata,
+    _serialize_snapshot,
     default_save_directory,
     load_game,
     save_game,
@@ -24,7 +26,13 @@ from game.persistence import (
 from game.game_runner import create_headless_game
 from game.invariants import GameInvariantError
 from game.loaded_state_validation import _reference_route_layout, validate_loaded_game
-from game.structured_actions import RouteInteraction
+from game.structured_actions import (
+    IncomeInteraction,
+    PostInteraction,
+    RouteInteraction,
+    TileInteraction,
+)
+from game.turn_state import TurnPhase
 from map_data.map_attributes import BonusMarker, Map, Office, Post
 
 
@@ -363,6 +371,33 @@ class ExactGamePersistenceTests(unittest.TestCase):
 
         self.assertEqual(window.save_status, "Save failed: file picker unavailable")
 
+    def test_saved_state_validation_checks_east_west_awards(self):
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                game = create_headless_game(map_num, player_count, seed=124)
+                for count in range(4):
+                    with self.subTest(map_num=map_num, player_count=player_count, count=count):
+                        game.east_west_completed_count = count
+                        game.players_who_completed_east_west = set(game.players[:count])
+                        self.assertTrue(validate_loaded_game(game))
+
+        game = self.configured_game()
+        foreign = self.configured_game().players[0]
+        cases = (
+            (True, {game.players[0]}, "invalid East-West award count"),
+            (-1, set(), "invalid East-West award count"),
+            (4, set(game.players[:4]), "invalid East-West award count"),
+            (0, [], "East-West awardees must be a set"),
+            (1, {foreign}, "East-West awardee is not a player in this game"),
+            (1, set(), "East-West award count and players disagree"),
+        )
+        for count, awardees, error in cases:
+            with self.subTest(count=count, error=error):
+                game.east_west_completed_count = count
+                game.players_who_completed_east_west = awardees
+                with self.assertRaisesRegex(GameInvariantError, error):
+                    validate_loaded_game(game)
+
     def test_saved_state_validation_rejects_duplicate_player_identity(self):
         game = self.configured_game()
         game.players[1].color = game.players[0].color
@@ -647,6 +682,184 @@ class ExactGamePersistenceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(GameInvariantError, "impossible remaining-piece count"):
             validate_loaded_game(game)
+
+
+class PendingWorkflowPersistenceTests(unittest.TestCase):
+    @staticmethod
+    def load_snapshot(game):
+        # Bypass save-side validation so malformed payloads reach the loader.
+        payload = _serialize_snapshot(game, None)
+        document = {
+            "metadata": _metadata(game, hashlib.sha256(payload).hexdigest()),
+            "payload": base64.b64encode(payload).decode("ascii"),
+        }
+        with mock.patch.object(Path, "read_text", return_value=json.dumps(document)):
+            return load_game("pending.hansa", restore_ai_model=False)
+
+    def check_workflow(self, game, phase, diagnostic, **invalid_fields):
+        restored = self.load_snapshot(game)
+        self.assertIs(restored.turn_phase, phase)
+        self.assertEqual(restored.active_player, game.active_player)
+        self.assertEqual(restored.get_legal_actions(), game.get_legal_actions())
+        with mock.patch.multiple(game, **invalid_fields):
+            with self.assertRaisesRegex(SaveGameError, diagnostic):
+                self.load_snapshot(game)
+        restored.apply_structured_action(restored.get_legal_actions()[0])
+        self.assertTrue(validate_loaded_game(restored))
+        return restored
+
+    def test_pending_workflow_recipients_and_payment_survive_load(self):
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    self.check_pending_workflows(map_num, player_count)
+
+    def check_pending_workflows(self, map_num, player_count):
+        def new_game():
+            return GameConfiguration(
+                map_num=map_num,
+                player_count=player_count,
+                player_controls=(PlayerControl.HUMAN,) * player_count,
+                seed=124,
+                use_emperors_favour=True,
+            ).create_game()
+
+        game = new_game()
+        opponent = game.players[1]
+        post = next(
+            route.posts[0]
+            for route in game.selected_map.routes
+            if route.region is None and route.posts[0].required_shape is None
+        )
+        post.claim(opponent, "square")
+        opponent.personal_supply_squares -= 1
+        game.apply_structured_action(
+            next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, PostInteraction)
+                and game.post_context(action.post_slot)[1] is post
+            )
+        )
+        game = self.check_workflow(
+            game, TurnPhase.DISPLACEMENT, "does not match the displaced player", active_player=2
+        )
+        self.check_workflow(
+            game, TurnPhase.DISPLACEMENT, "does not match the displaced player", active_player=2
+        )
+
+        game = new_game()
+        tile = "+1IncomeIfOthersIncome"
+        if tile not in game.tile_pool:
+            game.tile_pool[0] = tile
+        game.tile_pool.remove(tile)
+        receiver = game.players[1]
+        receiver.tiles.append(tile)
+        game.OneIncomeIfOthersIncomeOwner = receiver
+        game.apply_structured_action(
+            next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, IncomeInteraction)
+            )
+        )
+        self.check_workflow(
+            game,
+            TurnPhase.INCOME_FAVOUR_RESPONSE,
+            "Favour income has the wrong recipient",
+            pending_income_favour_owner=game.players[2],
+            active_player=2,
+        )
+        self.check_workflow(
+            game, TurnPhase.INCOME_FAVOUR_RESPONSE, "does not match the Emperor", active_player=2
+        )
+
+        game = new_game()
+        for route in game.selected_map.routes:
+            if route.bonus_marker:
+                route.bonus_marker.owner = game.current_player
+                game.current_player.bonus_markers.append(route.bonus_marker)
+                route.bonus_marker = None
+        game.apply_structured_action(TileInteraction(TILE_SLOT_BY_TYPE[game.tile_pool[0]]))
+        game.apply_structured_action(game.get_legal_actions()[0])
+        self.check_workflow(
+            game,
+            TurnPhase.BUY_TILE_PAYMENT,
+            "references an unavailable bonus marker",
+            first_bm_to_spend_on_tile=BonusMarker(
+                game.first_bm_to_spend_on_tile.type, owner=game.current_player
+            ),
+        )
+
+        game = new_game()
+        claimant, recipient = game.players[:2]
+        route = next(
+            route
+            for route in game.selected_map.routes
+            if route.region is None
+            and not route.permanent_bonus_marker
+            and len(route.posts) <= claimant.personal_supply_squares
+            and all(post.required_shape is None for post in route.posts)
+            and any(
+                city.get_next_open_office_shape() == "square"
+                and claimant.player_can_claim_office(city.get_next_open_office_color())
+                for city in route.cities
+            )
+        )
+        for post in route.posts:
+            post.claim(claimant, "square")
+            claimant.personal_supply_squares -= 1
+        recipient.personal_supply_squares -= 1
+        route.establish_tribute_on_route(recipient)
+        slot = game.selected_map.routes.index(route)
+        game.apply_structured_action(
+            next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, RouteInteraction)
+                and action.route_slot == slot
+                and action.interaction_slot in (1, 2)
+            )
+        )
+        self.check_workflow(
+            game,
+            TurnPhase.TRIBUTE_INCOME_RESPONSE,
+            "does not match the pending Tribute",
+            active_player=2,
+        )
+
+    def test_pending_tribute_round_trip_preserves_route_piece_choice_priority(self):
+        game = GameConfiguration(map_num=2, player_count=3, seed=124).create_game()
+        claimant, opponent = game.players[:2]
+        route = game.selected_map.routes[4]  # Malmö–Danzig: Place 2 from Route
+        city = route.cities[1]
+        for actor, marker_route in zip((opponent, claimant, claimant), city.routes[:3]):
+            actor.personal_supply_squares -= 1
+            marker_route.establish_tribute_on_route(actor)
+        for post in route.posts:
+            shape = post.required_shape or "square"
+            post.claim(claimant, shape)
+            if shape == "square":
+                claimant.personal_supply_squares -= 1
+            else:
+                claimant.personal_supply_circles -= 1
+        game.apply_structured_action(RouteInteraction(4, 2))
+        self.assertEqual(game.pending_tribute_income_owners, [opponent, claimant, claimant])
+        self.assertTrue(game.route_pieces_before_tribute)
+        self.assertEqual(game.active_player, 0)
+        self.assertIs(game.turn_phase, TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION)
+        restored = self.load_snapshot(game)
+        restored.apply_structured_action(IncomeInteraction(1))
+        self.assertIs(restored.turn_phase, TurnPhase.TRIBUTE_INCOME_RESPONSE)
+        self.assertEqual(restored.active_player, 1)
+        restored = self.load_snapshot(restored)
+        restored.apply_structured_action(IncomeInteraction(0))
+        self.assertEqual(restored.active_player, 0)
+        self.assertEqual(
+            restored.pending_tribute_income_owners,
+            [restored.current_player, restored.current_player],
+        )
+        self.load_snapshot(restored)
 
 
 if __name__ == "__main__":

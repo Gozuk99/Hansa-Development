@@ -58,6 +58,41 @@ def _check_read_only(path):
 
 
 class SavedBoardTests(unittest.TestCase):
+    def test_finished_britannia_inspector_labels_only_historical_scoring(self):
+        from drawing.saved_board import show_saved_board
+
+        if not pygame.font.get_init():
+            pygame.font.init()
+            self.addCleanup(pygame.font.quit)
+        for version in (0, 1):
+            with self.subTest(version=version):
+                game = GameConfiguration(map_num=3, seed=124).create_game()
+                game.game_end = True
+                game.britannia_rules_version = version
+                font = pygame.font.Font(None, 28)
+                with (
+                    patch("drawing.saved_board.ScaledDisplay") as make_display,
+                    patch("drawing.saved_board.redraw_window"),
+                    patch("drawing.saved_board.pygame.font.Font") as make_font,
+                    patch(
+                        "drawing.saved_board.pygame.event.wait",
+                        return_value=pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE),
+                    ),
+                ):
+                    show_saved_board(game)
+                make_display.assert_called_once_with(
+                    (2900, 1836), "Hansa Teutonica | Saved board (read only)"
+                )
+                (text, *_), _ = make_font.return_value.render.call_args
+                expected = (
+                    f"READ ONLY | Turn {game.turn_number} | "
+                    f"Seat {game.active_player + 1} | game over"
+                )
+                if version == 0:
+                    expected += " | Historical scores (old Britannia scoring)"
+                self.assertEqual(text, expected)
+                self.assertLess(14 + font.size(text)[0], 2900)
+
     def test_inspector_reports_excessive_json_nesting_without_opening_board(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "too-deep.hansa"
