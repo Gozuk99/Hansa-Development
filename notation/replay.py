@@ -12,6 +12,11 @@ from game.action_schema import (
 )
 from game.game_actions import InvalidActionError
 from game.game_info import Game
+from game.game_runner import (
+    FAVOUR_ACTION_TIMING_VERSION,
+    clear_favour_replay_timing,
+    set_favour_replay_timing,
+)
 from game.invariants import GameInvariantError, validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import (
@@ -73,7 +78,7 @@ class _Translator:
         explicit_bonus_end_turn=None,
         britannia_rules_version=1,
         green_city_tribute_rules_version=1,
-        favour_action_timing_version=1,
+        favour_action_timing_version=FAVOUR_ACTION_TIMING_VERSION,
     ):
         self.on_post_entry = on_post_entry
         self.on_displacement = on_displacement
@@ -88,8 +93,7 @@ class _Translator:
             britannia_rules_version=britannia_rules_version,
             green_city_tribute_rules_version=green_city_tribute_rules_version,
         )
-        if self.game.use_emperors_favour and favour_action_timing_version == 0:
-            self.game._replay_legacy_favour_timing = True
+        set_favour_replay_timing(self.game, favour_action_timing_version)
         self.cities = {city_code(c): c for c in self.game.selected_map.cities}
         self.original = {key: list(city.offices) for key, city in self.cities.items()}
         self.extra = {key: [] for key in self.cities}
@@ -550,7 +554,6 @@ class _Translator:
             validate_loaded_game(game)
         except GameInvariantError as error:
             raise HTNError(f"Invalid imported position: {error}") from error
-        vars(game).pop("_replay_legacy_favour_timing", None)
         return Replay(game, self.start)
 
 
@@ -567,7 +570,7 @@ def replay(
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
     green_city_tribute_rules_version=1,
-    favour_action_timing_version=1,
+    favour_action_timing_version=FAVOUR_ACTION_TIMING_VERSION,
 ) -> Replay:
     """Replay a prefix on a fresh game; optionally observe verified post arrivals.
 
@@ -591,7 +594,7 @@ def replay(
         return replay_promo(record, through_turn=through_turn, after_item=after_item)
     if through_turn is not None and not 0 <= through_turn <= len(record.turns):
         raise HTNError("Turn outside record")
-    return _Translator(
+    translator = _Translator(
         record.headers,
         missions,
         on_post_entry=on_post_entry,
@@ -601,4 +604,8 @@ def replay(
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
         favour_action_timing_version=favour_action_timing_version,
-    ).run(record.turns[:through_turn], after_item, before_item)
+    )
+    try:
+        return translator.run(record.turns[:through_turn], after_item, before_item)
+    finally:
+        clear_favour_replay_timing(translator.game)

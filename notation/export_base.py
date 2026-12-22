@@ -7,7 +7,7 @@ from game.action_schema import (
     ROUTE_OUTCOME_SLOT_START,
     green_city_catalogue,
 )
-from game.game_runner import create_headless_game
+from game.game_runner import create_headless_game, set_favour_replay_timing
 from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
@@ -289,8 +289,7 @@ def export_base_game(record, *, initial_favours=None):
         britannia_rules_version=record.britannia_rules_version,
         green_city_tribute_rules_version=record.green_city_tribute_rules_version,
     )
-    if record.use_emperors_favour and record.favour_action_timing_version == 0:
-        game._replay_legacy_favour_timing = True
+    set_favour_replay_timing(game, record.favour_action_timing_version)
     if initial_favours is not None:
         set_initial_favours(game, initial_favours)
     route_slots, post_slots = board_addresses(game)

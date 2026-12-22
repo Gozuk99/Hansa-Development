@@ -9,7 +9,7 @@ import tempfile
 
 from game.action_schema import action_schema_metadata, validate_action_schema_metadata
 from game.persistence import load_game
-from game.game_runner import configure_simulation_rules
+from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, configure_simulation_rules
 
 
 FORMAT = "hansa-evaluation-v1"
@@ -65,7 +65,7 @@ def save_evaluation_record(directory, start, trajectory, row):
     if favour is None:
         favour = row.get("emperors_favour_enabled")
     if favour is True:
-        record["favour_action_timing_version"] = 1
+        record["favour_action_timing_version"] = FAVOUR_ACTION_TIMING_VERSION
     raw = json.dumps(record, separators=(",", ":")).encode()
     game_id = hashlib.sha256(raw).hexdigest()
     path = directory / f"batch-{record['batch']}" / f"game-{record['game']}-{game_id[:16]}.json.gz"

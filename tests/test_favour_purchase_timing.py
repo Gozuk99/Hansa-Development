@@ -16,8 +16,16 @@ from drawing.htn_review import HTNReview, _OpenedHTN
 from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
 from game.game_config import GameConfiguration, human_players
-from game.game_runner import ReplayRecord, create_headless_game
+from game.game_runner import (
+    FAVOUR_ACTION_TIMING_VERSION,
+    ReplayRecord,
+    clear_favour_replay_timing,
+    create_headless_game,
+    set_favour_replay_timing,
+)
+from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game, save_game
+from game.turn_state import TurnPhase
 from map_data.map_attributes import BonusMarker
 from notation import game_archive
 from notation.desktop_recording import capture_recording, restore_recording
@@ -25,6 +33,7 @@ from notation.export_base import export_base_game
 from notation.game_archive import read_game_archive
 from notation.htn import HTNError, parse
 from notation.played_archive import save_played_game
+from notation.replay import replay
 from tests.test_htn_favour_export import play_ef_fixture
 from tools.audit_played_archive import _verified_decisions
 from tools.review_evaluation import replay_record, review
@@ -46,6 +55,89 @@ OLD_TRACE = (
     77,83,736,576,76,82,736,737,275,351,
 )
 # fmt: on
+# The v1 continuation takes +3 Actions after buying, but never buys a second tile that turn.
+V1_TRACE = OLD_TRACE[:106] + (
+    576,
+    8,
+    301,
+    737,
+    278,
+    168,
+    19,
+    198,
+    18,
+    152,
+    70,
+    178,
+    69,
+    69,
+    59,
+    736,
+    577,
+    189,
+    70,
+    46,
+    736,
+    737,
+    262,
+    576,
+    737,
+    276,
+    1,
+    62,
+    59,
+    183,
+    61,
+    63,
+    576,
+    71,
+    340,
+    91,
+    737,
+    278,
+    70,
+    71,
+    149,
+    64,
+    219,
+    185,
+    64,
+    62,
+    93,
+    576,
+    92,
+    285,
+    737,
+    267,
+    73,
+    189,
+    211,
+    71,
+    71,
+    69,
+    336,
+    576,
+    737,
+    282,
+    84,
+    82,
+    576,
+    83,
+    737,
+    341,
+    576,
+    737,
+    274,
+    84,
+    85,
+    736,
+    576,
+    737,
+    84,
+    79,
+    736,
+    348,
+)
 DISPLAY = TILE_TYPES[:3]
 OLD_RESULT = (29, 8, 4)
 
@@ -95,6 +187,7 @@ class FavourPurchaseTimingTests(unittest.TestCase):
         for map_num, player_count in product((1, 2, 3), (3, 4, 5)):
             with self.subTest(map_num=map_num, player_count=player_count):
                 game = _game(map_num, player_count, seed=73)
+                game._replay_legacy_favour_turn_end = True
                 player = game.current_player
                 player.perform_upgrade("Actions")
                 player.start_turn()
@@ -130,15 +223,68 @@ class FavourPurchaseTimingTests(unittest.TestCase):
                 self.assertEqual(player.tiles, ["+1Action", "DisplaceAnywhere"])
                 self.assertEqual(len(player.used_bonus_markers), 5)
 
+    def test_tile_payment_immediately_hands_off_without_using_remaining_markers(self):
+        for map_num, player_count, grant in product(
+            (1, 2, 3), (3, 4, 5), (None, "3Actions", "4Actions")
+        ):
+            with self.subTest(map_num=map_num, player_count=player_count, grant=grant):
+                game = _game(map_num, player_count, seed=73)
+                buyer, next_player = game.players[:2]
+                remaining = [grant, "UpgradeAbility"] if grant else []
+                for kind in ("SwapOffice", "SwapOffice", *remaining):
+                    game.selected_map.bonus_marker_pool.remove(kind)
+                    buyer.bonus_markers.append(BonusMarker(kind, owner=buyer))
+                validate_loaded_game(game)
+                turn = game.turn_number
+
+                if grant:
+                    for index in (641, 592):
+                        game.apply_ai_action(index)
+                        self.assertIs(game.current_player, buyer)
+                        self.assertEqual(game.turn_number, turn)
+                        self.assertIs(game.turn_phase, TurnPhase.BUY_TILE_PAYMENT)
+                        self.assertNotIn("+1Action", buyer.tiles)
+
+                    historical = deepcopy(game)
+                    historical._replay_legacy_favour_turn_end = True
+                    historical.apply_ai_action(592)
+                    self.assertEqual(historical.turn_number, turn)
+                    self.assertIs(historical.turn_phase, TurnPhase.TURN_COMPLETE)
+                    historical_mask = historical.ai_action_mask()
+                    self.assertTrue(historical_mask[595 if grant == "3Actions" else 596])
+                    self.assertTrue(historical_mask[594])
+
+                game.apply_ai_action(592 if grant else 641)
+                self.assertIs(game.current_player, next_player)
+                self.assertIs(game.players[game.active_player], next_player)
+                self.assertEqual(game.turn_number, turn + 1)
+                self.assertIs(game.turn_phase, TurnPhase.ACTIONS)
+                self.assertEqual(buyer.tiles, ["+1Action"])
+                self.assertEqual([m.type for m in buyer.used_bonus_markers], ["SwapOffice"] * 2)
+                self.assertEqual([m.type for m in buyer.bonus_markers], remaining)
+                self.assertEqual(buyer.paid_actions_spent_this_turn, 0)
+                self.assertEqual(buyer.actions_remaining, 0)
+                self.assertFalse(buyer.ending_turn)
+                self.assertIsNone(game.first_bm_to_spend_on_tile)
+                self.assertIsNone(game.tile_to_buy)
+                validate_loaded_game(game)
+
+                for _ in range(player_count - 1):
+                    self._finish_paid_budget(game, game.current_player)
+                self.assertIs(game.current_player, buyer)
+                self.assertEqual(game.turn_number, turn + player_count)
+                self.assertEqual(buyer.actions_remaining, buyer.actions + 1)
+                self.assertEqual([m.type for m in buyer.bonus_markers], remaining)
+
     def test_existing_native_pending_payment_finishes_but_cannot_start_repeat(self):
         with TemporaryDirectory() as directory:
             for stop in (106, 107, 108):
                 with self.subTest(trace_length=stop):
                     old = _game()
-                    old._replay_legacy_favour_timing = True
+                    set_favour_replay_timing(old, 0)
                     for index in OLD_TRACE[:stop]:
                         old.apply_ai_action(index)
-                    del old._replay_legacy_favour_timing
+                    clear_favour_replay_timing(old)
                     saved = capture_recording(old, OLD_TRACE[:stop], DISPLAY)
                     del saved["favour_action_timing_version"]
                     path = save_game(old, Path(directory) / f"{stop}.hansa", desktop_htn=saved)
@@ -200,7 +346,7 @@ class FavourPurchaseTimingTests(unittest.TestCase):
                     version = json.loads(gzip.decompress(content)).get(
                         "favour_action_timing_version"
                     )
-                    self.assertEqual(version, 1 if expected else None)
+                    self.assertEqual(version, FAVOUR_ACTION_TIMING_VERSION if expected else None)
                     if not expected:
                         self.assertEqual((archive, content), (baseline_path, baseline))
 
@@ -222,7 +368,7 @@ class FavourPurchaseTimingTests(unittest.TestCase):
             self.assertFalse(hasattr(restored, "_replay_legacy_favour_timing"))
             with self.assertRaisesRegex(InvalidActionError, "TileInteraction"):
                 review("new.json.gz", step=109, emit=None)
-        with self.assertRaisesRegex(InvalidActionError, "TileInteraction"):
+        with self.assertRaises(InvalidActionError):
             replay_record(record, _game(), step=109, emit=None)
 
     def test_old_trusted_record_remains_readable_without_relaxing_current_play(self):
@@ -261,12 +407,12 @@ class FavourPurchaseTimingTests(unittest.TestCase):
             self.assertEqual(
                 (old.read_bytes(), old.with_suffix(".json").read_bytes()), original_bytes
             )
-            with self.assertRaisesRegex(HTNError, "TileInteraction"):
+            with self.assertRaisesRegex(HTNError, "Turn already ended"):
                 HTNReview.open(text)
-            with self.assertRaisesRegex(HTNError, "TileInteraction"):
+            with self.assertRaisesRegex(HTNError, "Turn already ended"):
                 loaded.review(loaded.text + "\n", None, None)
             strict = _OpenedHTN.read(current)
-            with self.assertRaisesRegex(HTNError, "TileInteraction"):
+            with self.assertRaisesRegex(HTNError, "Turn already ended"):
                 strict.review(strict.text, None, None)
 
             lawful, _ = play_ef_fixture(185, True)
@@ -306,7 +452,118 @@ class FavourPurchaseTimingTests(unittest.TestCase):
                         (len(summary.games), summary.excluded, summary.duplicates), (2, 1, 1)
                     )
         self.assertEqual(_verified_decisions(text, parsed, record, DISPLAY)[1:], (OLD_RESULT, {1}))
-        with self.assertRaisesRegex(ValueError, "illegal"):
+        with self.assertRaises(HTNError):
             _verified_decisions(
                 text, parsed, record, DISPLAY, humans=(1, 2, 3), capture_example=lambda *_: None
             )
+
+    def test_v1_recording_resumes_without_mixing_live_timing_or_learning(self):
+        rules = {"explicit_bonus_end_turn": True, "favour_action_timing_version": 1}
+        record = ReplayRecord(1, 3, 1, V1_TRACE, use_emperors_favour=True, **rules)
+        text = export_base_game(record, initial_favours=DISPLAY)
+        self.assertIn("31. 1: F XA[APs,EXg] B A3s I3t", text)
+        parsed = parse(text)
+        retained = []
+
+        def stop_observing(game, _item):
+            retained.append(game)
+            raise RuntimeError("Observer stopped")
+
+        for version in (0, 1):
+            with self.assertRaisesRegex(HTNError, "Observer stopped"):
+                replay(
+                    parsed,
+                    explicit_bonus_end_turn=True,
+                    favour_action_timing_version=version,
+                    before_item=stop_observing,
+                )
+            self.assertFalse(hasattr(retained[-1], "_replay_legacy_favour_timing"))
+            self.assertFalse(hasattr(retained[-1], "_replay_legacy_favour_turn_end"))
+
+        expected = (29, 6, 4)
+        self.assertEqual(_verified_decisions(text, parsed, record, DISPLAY)[1:], (expected, {1}))
+        with self.assertRaises(HTNError):
+            _verified_decisions(
+                text, parsed, record, DISPLAY, humans=(1,), capture_example=lambda *_: None
+            )
+        with self.assertRaises(HTNError):
+            HTNReview.open(text)
+
+        lawful, _ = play_ef_fixture(185, True)
+        lawful = ReplayRecord.from_dict(lawful.to_dict() | {"favour_action_timing_version": 1})
+        lawful_text = export_base_game(lawful)
+        lawful_display = tuple(create_headless_game(1, 3, 185, use_emperors_favour=True).tile_pool)
+        examples = []
+        _verified_decisions(
+            lawful_text,
+            parse(lawful_text),
+            lawful,
+            lawful_display,
+            humans=(1, 2, 3),
+            capture_example=lambda *sample: examples.append(sample),
+        )
+        self.assertTrue(examples)
+
+        start = _game()
+        set_favour_replay_timing(start, 1)
+        prefix = V1_TRACE[:103]
+        for action in prefix:
+            start.apply_ai_action(action)
+        clear_favour_replay_timing(start)
+        self.assertIs(start.turn_phase, TurnPhase.BUY_TILE_PAYMENT)
+        one_paid = deepcopy(start)
+        one_paid.apply_ai_action(V1_TRACE[len(prefix)])
+        incomplete = capture_recording(one_paid, prefix, DISPLAY, favour_action_timing_version=1)
+        self.assertEqual(one_paid.ai_action_mask(), start.ai_action_mask())
+        self.assertIsNone(restore_recording(one_paid, incomplete))
+        complete = capture_recording(
+            one_paid, V1_TRACE[: len(prefix) + 1], DISPLAY, favour_action_timing_version=1
+        )
+        self.assertIsNotNone(restore_recording(one_paid, complete))
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            archived = save_played_game(
+                text,
+                map_num=1,
+                player_count=3,
+                setup_seed=1,
+                human_seats=(1, 2, 3),
+                action_trace=V1_TRACE,
+                initial_favours=DISPLAY,
+                root=directory,
+                **rules,
+            )
+            opened = _OpenedHTN.read(archived)
+            result = opened.review(opened.text, None, None)
+            self.assertEqual(
+                tuple(player.final_score for player in result.result.game.players), expected
+            )
+            self.assertFalse(hasattr(result.result.game, "_replay_legacy_favour_turn_end"))
+            native = save_game(
+                start,
+                directory / "previous.hansa",
+                desktop_htn=capture_recording(
+                    start, prefix, DISPLAY, favour_action_timing_version=1
+                ),
+            )
+            pygame.display.init()
+            self.addCleanup(pygame.display.quit)
+            resumed = GameWindow(
+                load_game(native, restore_ai_model=False, restore_desktop_htn=True)
+            )
+            self.addCleanup(resumed.live_rollouts.close)
+            self.assertEqual(resumed._htn_favour_timing_version, 1)
+            buyer = resumed.game.current_player
+            for action in V1_TRACE[len(prefix) : 106]:
+                resumed._apply_action(action)
+                self.assertFalse(hasattr(resumed.game, "_replay_legacy_favour_turn_end"))
+            self.assertIs(resumed.game.current_player, buyer)
+            self.assertFalse(resumed.game.ai_action_mask()[640])
+            for action in V1_TRACE[106:]:
+                resumed._apply_action(action)
+            self.assertEqual(resumed._verified_completed_htn()[0], text)
+
+            strict = load_game(native, restore_ai_model=False, restore_desktop_htn=False)
+            for action in V1_TRACE[len(prefix) : 105]:
+                strict.apply_ai_action(action)
+            self.assertIsNot(strict.current_player, strict.players[0])

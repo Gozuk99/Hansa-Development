@@ -843,3 +843,5 @@ def buy_tile(game, tile_type, bm_payment1=None, bm_payment2=None):
         game.SevenPtsPerCompletedAbilityOwner = player
 
     player.forfeit_remaining_actions()
+    if not getattr(game, "_replay_legacy_favour_turn_end", False):
+        player.ending_turn = True
