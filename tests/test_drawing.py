@@ -12,7 +12,7 @@ from drawing import drawing_utils
 
 from ai.observation_encoder import ObservationEncoder
 from ai.observation_schema import ObservationSchemaCompatibilityError
-from drawing.action_ui import action_label, fit_text, phase_prompt
+from drawing.action_ui import TILE_LABELS, action_label, fit_text, phase_prompt
 from drawing.ai_observation import public_game_state
 from drawing.drawing_utils import (
     draw_completed_cities_indicator,
@@ -1008,6 +1008,71 @@ class DrawingTests(unittest.TestCase):
             draw_used_bm_section(surface, board, player)
 
         draw_text.assert_not_called()
+
+    def test_favour_tile_labels_stay_inside_their_live_sections(self):
+        tile_order = (EMPERORS_FAVOUR_TILES[-1], *EMPERORS_FAVOUR_TILES[:4])
+        widest = tile_order[0]
+
+        for map_num in (1, 2, 3):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    game = GameConfiguration(
+                        map_num=map_num,
+                        player_count=player_count,
+                        player_controls=(PlayerControl.HUMAN,) * player_count,
+                        seed=124,
+                        use_emperors_favour=True,
+                        emperor_tile_mode="manual",
+                        emperor_tiles=tile_order[:player_count],
+                    ).create_game()
+                    actor = game.current_player
+                    actor.bonus_markers = [BonusMarker("SwapOffice"), BonusMarker("Move3")]
+                    width, height = game.selected_map.map_width, game.selected_map.map_height
+                    window = GameWindow.__new__(GameWindow)
+                    window.game = game
+                    window.choice_rects = {}
+                    window.screen = pygame.Surface((width + 1100, height))
+                    actions = window.legal_actions()
+                    old = drawing_utils.draw_tiles(
+                        window.screen, game.tile_pool, width + 500, height - 170
+                    )[widest]
+                    self.assertGreater(old.right, width + 650)
+
+                    window.layout = redraw_window(window.screen, game, actions)
+                    visible = window.layout.tile_rects[widest]
+                    self.assertLessEqual(visible.right, width + 650)
+                    action = DEFAULT_ACTION_CODEC.encode(
+                        TileInteraction(EMPERORS_FAVOUR_TILES.index(widest))
+                    )
+                    for point in (old.center, visible.center):
+                        self.assertEqual(window.action_for_click(point, 1, actions), action)
+
+                    if player_count != 5:
+                        continue
+                    # Draw the crowded owned-tile case with live Income controls.
+                    actor.tiles[:] = tile_order
+                    game.tile_pool.clear()
+                    labels = [TILE_LABELS[tile].removeprefix("Buy ") for tile in tile_order]
+                    board = player_board_layout(width, actor)
+                    with patch.object(
+                        drawing_utils, "draw_text", wraps=drawing_utils.draw_text
+                    ) as paint:
+                        layout = redraw_window(window.screen, game, window.legal_actions())
+                    bounds = []
+                    for call in paint.call_args_list:
+                        _, label, x, y, font, *_ = call.args
+                        if label in labels:
+                            bounds.append((label, pygame.Rect((x, y), font.size(label))))
+                    self.assertEqual([label for label, _ in bounds], labels)
+                    for index, (_, rect) in enumerate(bounds):
+                        self.assertLess(rect.bottom, board.y + board.height - 70)
+                        self.assertLessEqual(rect.right, drawing_utils._board_right_tracks_x(board))
+                        self.assertFalse(
+                            any(rect.colliderect(other) for _, other in bounds[index + 1 :])
+                        )
+                        self.assertFalse(
+                            any(rect.colliderect(other) for other in layout.action_rects.values())
+                        )
 
     def test_tile_card_cannot_answer_an_income_favour(self):
         card = EMPERORS_FAVOUR_TILES[0]

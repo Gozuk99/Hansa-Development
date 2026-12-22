@@ -4,7 +4,7 @@ from unittest import mock
 from game import action_legality
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_legality import _MovePlacementFeasibility, _can_finish_move_after_placement
-from game.game_actions import InvalidActionError, refresh_displacement_targets
+from game.game_actions import InvalidActionError, get_adjacent_routes, refresh_displacement_targets
 from game.game_runner import create_headless_game, legal_action_indices
 from game.invariants import validate_game
 from map_data.constants import MAX_POSTS
@@ -12,6 +12,8 @@ from game.structured_actions import (
     BonusMarkerInteraction,
     ControlInteraction,
     PlayerInteraction,
+    PieceShape,
+    PostInteraction,
     SupplyInteraction,
 )
 from game.turn_state import TurnPhase
@@ -129,6 +131,106 @@ class LegalActionTests(unittest.TestCase):
         opponent.holding_pieces.clear()
         actions = game.get_legal_actions()
         self.assertIn(ControlInteraction(0), actions)
+
+    def test_board_fallback_can_pick_a_merchant_for_a_shape_only_vacancy(self):
+        for farther in (False, True):
+            with self.subTest(farther=farther):
+                game = create_headless_game(2, 5, seed=2, use_emperors_favour=True)
+                game.set_interactive_errors(False)
+                actor, victim = game.players[:2]
+                for player in game.players:
+                    for ability in ("Actions", "Bank", "Book", "Privilege", "Keys"):
+                        while player.perform_upgrade(ability):
+                            pass
+                    player.start_turn()
+                    player.personal_supply_squares = player.personal_supply_circles = 0
+                    player.general_stock_squares = 26 - player.locked_ability_traders
+                    player.general_stock_circles = 4 - player.locked_ability_merchants
+
+                tile = "+1DisplacedPiece"
+                game.tile_pool.remove(tile)
+                victim.tiles.append(tile)
+                game.OneDisplacedPieceOwner = victim
+                victim.used_bonus_markers = [
+                    BonusMarker(game.selected_map.bonus_marker_pool.pop(), owner=victim)
+                    for _ in range(2)
+                ]
+                routes = game.selected_map.routes
+                origin = routes[0]
+                displaced = origin.posts[0]
+                adjacent = get_adjacent_routes(origin, None)
+                trader_target = next(
+                    post for route in adjacent for post in route.posts if not post.required_shape
+                )
+                merchant_target = next(
+                    post
+                    for route in routes
+                    if route is not origin and ((route not in adjacent) == farther)
+                    for post in route.posts
+                    if post.required_shape == "circle"
+                )
+                posts = [post for route in routes for post in route.posts]
+
+                def fill(player, post, shape):
+                    field = f"general_stock_{shape}s"
+                    setattr(player, field, getattr(player, field) - 1)
+                    post.claim(player, shape)
+
+                fill(victim, displaced, "square")
+                for post in posts:
+                    if post.required_shape == "circle" and post is not merchant_target:
+                        owner = next(p for p in (victim, *game.players) if p.general_stock_circles)
+                        fill(owner, post, "circle")
+                for post in posts:
+                    if post in (trader_target, merchant_target) or post.is_owned():
+                        continue
+                    if victim.general_stock_circles:
+                        fill(victim, post, "circle")
+                    else:
+                        owner = next(
+                            p
+                            for p in (victim, *game.players)
+                            if p.general_stock_squares > (2 if p is actor else 0)
+                        )
+                        fill(owner, post, "square")
+                actor.general_stock_squares -= 2
+                actor.personal_supply_squares = 2
+                self.assertEqual(
+                    (victim.general_stock_squares, victim.general_stock_circles), (0, 0)
+                )
+                validate_game(game)
+
+                def interaction(post, shape):
+                    return PostInteraction(posts.index(post), shape)
+
+                game.apply_structured_action(interaction(displaced, PieceShape.TRADER))
+                game.apply_structured_action(interaction(trader_target, PieceShape.TRADER))
+                self.assertEqual(game.displaced_player.total_pieces_to_place, 2)
+                actions = game.get_legal_actions()
+                self.assertIn(ControlInteraction(0), actions)
+                if farther:
+                    nearer = [
+                        interaction(post, PieceShape.MERCHANT)
+                        for route in adjacent
+                        for post in route.posts
+                        if post.owner is victim and post.owner_piece_shape == "circle"
+                    ]
+                    self.assertTrue(nearer)
+                    self.assertTrue(all(pickup not in actions for pickup in nearer))
+                self.assert_structured_matches_mask(game)
+                pickup = next(
+                    action
+                    for action in actions
+                    if isinstance(action, PostInteraction) and action.shape is PieceShape.MERCHANT
+                )
+                game.apply_structured_action(pickup)
+                self.assertEqual(victim.holding_pieces[0][0], "circle")
+                game.apply_structured_action(interaction(merchant_target, PieceShape.MERCHANT))
+                self.assertIs(merchant_target.owner, victim)
+                self.assertEqual(game.displaced_player.total_pieces_to_place, 1)
+                game.apply_structured_action(ControlInteraction(0))
+                self.assertEqual(actor.paid_actions_spent_this_turn, 1)
+                validate_game(game)
 
     def test_displacement_with_no_valid_destination_is_blocked(self):
         game = create_headless_game(2, 3, seed=124)
