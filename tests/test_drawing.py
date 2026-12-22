@@ -868,6 +868,50 @@ class DrawingTests(unittest.TestCase):
         self.assertTrue(all(above.bottom <= below.top for above, below in zip(ink, ink[1:])))
         self.assertEqual(compact.render.call_args_list[-1].args[0], "via Tangermunde")
 
+    def test_suggestions_keep_distinct_points_only_routes_visible(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        panel = pygame.Rect(0, 0, 280, 488)
+        for map_num, slots in ((1, (18, 31)), (2, (25, 26)), (3, (17, 20))):
+            for player_count in (3, 4, 5):
+                with self.subTest(map_num=map_num, player_count=player_count):
+                    game = GameConfiguration(
+                        map_num=map_num,
+                        player_count=player_count,
+                        player_controls=(PlayerControl.HUMAN,) * player_count,
+                        seed=124,
+                    ).create_game()
+                    actor = game.current_player
+                    routes = [game.selected_map.routes[slot] for slot in slots]
+                    needed = (
+                        sum(len(route.posts) for route in routes) - actor.personal_supply_squares
+                    )
+                    actor.general_stock_squares -= needed
+                    actor.personal_supply_squares += needed
+                    for route in routes:
+                        occupy_route(actor, route)
+                    window = GameWindow(game)
+                    self.addCleanup(window.live_rollouts.close)
+                    claims = tuple(
+                        DEFAULT_ACTION_CODEC.encode(RouteInteraction(slot, 0)) for slot in slots
+                    )
+                    legal = window.legal_actions()
+                    self.assertTrue(set(claims).issubset(legal))
+                    window.suggestion_model = object()
+                    with patch.object(
+                        window,
+                        "_rank_legal_actions",
+                        return_value=[(index, 100) for index in claims],
+                    ):
+                        window.suggest_move(legal)
+                    font = Mock(wraps=window.compact_suggestion_font)
+                    window.compact_suggestion_font = font
+                    window.draw_suggestions(panel)
+                    drawn = [call.args[0] for call in font.render.call_args_list]
+                    for route in routes:
+                        self.assertIn("—".join(city.name for city in route.cities), drawn)
+                    self.assertEqual(drawn.count("50.0%: Complete route (no office):"), 2)
+
     def test_human_suggestion_reuses_loaded_model_without_checking_disk(self):
         game = GameConfiguration(map_num=1, seed=124).create_game()
         game.ai_model = object()
