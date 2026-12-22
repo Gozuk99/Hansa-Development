@@ -3,7 +3,7 @@ from functools import cache
 
 import pygame
 
-from drawing.action_ui import action_label, fit_text
+from drawing.action_ui import TILE_LABELS, action_label, fit_text
 from game.action_schema import CONTROL, INCOME
 from map_data.constants import (
     ACTIONS_MAX_VALUES,
@@ -30,6 +30,8 @@ FONT_LARGE = pygame.font.Font(None, 36)
 FONT_PLAYERBOARD = pygame.font.SysFont(None, 32)
 FONT_SMALL = pygame.font.Font(None, 24)
 FONT_MARKER = pygame.font.SysFont(None, 20)
+FONT_TILE_COMPACT = pygame.font.Font(None, 17)
+FONT_TILE_TIGHT = pygame.font.Font(None, 15)
 FONT_STOCK = pygame.font.SysFont(None, 36)
 FONT_MISSION = pygame.font.SysFont(None, 25)
 FONT_CONTEXT = pygame.font.SysFont(None, 28)
@@ -386,7 +388,7 @@ def draw_actions_remaining(win, game):
     win.blit(combined_text, (text_x + padding, text_y + padding))
 
 
-def draw_tiles(win, tile_pool, start_x, start_y):
+def draw_tiles(win, tile_pool, start_x, start_y, *, max_label_width=None):
     tiles_pool_height = len(tile_pool) * 20 + 50
     tiles_pool_width = 200
     tiles_pool_rect = pygame.Rect(start_x, start_y, tiles_pool_width, tiles_pool_height)
@@ -404,7 +406,10 @@ def draw_tiles(win, tile_pool, start_x, start_y):
 
     for index, tile in enumerate(tile_pool):
         tile_text = f"{tile}"
-        text_surface = FONT_SMALL.render(tile_text, True, BLACK)
+        font = FONT_SMALL
+        if max_label_width is not None and font.size(tile_text)[0] > max_label_width:
+            font = FONT_TILE_COMPACT
+        text_surface = font.render(tile_text, True, BLACK)
         text_position = (start_x, start_y + y_offset + (index * 25))
         win.blit(text_surface, text_position)
 
@@ -572,14 +577,17 @@ def redraw_window(win, game, legal_actions=(), *, show_scoreboard=True):
     draw_cities_and_offices(win, selected_map.cities)
     draw_routes(win, selected_map.routes)
     draw_actions_remaining(win, game)
+    tiles_x = selected_map.map_width + 500
+    scoreboard_x = selected_map.map_width + 650
     layout.tile_rects = draw_tiles(
         win,
         game.tile_pool,
-        selected_map.map_width + 500,
+        tiles_x,
         selected_map.map_height - 170,
+        max_label_width=scoreboard_x - tiles_x if show_scoreboard else None,
     )
     if show_scoreboard:
-        draw_scoreboard(win, game, selected_map.map_width + 650, selected_map.map_height - 170)
+        draw_scoreboard(win, game, scoreboard_x, selected_map.map_height - 170)
     draw_completed_cities_indicator(win, game)
 
     for player in game.players:
@@ -775,32 +783,31 @@ def draw_tiles_section(window, board):
         - CIRCLE_RADIUS
     )
 
-    # Draw "Tiles" section
-    for i, value in enumerate(board.player.tiles):
-        # Render the tile name to get its width
-        text = FONT_PLAYERBOARD.render(value, True, BLACK)
-        text_width = text.get_rect().width
+    tiles = board.player.tiles
+    font = FONT_PLAYERBOARD
+    pitch = SQUARE_SIZE + 5
+    row_height = SQUARE_SIZE
+    column_step = 0
+    width = _board_right_tracks_x(board) - tiles_start_x
+    compact = len(tiles) > 2 or any(font.size(tile)[0] >= width for tile in tiles)
+    labels = tiles
+    if compact:
+        labels = [TILE_LABELS[tile].removeprefix("Buy ") for tile in tiles]
+        font = FONT_TILE_COMPACT
+        # Two short columns stay above the action buttons and bonus markers.
+        column_step = max(font.size(label)[0] for label in labels[::2]) + 2
+        if column_step + max((font.size(label)[0] for label in labels[1::2]), default=0) > width:
+            font = FONT_TILE_TIGHT
+            column_step = max(font.size(label)[0] for label in labels[::2]) + 2
+        pitch = font.get_height() + 4
+        row_height = pitch - 1
 
-        # Draw the rectangle with the width of the rendered text
-        draw_shape(
-            window,
-            "rectangle",
-            WHITE,
-            tiles_start_x,
-            tiles_y + i * (SQUARE_SIZE + 5),
-            width=text_width,
-            height=SQUARE_SIZE,
-        )
-
-        # Draw the text
-        draw_text(
-            window,
-            str(value),
-            tiles_start_x,
-            tiles_y + i * (SQUARE_SIZE + 5),
-            FONT_PLAYERBOARD,
-            BLACK,
-        )
+    for i, label in enumerate(labels):
+        x = tiles_start_x + (i % 2) * column_step
+        y = tiles_y + (i // 2 if compact else i) * pitch
+        text_width = font.size(label)[0]
+        draw_shape(window, "rectangle", WHITE, x, y, width=text_width, height=row_height)
+        draw_text(window, label, x, y, font, BLACK)
 
 
 def draw_actiones_section(window, board):
