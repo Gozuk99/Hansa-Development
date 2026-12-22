@@ -198,7 +198,15 @@ those who upgraded. **Upgrade progression** shows the number and average numbere
 averages for official winners. A Keys step counts even if its displayed multiplier
 stays the same. Multiple upgrades at one item boundary share the recorded turn;
 no order is inferred. Games with no upgrades contribute zero and unavailable
-facts are reported separately.
+facts are reported separately. The lower table shows each player's completed
+track steps for all five abilities, including free and automatic upgrades.
+
+**Board and moves by player** separates offices established from taking or
+regaining control of cities, and displays final offices and controlled cities.
+Paid and bonus Moves count distinct pieces whose final post changed, not
+pickups or returns to the starting post. Game-end triggers are verified from
+the claim that started the end, not inferred from the last turn; n/a means
+unverified.
 Choose a map analysis layer to return to the map.
 **Tile acquisition** shows each Favour tile's offered-game count, bought-game
 count, and buy percentage among games where it was offered. First counts games

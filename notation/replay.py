@@ -60,6 +60,7 @@ class _Translator:
     marker_types = MARKERS
     on_post_entry = None
     on_displacement = None
+    on_route_move = None
 
     def __init__(
         self,
@@ -68,12 +69,14 @@ class _Translator:
         *,
         on_post_entry=None,
         on_displacement=None,
+        on_route_move=None,
         explicit_bonus_end_turn=None,
         britannia_rules_version=1,
         green_city_tribute_rules_version=1,
     ):
         self.on_post_entry = on_post_entry
         self.on_displacement = on_displacement
+        self.on_route_move = on_route_move
         self.explicit_bonus_end_turn = explicit_bonus_end_turn
         self.game, self.start, self.routes, self.posts = setup(
             headers,
@@ -226,6 +229,9 @@ class _Translator:
         game = self.game
         player = game.current_player
         capacity = player.book if kind == "M" else player.pieces_to_pickup
+        observer = self.on_route_move
+        if observer is not None:
+            actor = self.seat()
         _require(0 < len(origins) <= capacity, "Movement exceeds pickup capacity")
         pieces = []
         for addr, dest in origins.items():
@@ -245,6 +251,10 @@ class _Translator:
                 post.owner is owner and post.owner_piece_shape == shape,
                 "Move changed piece identity",
             )
+
+        if observer is not None:
+            count = sum(origin != destination for origin, destination in origins.items())
+            observer(actor, count, kind)
 
     def claim(self, parts):
         game = self.game
@@ -549,6 +559,7 @@ def replay(
     before_item=None,
     on_post_entry=None,
     on_displacement=None,
+    on_route_move=None,
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
     green_city_tribute_rules_version=1,
@@ -558,8 +569,12 @@ def replay(
     on_post_entry receives (turn, acting HTN seat, post address, owning HTN seat).
     It is supported for standard replay only, and never receives source pickups.
     on_displacement receives the displaced HTN seat after each successful Dt or Dm.
+    on_route_move receives (acting HTN seat, number of pieces with a different final post,
+    kind) for each successful M, M2, or M3 relocation.
     """
     if record.profile is not None:
+        if on_route_move is not None:
+            raise HTNError("Route-movement observation is unavailable for experimental profiles")
         if on_displacement is not None:
             raise HTNError("Displacement observation is unavailable for experimental profiles")
         if on_post_entry is not None:
@@ -576,6 +591,7 @@ def replay(
         missions,
         on_post_entry=on_post_entry,
         on_displacement=on_displacement,
+        on_route_move=on_route_move,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
