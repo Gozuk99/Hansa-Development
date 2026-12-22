@@ -48,6 +48,19 @@ class CompletedGame:
     route_arrivals: tuple[tuple[int, int, str, int], ...] | None = None
     # HTN seat, turn, replay item number, ability, completed track step.
     upgrade_steps: tuple[tuple[int, int, int, str, int], ...] | None = None
+    displacements_received_by_seat: tuple[int, ...] | None = None
+
+    @property
+    def displacement_counts(self):
+        """One (initiated, received) pair per HTN seat; None means unverified."""
+        initiated = Counter()
+        for seat, _, count in self.displacements_by_seat:
+            initiated[seat] += count
+        received = self.displacements_received_by_seat
+        return tuple(
+            (initiated[seat], None if received is None else received[seat - 1])
+            for seat in range(1, self.player_count + 1)
+        )
 
 
 @dataclass(frozen=True)
@@ -433,6 +446,7 @@ def _completed_facts(
     marker_acquisitions=None,
     route_arrivals=None,
     upgrade_steps=None,
+    displacements_received=None,
 ):
     game = result.game
     displacements = Counter()
@@ -506,6 +520,11 @@ def _completed_facts(
         ending_seat=record.turns[-1].seat,
         route_arrivals=tuple(route_arrivals) if route_arrivals is not None else None,
         upgrade_steps=verified_upgrades,
+        displacements_received_by_seat=(
+            tuple(displacements_received[seat] for seat in range(1, len(game.players) + 1))
+            if displacements_received is not None
+            else None
+        ),
         prestige_claims=verified_prestige,
         starter_markers=tuple(
             sorted(
@@ -696,6 +715,7 @@ def read_game_archive(
             previous_steps = {}
             upgrade_steps = []
             route_arrivals = []
+            displacements_received = Counter()
             marker_acquisitions = []
             seen_markers = set()
             start_seat = record.headers.get("StartSeat", "1")
@@ -720,7 +740,16 @@ def read_game_archive(
             def arrival(turn, actor, address, owner):
                 route_arrivals.append((turn, actor, address, owner))
 
-            result = replay(record, after_item=observe, on_post_entry=arrival, **replay_rules)
+            def displacement(received_seat):
+                displacements_received[received_seat] += 1
+
+            result = replay(
+                record,
+                after_item=observe,
+                on_post_entry=arrival,
+                on_displacement=displacement,
+                **replay_rules,
+            )
             key = (
                 _replay_key(record),
                 tuple(sorted(replay_rules.items())),
@@ -749,6 +778,7 @@ def read_game_archive(
                     record,
                     result,
                     first_upgrades=first_upgrades,
+                    displacements_received=displacements_received,
                     route_arrivals=route_arrivals if previous_steps else None,
                     upgrade_steps=upgrade_steps if previous_steps else None,
                     marker_acquisitions=(
