@@ -36,6 +36,7 @@ from tools.evaluation_suite import (
     EVALUATION_STRATA,
 )
 from training.evaluation_records import save_evaluation_record
+from training.isolated_outputs import require_isolated_outputs
 from training.results_schema import (
     TRAINING_MATURITIES,
     interpret_results_row,
@@ -759,13 +760,33 @@ class CurriculumRunner:
                 "Checkpoint contains an unfinished curriculum batch; restore a completed batch"
                 + self._recovery_hint(saved)
             )
-        if "results_sha256" in saved and (
-            not self.csv_path.is_file() or _file_sha256(self.csv_path) != saved["results_sha256"]
-        ):
-            raise ValueError(
-                "Checkpoint and results CSV do not match; restore a completed batch"
-                + self._recovery_hint(saved)
-            )
+        self._start_new_results_csv = False
+        if "results_sha256" in saved:
+            results_digest = saved["results_sha256"]
+            try:
+                self.csv_path.lstat()
+            except FileNotFoundError:
+                if (
+                    saved.get("batch_complete") is True
+                    and isinstance(results_digest, str)
+                    and len(results_digest) == 64
+                    and all(char in "0123456789abcdef" for char in results_digest)
+                    and not self._supports_mixed_plan
+                    and not config.opening_upgrade_bonus
+                    and not trainer.config.opening_placement_preference
+                    and not trainer.config.learn_avoidable_move_undos
+                ):
+                    require_isolated_outputs((self.csv_path,), backup_root=self.backup_directory)
+                    if not self.playable_model_path.is_file():
+                        raise ValueError("Missing the completed checkpoint's playable model")
+                    self._start_new_results_csv = True
+            if not self._start_new_results_csv and (
+                not self.csv_path.is_file() or _file_sha256(self.csv_path) != results_digest
+            ):
+                raise ValueError(
+                    "Checkpoint and results CSV do not match; restore a completed batch"
+                    + self._recovery_hint(saved)
+                )
         compatible_signatures = {
             self._configuration_signature(**overrides)
             for overrides in _CONFIGURATION_COMPATIBILITY_OVERRIDES
@@ -790,8 +811,8 @@ class CurriculumRunner:
         self.batch_number = saved.get("batch_number", 0)
         self.game_number = saved.get("game_number", 0)
         self.rolling_losses = list(saved.get("rolling_losses", ()))
-        self.report_game_number = 0
-        self.report_batch_number = 0
+        self.report_game_number = self.game_number if self._start_new_results_csv else 0
+        self.report_batch_number = self.batch_number if self._start_new_results_csv else 0
         if self.csv_path.is_file():
             with self.csv_path.open(newline="", encoding="utf-8-sig") as source:
                 rows = csv.DictReader(source)
@@ -1543,10 +1564,12 @@ class CurriculumRunner:
         return row
 
     def _append_csv(self, rows):
+        if self._start_new_results_csv:
+            require_isolated_outputs((self.csv_path,), backup_root=self.backup_directory)
         self.csv_path.parent.mkdir(parents=True, exist_ok=True)
         fields = csv_fields(detailed_profiling=self.trainer.config.detailed_profiling)
         replacement = None
-        if self.csv_path.is_file():
+        if not self._start_new_results_csv and self.csv_path.is_file():
             with self.csv_path.open(newline="", encoding="utf-8-sig") as source:
                 reader = csv.DictReader(source)
                 existing_fields = tuple(reader.fieldnames or ())
@@ -1578,12 +1601,14 @@ class CurriculumRunner:
                             writer.writerow(migrated)
             if replacement is not None:
                 replacement.replace(self.csv_path)
-        write_header = not self.csv_path.exists()
-        with self.csv_path.open("a", newline="", encoding="utf-8") as output:
+        write_header = self._start_new_results_csv or not self.csv_path.exists()
+        mode = "x" if self._start_new_results_csv else "a"
+        with self.csv_path.open(mode, newline="", encoding="utf-8") as output:
             writer = csv.DictWriter(output, fieldnames=fields)
             if write_header:
                 writer.writeheader()
             writer.writerows(rows)
+        self._start_new_results_csv = False
 
     def _shadow_filter_rows(self, trajectory, descriptor, stage, retry_count, game_number):
         records = getattr(trajectory, "shadow_filter_records", ())
@@ -1667,13 +1692,18 @@ class CurriculumRunner:
         def save_completed_group():
             if not pending_game_numbers:
                 return
+            starting_new_results = self._start_new_results_csv
+            if starting_new_results:
+                # Claim the missing log before replacing any completed checkpoint or weights.
+                self._append_csv(pending_rows)
             self.trainer.save_checkpoint(
                 self.checkpoint_path,
                 [descriptor.path for descriptor in descriptors],
                 curriculum_state=self._curriculum_state(batch_complete=False),
             )
             self.trainer.model.save_model(self.playable_model_path)
-            self._append_csv(pending_rows)
+            if not starting_new_results:
+                self._append_csv(pending_rows)
             self._append_shadow_filter_csv(pending_shadow_filter_rows)
             backup = self._create_rolling_backup()
             if backup is not None:
@@ -2080,7 +2110,11 @@ class CurriculumRunner:
     def run(self):
         self.stopped_after_evaluation = False
         saved = self.trainer.curriculum_state or {}
-        if saved.get("batch_complete") is True and "results_sha256" in saved:
+        if self._start_new_results_csv:
+            self._report(
+                "Results CSV is missing; starting a new log from the completed checkpoint."
+            )
+        elif saved.get("batch_complete") is True and "results_sha256" in saved:
             # A prior run may have stopped after writing its complete checkpoint
             # but before publishing the recovery copy.
             self._create_rolling_backup(completed_batch=True)
