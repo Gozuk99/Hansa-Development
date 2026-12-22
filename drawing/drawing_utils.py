@@ -264,6 +264,27 @@ def draw_office_awards_points(win, office, center_x, center_y):
         draw_text(win, text, text_x, text_y, FONT_LARGE, BLACK)
 
 
+def _draw_office_occupant(win, office, center_x, center_y):
+    piece = getattr(office, "owner_piece_shape", None)
+    if office.controller is None or piece not in ("square", "circle") or piece == office.shape:
+        draw_office_awards_points(win, office, center_x, center_y)
+        return
+
+    # The colored background is the printed slot; this inset shows the actual piece.
+    if piece == "circle":
+        center = (center_x, center_y)
+        pygame.draw.circle(win, WHITE, center, 8)
+        pygame.draw.circle(win, BLACK, center, 8, 1)
+    else:
+        badge = pygame.Rect(center_x - 8, center_y - 8, 16, 16)
+        pygame.draw.rect(win, WHITE, badge)
+        pygame.draw.rect(win, BLACK, badge, 1)
+    if office.awards_points > 0:
+        draw_text(
+            win, str(office.awards_points), center_x, center_y, FONT_MARKER, BLACK, centered=True
+        )
+
+
 def draw_square_office(win, office, start_x, start_y):
     # Draw the square office
     color = office.controller.color if office.controller is not None else office.color
@@ -272,7 +293,7 @@ def draw_square_office(win, office, start_x, start_y):
     center_x = start_x + SQUARE_SIZE // 2
     center_y = start_y + SQUARE_SIZE // 2
     # Draw the points text centered in the square
-    draw_office_awards_points(win, office, center_x, center_y)
+    _draw_office_occupant(win, office, center_x, center_y)
 
 
 def draw_circle_office(win, office, start_x, start_y):
@@ -283,7 +304,7 @@ def draw_circle_office(win, office, start_x, start_y):
     color = office.controller.color if office.controller is not None else office.color
     draw_shape(win, "circle", color, center_x, center_y, CIRCLE_RADIUS)
     # Draw the points text centered in the circle
-    draw_office_awards_points(win, office, center_x, center_y)
+    _draw_office_occupant(win, office, center_x, center_y)
 
 
 def draw_city_offices(win, city):
