@@ -227,6 +227,11 @@ recording takes precedence over a matching portable copy; distinct verified
 rules modes are kept separate.
 The tiles filter means the Emperor's Favour module was enabled, not that a
 player bought a tile.
+
+**Game source** uses verified app recordings' controller settings. **Human only**
+means all seats were set to Human. **Mixed** means some seats were set to Human
+and others to AI. Portable HTN and recordings with conflicting controller
+settings appear under **Unknown**.
 Starting marker filters select the recorded type and route on the three canonical
 starter locations. Randomized starter locations are not supported here. A
 starting tile filter means a tile was offered at setup; a purchased tile filter
