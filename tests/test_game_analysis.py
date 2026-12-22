@@ -216,10 +216,10 @@ class GameAnalysisTests(unittest.TestCase):
                     game_analysis.render_heat_board(archive, scope, view_map=3, view_seats=5)
                 labels = [call.args[0] for font in fonts for call in font.render.call_args_list]
                 self.assertIn(f"Average final score: {score}.", labels)
-                self.assertIn(
-                    f"{games} of 3 verified games match this view; {events} displacements.",
-                    labels,
-                )
+                count = f"{games} of 3 verified games match this view; {events} displacements."
+                if games == 1:
+                    count += " One-game sample; descriptive only."
+                self.assertIn(count, labels)
                 self.assertIn(
                     "Skipped in full scan: 0 other exclusions; 0 unfinished; 0 duplicates.",
                     labels,
