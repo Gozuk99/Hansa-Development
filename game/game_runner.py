@@ -19,6 +19,25 @@ from game.structured_actions import (
 )
 
 
+FAVOUR_ACTION_TIMING_VERSION = 2
+
+
+def set_favour_replay_timing(game, version):
+    """Set historical timing only on a game being replayed for review."""
+    if type(version) is not int or version not in (0, 1, FAVOUR_ACTION_TIMING_VERSION):
+        raise ValueError("Favour action timing version must be 0, 1 or 2")
+    if game.use_emperors_favour and version < FAVOUR_ACTION_TIMING_VERSION:
+        game._replay_legacy_favour_turn_end = True
+        if version == 0:
+            game._replay_legacy_favour_timing = True
+
+
+def clear_favour_replay_timing(game):
+    """A returned board must use live rules if it is played further."""
+    vars(game).pop("_replay_legacy_favour_timing", None)
+    vars(game).pop("_replay_legacy_favour_turn_end", None)
+
+
 @dataclass(frozen=True)
 class GameRunResult:
     map_num: int
@@ -62,7 +81,7 @@ class ReplayRecord:
     explicit_bonus_end_turn: bool = False
     britannia_rules_version: int = 0
     green_city_tribute_rules_version: int = 0
-    favour_action_timing_version: int = 1
+    favour_action_timing_version: int = FAVOUR_ACTION_TIMING_VERSION
 
     def replay(self):
         """Reconstruct the game with the setup captured alongside its trace."""
@@ -95,9 +114,15 @@ class ReplayRecord:
         explicit_end = data.get("explicit_bonus_end_turn", False)
         britannia_version = data.get("britannia_rules_version", 0)
         green_city_version = data.get("green_city_tribute_rules_version", 0)
-        favour_timing = data.get("favour_action_timing_version", 0 if favour else 1)
-        if type(favour_timing) is not int or favour_timing not in (0, 1):
-            raise ValueError("Replay Favour action timing version must be 0 or 1")
+        favour_timing = data.get(
+            "favour_action_timing_version", 0 if favour else FAVOUR_ACTION_TIMING_VERSION
+        )
+        if type(favour_timing) is not int or favour_timing not in (
+            0,
+            1,
+            FAVOUR_ACTION_TIMING_VERSION,
+        ):
+            raise ValueError("Replay Favour action timing version must be 0, 1 or 2")
         if type(green_city_version) is not int or green_city_version not in (0, 1):
             raise ValueError("Replay Green-city Tribute rules version must be 0 or 1")
         if data["map_num"] != 2 and green_city_version:
@@ -235,7 +260,7 @@ def replay_game(
     explicit_bonus_end_turn=False,
     britannia_rules_version=0,
     green_city_tribute_rules_version=0,
-    favour_action_timing_version=1,
+    favour_action_timing_version=FAVOUR_ACTION_TIMING_VERSION,
 ):
     """Restore a seeded headless game by replaying validated action indices."""
     game = create_headless_game(
@@ -249,8 +274,7 @@ def replay_game(
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
     )
-    if use_emperors_favour and favour_action_timing_version == 0:
-        game._replay_legacy_favour_timing = True
+    set_favour_replay_timing(game, favour_action_timing_version)
     for step, action_index in enumerate(action_trace):
         if is_recorded_green_city_skip(game, action_index):
             apply_replay_action(game, action_index)
@@ -263,7 +287,7 @@ def replay_game(
                 )
             game._apply_prevalidated_ai_action(action_index, mask)
         validate_game(game)
-    vars(game).pop("_replay_legacy_favour_timing", None)
+    clear_favour_replay_timing(game)
     return game
 
 

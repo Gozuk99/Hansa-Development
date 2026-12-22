@@ -15,6 +15,7 @@ from pathlib import Path
 
 from game.action_schema import action_schema_metadata, validate_action_schema_metadata
 from game.game_info import Game
+from game.game_runner import clear_favour_replay_timing
 from game.loaded_state_validation import validate_loaded_game
 
 SAVE_FORMAT = "hansa-exact-game"
@@ -281,6 +282,7 @@ def load_game(
     if not isinstance(restored, dict) or not isinstance(restored.get("game"), Game):
         raise SaveGameError("Saved payload does not contain a Hansa game")
     game = restored["game"]
+    clear_favour_replay_timing(game)
     game.explicit_bonus_end_turn = getattr(game, "explicit_bonus_end_turn", False)
     game.britannia_rules_version = getattr(game, "britannia_rules_version", 0)
     game.green_city_tribute_rules_version = getattr(game, "green_city_tribute_rules_version", 0)
