@@ -487,9 +487,10 @@ function renderEvaluationPanel(container) {
   const ratio = (entry, numerator, denominator) => Number.isFinite(entry[numerator])
     && Number.isFinite(entry[denominator]) && entry[denominator] > 0
     ? entry[numerator] / entry[denominator] : null;
+  const hasMovementCoverage = (entry, fields) => entry.games > 0
+    && fields.every(field => entry.movementGames[field] === entry.games);
   const movementRatio = (entry, numerator, denominator) =>
-    entry.movementGames[numerator] === entry.movementGames[denominator]
-      && entry.movementGames[numerator] > 0
+    hasMovementCoverage(entry, [numerator, denominator])
       ? ratio(entry.movementTotals, numerator, denominator) : null;
   const movementAveragePerGame = (entry, field) =>
     entry.games > 0 && entry.movementGames[field] === entry.games
@@ -497,8 +498,7 @@ function renderEvaluationPanel(container) {
   const movementDifferenceRatio = (entry, totalNumerator, partNumerator,
     totalDenominator, partDenominator) => {
     const fields = [totalNumerator, partNumerator, totalDenominator, partDenominator];
-    const coverage = fields.map(field => entry.movementGames[field]);
-    if (!coverage[0] || !coverage.every(count => count === coverage[0])) return null;
+    if (!hasMovementCoverage(entry, fields)) return null;
     const numerator = entry.movementTotals[totalNumerator] - entry.movementTotals[partNumerator];
     const denominator = entry.movementTotals[totalDenominator] - entry.movementTotals[partDenominator];
     return Number.isFinite(numerator) && Number.isFinite(denominator) && denominator > 0
@@ -506,8 +506,7 @@ function renderEvaluationPanel(container) {
   };
   const movementRatioToSum = (entry, numerator, denominatorFields) => {
     const fields = [numerator, ...denominatorFields];
-    const coverage = fields.map(field => entry.movementGames[field]);
-    if (!coverage[0] || !coverage.every(count => count === coverage[0])) return null;
+    if (!hasMovementCoverage(entry, fields)) return null;
     const denominator = denominatorFields.reduce(
       (total, field) => total + entry.movementTotals[field], 0
     );
@@ -630,7 +629,8 @@ function renderEvaluationPanel(container) {
       ordered,[{label:'Avoidable Move1',color:'#dc2626',values:ordered.map(entry => {
         const value=avoidableMove1Ratio(entry); return value === null ? null : value*100;
       })}],'%',{maximum:100})
-    + evaluationLineChart('Movement pathology','Bad movement outcomes per 100 normal Moves.',
+    + evaluationLineChart('Movement pathology','Bad movement outcomes per 100 normal Moves. '
+      + 'Permanent Move Any 2 and inseparable legacy counts are excluded.',
       ordered,pathologySeries,' / 100',{maximum:100})
     + evaluationLineChart('Move → Claim effectiveness',
       'Percent of route-creating Moves followed by an immediate Claim.',ordered,
@@ -907,7 +907,8 @@ def read_results(path: Path, max_points: int):
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
                 evaluation_set = interpreted.evaluation_set or "mid_late_end"
-                suite_version = int(_number(row.get("evaluation_suite_version")) or 1)
+                recorded_suite_version = _number(row.get("evaluation_suite_version"))
+                suite_version = 1 if recorded_suite_version is None else int(recorded_suite_version)
                 set_versions = counts["evaluation_set_versions"].setdefault(evaluation_set, {})
                 version = set_versions.setdefault(
                     suite_version,
@@ -918,11 +919,15 @@ def read_results(path: Path, max_points: int):
                 targets = ((version["map_player_batches"], (map_num, player_count, batch)),)
                 movement_values = {field: _row_value(row, field) for field in MOVEMENT_COUNT_FIELDS}
                 if movement_values["pointless_normal_move_workflows"] is None:
-                    # Historical rows combined normal Move and permanent Move Any 2
-                    # no-ops. Use that inseparable total as the legacy approximation.
-                    movement_values["pointless_normal_move_workflows"] = movement_values[
-                        "pointless_move_workflows"
-                    ]
+                    # The combined total is normal Move plus permanent Move Any 2.
+                    combined = movement_values["pointless_move_workflows"]
+                    permanent = movement_values["pointless_move_any2_workflows"]
+                    if (
+                        combined is not None
+                        and permanent is not None
+                        and 0 <= permanent <= combined
+                    ):
+                        movement_values["pointless_normal_move_workflows"] = combined - permanent
                 evaluation_win_share = 1 / len(winner_tiers) if winner_tiers else 0
                 for collection, key in targets:
                     evaluation = collection.setdefault(
@@ -1429,8 +1434,9 @@ def _latest_complete_evaluation_summary(records, map_value="all", player_value="
         movement_games.update(record["movementGames"])
 
     def covered_ratio_to_sum(numerator, denominator_fields):
-        coverage = movement_games[numerator]
-        if not coverage or any(movement_games[field] != coverage for field in denominator_fields):
+        if not games or any(
+            movement_games[field] != games for field in (numerator, *denominator_fields)
+        ):
             return None
         denominator_value = sum(movement_totals[field] for field in denominator_fields)
         return movement_totals[numerator] / denominator_value if denominator_value > 0 else None
