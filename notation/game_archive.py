@@ -1,7 +1,7 @@
 """Collect public game facts from a bounded folder of verified completed HTN."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
@@ -20,6 +20,19 @@ MAX_BYTES = 256 * 1024
 MAX_PROVENANCE_BYTES = 4 * 1024 * 1024
 UPGRADE_ABILITIES = ("Actions", "Bank", "Book", "Keys", "Privilege")
 FIRST_UPGRADE_LABELS = (*UPGRADE_ABILITIES, "No upgrade", "Unknown")
+
+
+@dataclass(frozen=True)
+class PlayerActionCounts:
+    """One player's recorded action counts; None means unverified."""
+
+    income: int | None = None
+    moves: int | None = None
+    placements: int | None = None
+    route_claims: int | None = None
+    upgrades: int | None = None
+    paid_actions: int | None = None
+    turns_taken: int | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +62,24 @@ class CompletedGame:
     # HTN seat, turn, replay item number, ability, completed track step.
     upgrade_steps: tuple[tuple[int, int, int, str, int], ...] | None = None
     displacements_received_by_seat: tuple[int, ...] | None = None
+    recorded_actions_by_seat: tuple[PlayerActionCounts, ...] | None = None
+
+    @property
+    def player_action_counts(self):
+        """One verified summary row per HTN seat, with independent missing facts."""
+        claims = Counter()
+        for seat, _, count in self.claims_by_seat:
+            claims[seat] += count
+        upgrades = Counter(step[0] for step in self.upgrade_steps or ())
+        recorded = self.recorded_actions_by_seat
+        return tuple(
+            replace(
+                recorded[seat - 1] if recorded is not None else PlayerActionCounts(),
+                route_claims=claims[seat] if recorded is not None or self.claims_by_seat else None,
+                upgrades=upgrades[seat] if self.upgrade_steps is not None else None,
+            )
+            for seat in range(1, self.player_count + 1)
+        )
 
     @property
     def displacement_counts(self):
@@ -454,9 +485,19 @@ def _completed_facts(
     first_routes = {}
     purchased_tiles = []
     prestige_claims = []
+    action_counts = Counter()
+    turns_taken = Counter()
     for turn in record.turns:
+        turns_taken[turn.seat] += 1
         for item in turn.items:
             parts = item.text.split()
+            verb = parts[0]
+            # Each verified ordinary item represents one action, not each engine
+            # click. Favour purchases forfeit actions; markers and replies are free.
+            if verb.startswith("I"):
+                action_counts[turn.seat, "Income"] += 1
+            elif verb in ("Pt", "Pm", "Dt", "Dm", "M", "C"):
+                action_counts[turn.seat, verb[0]] += 1
             if parts[0] in ("Pt", "Pm", "Dt", "Dm"):
                 first_routes.setdefault(turn.seat, parts[1].partition(".")[0])
             if parts[0] in ("Dt", "Dm"):
@@ -469,6 +510,17 @@ def _completed_facts(
                     prestige_claims.append((turn.seat, turn.number, parts[1], value))
             elif parts[0] == "F":
                 purchased_tiles.append((turn.seat, parts[1][:2]))
+    recorded_actions = tuple(
+        PlayerActionCounts(
+            income=action_counts[seat, "Income"],
+            moves=action_counts[seat, "M"],
+            placements=action_counts[seat, "P"],
+            paid_actions=action_counts[seat, "Income"]
+            + sum(action_counts[seat, verb] for verb in "MPDC"),
+            turns_taken=turns_taken[seat],
+        )
+        for seat in range(1, len(game.players) + 1)
+    )
     winners = game.end_the_game()
     winner_seats = tuple(
         result.seat(index) for index, player in enumerate(game.players) if player in winners
@@ -525,6 +577,7 @@ def _completed_facts(
             if displacements_received is not None
             else None
         ),
+        recorded_actions_by_seat=recorded_actions,
         prestige_claims=verified_prestige,
         starter_markers=tuple(
             sorted(

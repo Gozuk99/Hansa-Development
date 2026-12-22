@@ -160,10 +160,13 @@ use their paired JSON files to verify the recording and replay rules.
 Cancel waits for the current replay and
 does not show partial results.
 
-The heat map starts with **Displacements**. **Displacements by player** shows
-initiations and receipts by seat: event counts for one game, or per-game averages
-for multiple games. Receipt averages exclude unverified data; response placements
-do not count as new displacements. Choose **Route claims** to show
+The heat map starts with **Displacements**. **Actions by player** shows each
+seat's Income, Move, ordinary placements, route claims, upgrades, paid actions,
+turns taken and displacements initiated and received. One matching game gives
+event counts; multiple give per-game averages over verified facts. Income and
+Move count paid actions only, not bonus-marker effects or individual pickups.
+A claim can also earn an upgrade; response placements do not add displacements.
+Unverified counts are shown as n/a. Choose **Route claims** to show
 which routes were completed instead. Each ring shows that route's share of
 all selected events on the displayed map and player count, not the chance of
 the event in a particular game. **Route piece arrivals** includes actual
