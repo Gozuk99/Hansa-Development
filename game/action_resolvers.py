@@ -7,6 +7,7 @@ from game.action_schema import (
     TILE_TYPES,
     city_pair_catalogue,
     green_city_catalogue,
+    special_prestige_endpoint,
 )
 from game.britannia_place_two import plan_britannia_place_two
 from game.game_actions import (
@@ -158,14 +159,7 @@ def resolve_route_interaction(game, route_idx, interaction_slot):
             claim_route_for_additional_office(game, city, route, shape)
             game.check_for_game_end()
             return
-        special_city = next(
-            (
-                candidate
-                for candidate in route.cities
-                if "SpecialPrestigePoints" in candidate.upgrade_city_type
-            ),
-            None,
-        )
+        special_city = special_prestige_endpoint(route)
         if special_city is not None:
             prestige_value = [7, 8, 9, 11][adjusted_index % 4]
             if route.is_controlled_by(game.current_player):

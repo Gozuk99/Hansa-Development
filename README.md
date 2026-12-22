@@ -55,6 +55,9 @@ To inspect a trusted save without resuming the game or loading a model:
 python hansa_game.py --inspect-save "PATH_TO_SAVE.hansa"
 ```
 
+The inspector also opens finished Britannia saves recorded under older rules,
+without changing their saved scores.
+
 In a Git checkout, **Save Game** starts in the project's `saves/` folder,
 even if you launch from another folder. Git ignores these saves. You can
 choose another folder in the save dialog. If the project folder isn't
@@ -64,7 +67,8 @@ save, browse to the project's `saves/` folder. Existing files aren't moved.
 
 **Game Analysis** opens a separate, read-only window for completed HTN games
 in a local folder you select. It opens on the displacement heat map; switch
-views to see route claims and piece arrivals, where winners owned offices or
+views to see displacement counts by player, route claims and piece arrivals,
+where winners owned offices or
 controlled cities, or their first ordinary route placements/displacements, plus
 first upgrades, upgrade progression, and Favour tile, ordinary bonus-marker and
 special-prestige claim tables. Filter by map, player count, recorded starting

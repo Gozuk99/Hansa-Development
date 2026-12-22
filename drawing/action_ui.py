@@ -16,6 +16,7 @@ from game.action_schema import (
     TILE_TYPES,
     city_pair_catalogue,
     green_city_catalogue,
+    special_prestige_endpoint,
 )
 from game.structured_actions import (
     AbilityInteraction,
@@ -270,10 +271,7 @@ def _route_action_label(action, game) -> str:
             f"Additional {('Trader', 'Merchant')[shape_index]} office "
             f"in {route.cities[city_index].name}"
         )
-    special_city = next(
-        (city for city in route.cities if "SpecialPrestigePoints" in city.upgrade_city_type),
-        None,
-    )
+    special_city = special_prestige_endpoint(route)
     if special_city is not None:
         return f"Prestige {PRESTIGE_VALUES[route_choice]}: {special_city.name}"
     city_index, upgrade_index = divmod(route_choice, 2)
