@@ -160,8 +160,10 @@ def generate_case(board, seats, seed):
             action = next((item for item in legal if isinstance(item, ControlInteraction)), None)
             if action is None:
                 return None
-        game.apply_structured_action(action)
-        prefix.append(DEFAULT_ACTION_CODEC.encode(action))
+        # Reuse the legal choices from this unchanged board for execution.
+        action_index = DEFAULT_ACTION_CODEC.encode(action)
+        game._apply_prevalidated_ai_action(action_index, DEFAULT_ACTION_CODEC.create_mask(legal))
+        prefix.append(action_index)
     return None
 
 
@@ -417,6 +419,8 @@ def generate_regional_case(seats, seed, origin_region, target_region):
                 action = next((a for a in legal if isinstance(a, ControlInteraction)), None)
                 if action is None:
                     return None
-        game.apply_structured_action(action)
-        prefix.append(DEFAULT_ACTION_CODEC.encode(action))
+        # Reuse the legal choices from this unchanged board for execution.
+        action_index = DEFAULT_ACTION_CODEC.encode(action)
+        game._apply_prevalidated_ai_action(action_index, DEFAULT_ACTION_CODEC.create_mask(legal))
+        prefix.append(action_index)
     return None
