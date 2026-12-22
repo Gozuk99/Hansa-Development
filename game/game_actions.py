@@ -268,11 +268,6 @@ def displacement_uses_board_fallback(game):
     )
 
 
-def displacement_piece_available(game, shape):
-    """Whether a shape exists in the current rule-ordered source."""
-    return shape in displacement_shapes_to_place(game)
-
-
 def optional_displacement_piece_available(game, shape):
     """Whether the current optional source contains a piece of this shape."""
     displaced = game.displaced_player
@@ -347,7 +342,6 @@ def can_place_displacement_piece(game, post, shape):
         and not post.is_owned()
         and shape in displacement_shapes_to_place(game)
         and post.required_shape in (None, shape)
-        and displacement_piece_available(game, shape)
         and held_piece_matches
     )
     if not placement_is_legal:

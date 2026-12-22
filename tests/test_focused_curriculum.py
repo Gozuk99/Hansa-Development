@@ -4,14 +4,17 @@ from dataclasses import replace
 import json
 from io import StringIO
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.game_config import GameConfiguration
 from game.loaded_state_validation import validate_loaded_game
 from tools.generate_move_claim_early import board_fingerprint
+from training import focused_states
 from training.balanced_curriculum import BalancedCurriculumRunner, _PROFILE_BY_NAME
 from training.focused_curriculum import (
     FocusedCurriculumRunner,
@@ -122,6 +125,60 @@ class FocusedCurriculumTests(unittest.TestCase):
                     break
                 else:
                     self.fail("No policy-visible focused witness in the bounded test seeds")
+
+    def test_merchant_office_retry_does_not_keep_a_rejected_placement(self):
+        slot = FocusedSlot(0, True, 1, 3, "merchant_office", 0)
+        place_office = focused_states._place_office
+        create_game = GameConfiguration.create_game
+
+        for seed in (600_004, None):
+            with self.subTest(seed=seed):
+                rejected = []
+                created = []
+
+                def reject_first_placement(office, player, pools):
+                    placed = place_office(office, player, pools)
+                    if placed and not rejected:
+                        rejected.append(office)
+                        return False
+                    return placed
+
+                def deterministic_setup(config):
+                    if config.seed is not None:
+                        return create_game(config)
+                    # Give each would-be entropy draw a different reproducible board.
+                    game = create_game(replace(config, seed=600_004 + len(created)))
+                    game.seed = None
+                    game.configuration = config
+                    created.append(game.rng.getstate())
+                    return game
+
+                with (
+                    patch.object(
+                        focused_states, "_place_office", side_effect=reject_first_placement
+                    ),
+                    patch.object(focused_states, "Random", side_effect=lambda _: Random(600_004)),
+                    patch.object(GameConfiguration, "create_game", deterministic_setup),
+                ):
+                    start = generate_focused_start(slot, seed)
+
+                (discarded_office,) = rejected
+                self.assertIsNotNone(discarded_office.controller)
+                game = start.game
+                self.assertEqual(game.seed, seed)
+                if seed is None:
+                    (initial_rng,) = created
+                    self.assertEqual(game.rng.getstate(), initial_rng)
+                action = DEFAULT_ACTION_CODEC.decode(start.proof[0])
+                target = game.selected_map.routes[action.route_slot].cities[
+                    action.interaction_slot - 1
+                ]
+                for city in game.selected_map.cities:
+                    for office in city.offices:
+                        self.assertIsNot(office, discarded_office)
+                        if city is not target:
+                            self.assertIsNone(office.controller)
+                validate_loaded_game(game)
 
     def test_merchant_office_practice_preserves_both_real_choices(self):
         config = TrainingConfig(full_income_square_green_city=True, disable_move_action=False)

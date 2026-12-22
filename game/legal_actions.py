@@ -40,10 +40,15 @@ def _enabled(mask):
     return (index for index, enabled in enumerate(mask) if enabled)
 
 
+_POST_INTERACTIONS = tuple(
+    PostInteraction(slot, shape)
+    for shape in (PieceShape.TRADER, PieceShape.MERCHANT)
+    for slot in range(MAX_POSTS)
+)
+
+
 def _post_actions(game):
-    for local in _enabled(mask_post_action(game)):
-        shape = PieceShape.MERCHANT if local >= MAX_POSTS else PieceShape.TRADER
-        yield PostInteraction(local % MAX_POSTS, shape)
+    return (_POST_INTERACTIONS[local] for local in _enabled(mask_post_action(game)))
 
 
 def _route_actions(game):

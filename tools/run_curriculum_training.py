@@ -121,7 +121,10 @@ def parse_args(argv=None):
     parser.add_argument(
         "--focused-curriculum",
         action="store_true",
-        help="Train on 250 normal and 250 freshly generated focused positions per batch",
+        help=(
+            "Train on 250 normal and 250 freshly generated focused positions per batch "
+            "(requires --iterations 500)"
+        ),
     )
     parser.add_argument(
         "--focused-backup",
