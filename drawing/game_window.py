@@ -258,14 +258,16 @@ class GameWindow:
         self.htn_rect = pygame.Rect(0, 0, 0, 0)
         self.learning_rect = pygame.Rect(0, 0, 0, 0)
         if self.game.game_end and not legacy_review:
-            self.htn_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
-            pygame.draw.rect(self.screen, (70, 110, 75), self.htn_rect, border_radius=5)
-            label = self.font.render("Export HTN…", True, (255, 255, 255))
-            self.screen.blit(label, label.get_rect(center=self.htn_rect.center))
-            if self._htn_actions is not None and self._has_human_player():
-                self.learning_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
-                self.draw_choice_button(self.learning_rect, "Save for learning")
-            status = fit_text(self.font, self.htn_status, panel.width - 20)
+            reason = self._unavailable_htn_reason()
+            if reason is None:
+                self.htn_rect = pygame.Rect(panel.x + 10, panel.y + 434, 120, 26)
+                pygame.draw.rect(self.screen, (70, 110, 75), self.htn_rect, border_radius=5)
+                label = self.font.render("Export HTN…", True, (255, 255, 255))
+                self.screen.blit(label, label.get_rect(center=self.htn_rect.center))
+                if self._has_human_player():
+                    self.learning_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
+                    self.draw_choice_button(self.learning_rect, "Save for learning")
+            status = fit_text(self.font, reason or self.htn_status, panel.width - 20)
             self.screen.blit(
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
             )
@@ -631,6 +633,18 @@ class GameWindow:
             raise HTNError("Replay does not match the finished game")
         return text, imported
 
+    def _unavailable_htn_reason(self):
+        if self._htn_actions is not None:
+            return None
+        configuration = getattr(self.game, "configuration", None)
+        if self.game.use_mission_cards:
+            return "HTN unavailable: Mission Cards"
+        if configuration is not None and configuration.use_promo_markers:
+            return "HTN unavailable: promo markers"
+        if configuration is not None and configuration.randomize_starting_bonus_marker_locations:
+            return "HTN unavailable: random starters"
+        return "No verified move history to export"
+
     def export_completed_htn(self):
         if self.game.legacy_britannia_result:
             return
@@ -640,8 +654,9 @@ class GameWindow:
         if not self.game.game_end:
             self.htn_status = "HTN export requires a finished game"
             return
-        if self._htn_actions is None:
-            self.htn_status = "No verified move history to export"
+        reason = self._unavailable_htn_reason()
+        if reason is not None:
+            self.htn_status = reason
             return
         try:
             text, _ = self._verified_completed_htn()
@@ -946,12 +961,15 @@ class GameWindow:
 
             action_applied = False
             page_changed = False
+            file_action_taken = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
                     break
                 elif event.type == pygame.VIDEORESIZE:
                     self.display.resize(event.size)
+                elif file_action_taken:
+                    continue  # A save or export already handled this batch of clicks.
                 elif event.type == pygame.KEYDOWN and pygame.K_1 <= event.key < pygame.K_1 + len(
                     self.game.players
                 ):
@@ -968,7 +986,7 @@ class GameWindow:
                     and self.save_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.save_current_game()
-                    page_changed = True  # Ignore queued gameplay clicks after the dialog.
+                    file_action_taken = True
                 elif (
                     self.game.game_end
                     and event.type == pygame.MOUSEBUTTONUP
@@ -976,6 +994,7 @@ class GameWindow:
                     and self.htn_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.export_completed_htn()
+                    file_action_taken = True
                 elif (
                     self.game.game_end
                     and event.type == pygame.MOUSEBUTTONUP
@@ -983,6 +1002,7 @@ class GameWindow:
                     and self.learning_rect.collidepoint(self.map_position(event.pos))
                 ):
                     self.save_completed_for_learning()
+                    file_action_taken = True
                 elif (
                     control.is_human
                     and not action_applied

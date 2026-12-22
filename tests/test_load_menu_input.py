@@ -83,6 +83,42 @@ class LoadMenuInputTests(unittest.TestCase):
         get.assert_called_once()
         self.assertIsNone(menu.result)
 
+    def test_cancelled_archive_and_question_pickers_ignore_queued_clicks(self):
+        for action, picker_name in (
+            ("_import_htn", "drawing.htn_review.import_dialog"),
+            ("_open_game_analysis", "drawing.new_game_menu.choose_analysis_folder"),
+            ("_ask_about_games", "drawing.game_questions.start_question"),
+        ):
+            with self.subTest(action=action):
+                menu = self.menu()
+                handler = getattr(menu, action)
+                size = (1024, 500)
+                with patch(picker_name, return_value=None) as picker:
+
+                    def first_batch():
+                        click = self.click(menu, handler)
+                        return [
+                            click,
+                            click,
+                            self.click(menu, menu._start),
+                            pygame.event.Event(pygame.VIDEORESIZE, size=size),
+                        ]
+
+                    def next_batch():
+                        picker.assert_called_once()
+                        self.assertEqual(menu.display.window.get_size(), size)
+                        return [
+                            self.click(menu, handler),
+                            pygame.event.Event(pygame.QUIT),
+                        ]
+
+                    batches = iter((first_batch, next_batch))
+                    with patch("pygame.event.get", side_effect=lambda: next(batches)()) as get:
+                        self.assertIsNone(menu.run())
+                    self.assertEqual(get.call_count, 2)
+                    self.assertEqual(picker.call_count, 2)
+                    self.assertIsNone(menu.analysis_process)
+
     def run_one_batch(self, menu, clicks):
         def events():
             return [

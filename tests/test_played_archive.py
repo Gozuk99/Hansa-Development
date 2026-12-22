@@ -53,6 +53,9 @@ class PlayedArchiveTests(unittest.TestCase):
                 patch("drawing.game_window.choose_htn_file") as normal_picker,
             ):
                 window.run()
+                self.assertEqual(archive.call_count, 1)
+                # A later intentional save still reaches the idempotent archive writer.
+                window.save_completed_for_learning()
                 self.assertEqual(archive.call_count, 2)
                 normal_picker.assert_not_called()
                 files = root / "played_games" / "map2" / "3p"
