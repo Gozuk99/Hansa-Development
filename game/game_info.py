@@ -583,20 +583,15 @@ class Game:
         if self.current_player in self.players_who_completed_east_west:
             return
 
-        if not self.check_if_player_has_matching_offices_in_east_west(
-            self.selected_map.east_west_cities[0], self.selected_map.east_west_cities[1]
-        ):
+        east_west_points = (7, 4, 2)
+        if self.east_west_completed_count >= len(east_west_points):
             return
 
-        if self.has_east_west_connection(
-            self.selected_map.east_west_cities[0], self.selected_map.east_west_cities[1]
-        ):
-            east_west_points = [7, 4, 2]
-            if self.east_west_completed_count < len(east_west_points):
-                awarded_points = east_west_points[self.east_west_completed_count]
-                self.current_player.score += awarded_points
-                self.east_west_completed_count += 1
-                self.players_who_completed_east_west.add(self.current_player)
+        if self.has_east_west_connection(*self.selected_map.east_west_cities):
+            awarded_points = east_west_points[self.east_west_completed_count]
+            self.current_player.score += awarded_points
+            self.east_west_completed_count += 1
+            self.players_who_completed_east_west.add(self.current_player)
 
     def check_if_player_has_matching_offices_in_east_west(self, start_city_name, end_city_name):
         start_city = next(
@@ -614,48 +609,30 @@ class Game:
         )
 
     def has_east_west_connection(self, start_city_name, end_city_name, visited=None):
-        # This is a recursive depth-first search (DFS) algorithm.
+        player = self.current_player
+        start = next(
+            (city for city in self.selected_map.cities if city.name == start_city_name), None
+        )
+        if start is None or not start.has_office_owned_by(player):
+            return False
+        end = next((city for city in self.selected_map.cities if city.name == end_city_name), None)
+        if end is None or not end.has_office_owned_by(player):
+            return False
         if visited is None:
             visited = set()
 
-        start_city = next(
-            (city for city in self.selected_map.cities if city.name == start_city_name), None
-        )
-        end_city = next(
-            (city for city in self.selected_map.cities if city.name == end_city_name), None
-        )
-
-        # Check if both cities exist in the game.
-        if start_city is None or end_city is None:
-            return False
-        if not start_city.has_office_owned_by(self.current_player):
-            return False
-        if not end_city.has_office_owned_by(self.current_player):
+        def reaches_end(city):
+            if city is end:
+                return True
+            visited.add(city)
+            for route in city.routes:
+                for neighbor in route.cities:
+                    if neighbor not in visited and neighbor.has_office_owned_by(player):
+                        if reaches_end(neighbor):
+                            return True
             return False
 
-        # If we've reached the end city, return True
-        if start_city == end_city:
-            return True
-
-        # Mark the start city as visited
-        visited.add(start_city)
-
-        # Go through each route connected to the start city
-        for route in start_city.routes:
-            # Check all cities connected to this route
-            for connected_city in route.cities:
-                # Skip visited cities and cities without one of the player's offices.
-                if connected_city in visited or not connected_city.has_office_owned_by(
-                    self.current_player
-                ):
-                    continue
-
-                # Recursively check if the connected city leads to the end city
-                if self.has_east_west_connection(connected_city.name, end_city_name, visited):
-                    return True
-
-        # If none of the routes lead to the end city, return False
-        return False
+        return reaches_end(start)
 
     def get_bonus_marker_points(self, total_bms):
         if total_bms == 1:
