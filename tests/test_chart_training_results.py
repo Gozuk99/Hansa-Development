@@ -11,6 +11,7 @@ from tools.chart_training_results import (
     _chart_ceiling,
     _derived_ratio,
     _evaluation_dashboard,
+    _evaluation_records,
     _latest_complete_evaluation_summary,
     _evaluation_set,
     _run,
@@ -186,6 +187,129 @@ class TrainingResultsChartTests(unittest.TestCase):
         self.assertAlmostEqual(summary["underCapacityMoveRate"], 9 / 19)
         for capacity in range(2, 6):
             self.assertAlmostEqual(summary[f"move{capacity}FullCapacityRate"], 9 / 19)
+
+    def test_generated_evaluation_version_stays_separate_after_csv_append(self):
+        fields = (
+            "game#",
+            "batch#",
+            "run",
+            "map",
+            "player_count",
+            "completed",
+            "completion_reason",
+            "evaluation_suite_size",
+            "evaluation_suite_version",
+            "spent_action_count",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(fields)
+                writer.writerows(
+                    (
+                        (1, 1, "evaluation_mid_late_end", 1, 3, True, "normal", 2, "", 10),
+                        (2, 1, "evaluation_mid_late_end", 2, 4, True, "normal", 2, 1, 20),
+                    )
+                )
+            with path.open("a", newline="", encoding="utf-8") as output:
+                csv.writer(output).writerows(
+                    (
+                        (3, 2, "evaluation_mid_late_end", 1, 3, True, "normal", 2, 0, 30),
+                        (4, 2, "evaluation_mid_late_end", 2, 4, False, "action_limit", 2, 0, 1000),
+                        (5, 3, "evaluation_mid_late_end", 2, 4, True, "normal", 2, 0, 40),
+                    )
+                )
+            rows, _, counts = read_results(path, 100)
+
+        self.assertEqual(rows, 5)
+        self.assertEqual(counts["current_evaluation_suite_version"], 1)
+        versions = counts["evaluation_versions"]
+        self.assertEqual(set(versions), {0, 1})
+        fixed = _latest_complete_evaluation_summary(
+            _evaluation_records(versions[1]["map_player_batches"]), "2", "4"
+        )
+        generated = _latest_complete_evaluation_summary(
+            _evaluation_records(versions[0]["map_player_batches"]), "2", "4"
+        )
+        self.assertEqual((fixed["firstBatch"], fixed["lastBatch"]), (1, 1))
+        self.assertEqual((generated["firstBatch"], generated["lastBatch"]), (2, 2))
+        self.assertEqual(fixed["averagePaidActions"], 20)
+        self.assertEqual(generated["averagePaidActions"], 1000)
+        self.assertEqual(generated["interactionLimitRate"], 1.0)
+
+    def test_movement_ratios_require_matching_coverage_and_distinguish_legacy_bonus(self):
+        common = {
+            "batch#": 1,
+            "run_type": "evaluation",
+            "player_count": 3,
+            "completion_reason": "20_points",
+            "evaluation_suite_size": 5,
+        }
+        rows = (
+            dict(
+                common,
+                map=1,
+                normal_move_capacity_2_moved_2=9,
+                under_effective_capacity_moves=5,
+                pointless_move_workflows=7,
+            ),
+            dict(
+                common,
+                map=1,
+                normal_move_effective_capacity_2_moves=3,
+                full_effective_capacity_moves=2,
+                move_action_count=2,
+            ),
+            dict(
+                common,
+                map=2,
+                normal_move_capacity_2_moved_2=3,
+                normal_move_effective_capacity_2_moves=6,
+                under_effective_capacity_moves=2,
+                full_effective_capacity_moves=8,
+                pointless_normal_move_workflows=1,
+                move_action_count=10,
+            ),
+            dict(
+                common,
+                map=3,
+                pointless_move_workflows=7,
+                pointless_move_any2_workflows=7,
+                move_action_count=2,
+            ),
+            dict(
+                common,
+                map=3,
+                pointless_move_workflows=3,
+                pointless_move_any2_workflows=5,
+                move_action_count=2,
+            ),
+        )
+        columns = list(dict.fromkeys(key for row in rows for key in row)) + ["game#"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=columns)
+                writer.writeheader()
+                for number, row in enumerate(rows, 1):
+                    writer.writerow(row | {"game#": number})
+            _, _, counts = read_results(path, 100)
+        chart = _evaluation_dashboard(counts)
+        data = json.loads(chart.split("data-evaluation-data>", 1)[1].split("</script>", 1)[0])
+        standard = data["standard"]
+        for filters in ("all|all", "1|3"):
+            summary = standard["latestSummaries"][filters]
+            self.assertEqual(summary["batchCount"], 1)
+            self.assertIsNone(summary["move2FullCapacityRate"])
+            self.assertIsNone(summary["underCapacityMoveRate"])
+        paired = standard["latestSummaries"]["2|3"]
+        self.assertAlmostEqual(paired["move2FullCapacityRate"], 0.5)
+        self.assertAlmostEqual(paired["underCapacityMoveRate"], 0.2)
+        legacy = {row["map"]: row for row in standard["records"]}
+        self.assertNotIn("pointless_normal_move_workflows", legacy["1"]["movementTotals"])
+        self.assertEqual(legacy["3"]["movementTotals"]["pointless_normal_move_workflows"], 0)
+        self.assertEqual(legacy["3"]["movementGames"]["pointless_normal_move_workflows"], 1)
 
     def test_training_loss_axis_ignores_evaluation_rows(self):
         with tempfile.TemporaryDirectory() as directory:
