@@ -940,12 +940,19 @@ def _archive_entries(folder, *, played_archive, check_cancelled):
 
 
 def read_game_archive(
-    folder, *, extended=False, progress=None, cancelled=None, played_archive=False
+    folder,
+    *,
+    extended=False,
+    progress=None,
+    cancelled=None,
+    played_archive=False,
+    single_recording=False,
 ) -> GameArchive:
     """Return one verified snapshot, or raise without returning a partial result.
 
     Played archive mode visits only played_games/map1..3/3p..5p. Progress
     receives (attempted_files, total_files), including excluded and duplicate files.
+    Single-recording mode reads only the selected HTN and any required provenance.
     Cancellation is checked around each replay, not within a single file.
     """
 
@@ -961,15 +968,26 @@ def read_game_archive(
 
     check_cancelled()
     limit = MAX_EXTENDED_FILES if extended else MAX_FILES
-    files = []
-    # Refuse oversized folders rather than present a sample as a full-folder result.
-    for path in _archive_entries(
-        Path(folder), played_archive=played_archive, check_cancelled=check_cancelled
-    ):
-        if path.suffix.lower() == ".htn":
-            files.append(path)
-            if len(files) > limit:
-                raise ValueError(f"Choose a smaller folder with at most {limit} HTN files.")
+    location = Path(folder)
+    if single_recording:
+        if (
+            played_archive
+            or location.suffix.lower() != ".htn"
+            or not _unlinked_path(location, S_ISREG)
+            or any(not _unlinked_path(parent, S_ISDIR) for parent in location.absolute().parents)
+        ):
+            raise ValueError("Choose one unlinked .htn recording.")
+        files = [location]
+    else:
+        files = []
+        # Refuse oversized folders rather than present a sample as a full-folder result.
+        for path in _archive_entries(
+            location, played_archive=played_archive, check_cancelled=check_cancelled
+        ):
+            if path.suffix.lower() == ".htn":
+                files.append(path)
+                if len(files) > limit:
+                    raise ValueError(f"Choose a smaller folder with at most {limit} HTN files.")
 
     games = []
     unfinished = []
@@ -980,7 +998,7 @@ def read_game_archive(
     for attempted, path in enumerate(sorted(files)):
         report(attempted)
         try:
-            if played_archive:
+            if played_archive or single_recording:
                 readable = _unlinked_path(path, S_ISREG)
             else:
                 readable = not path.is_symlink() and path.is_file()

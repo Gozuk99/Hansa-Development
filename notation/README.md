@@ -151,6 +151,7 @@ or winner tests. Their upload license accompanies the fixtures.
 ### Game Analysis
 
 Choose **Game Analysis** from the New Game menu and select a local HTN folder.
+Choose **Single recording** instead to open one original HTN directly and see its final cities.
 This opens a separate read-only window. A Standard scan allows up to 30 HTN
 files; choose Extended to allow up to 120. An ordinary folder reads only its
 own HTN files. To analyze the app's saved games together, choose the
@@ -215,6 +216,7 @@ come from the verified replay's own rules, including historical scoring.
 official co-winners. Each average shows how many verified player-games
 contributed; unknown values and games with unverified winners are excluded.
 Game Analysis describes the recorded games; it does not establish what causes wins.
+One contributing game is flagged as a descriptive sample, not a trend.
 **Final cities by player** lists each seat’s office cities (with counts for
 multiple offices) and controlled cities when one recording matches. For several
 games, use **Board and moves by player** for counts and averages.
