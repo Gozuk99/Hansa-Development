@@ -59,6 +59,7 @@ class Replay:
 class _Translator:
     marker_types = MARKERS
     on_post_entry = None
+    on_displacement = None
 
     def __init__(
         self,
@@ -66,11 +67,13 @@ class _Translator:
         missions,
         *,
         on_post_entry=None,
+        on_displacement=None,
         explicit_bonus_end_turn=None,
         britannia_rules_version=1,
         green_city_tribute_rules_version=1,
     ):
         self.on_post_entry = on_post_entry
+        self.on_displacement = on_displacement
         self.explicit_bonus_end_turn = explicit_bonus_end_turn
         self.game, self.start, self.routes, self.posts = setup(
             headers,
@@ -119,6 +122,7 @@ class _Translator:
         verb, addr = parts[:2]
         post = self.post(addr)
         shape = _SHAPE[verb[1]]
+        received_seat = None
         if verb.startswith("P"):
             _require(post.owner is None, "Placement requires an empty post")
         else:
@@ -132,7 +136,13 @@ class _Translator:
                 len(payment) == cost and payment.count("t") == min(squares, cost),
                 "Recorded displacement payment differs from engine payment",
             )
+            if self.on_displacement is not None:
+                received_seat = (game.players.index(post.owner) + self.start - 1) % len(
+                    game.players
+                ) + 1
         self.click(addr, shape)
+        if received_seat is not None:
+            self.on_displacement(received_seat)
 
     def response(self, text):
         game = self.game
@@ -538,6 +548,7 @@ def replay(
     after_item=None,
     before_item=None,
     on_post_entry=None,
+    on_displacement=None,
     explicit_bonus_end_turn=None,
     britannia_rules_version=1,
     green_city_tribute_rules_version=1,
@@ -546,8 +557,11 @@ def replay(
 
     on_post_entry receives (turn, acting HTN seat, post address, owning HTN seat).
     It is supported for standard replay only, and never receives source pickups.
+    on_displacement receives the displaced HTN seat after each successful Dt or Dm.
     """
     if record.profile is not None:
+        if on_displacement is not None:
+            raise HTNError("Displacement observation is unavailable for experimental profiles")
         if on_post_entry is not None:
             raise HTNError("Post-entry observation is unavailable for experimental profiles")
         if before_item is not None:
@@ -561,6 +575,7 @@ def replay(
         record.headers,
         missions,
         on_post_entry=on_post_entry,
+        on_displacement=on_displacement,
         explicit_bonus_end_turn=explicit_bonus_end_turn,
         britannia_rules_version=britannia_rules_version,
         green_city_tribute_rules_version=green_city_tribute_rules_version,
