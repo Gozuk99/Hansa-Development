@@ -38,6 +38,7 @@ from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
     ControlInteraction,
+    IncomeInteraction,
     PieceShape,
     PostInteraction,
     RouteInteraction,
@@ -1075,6 +1076,101 @@ class DrawingTests(unittest.TestCase):
                             any(rect.colliderect(other) for other in layout.action_rects.values())
                         )
 
+    def test_place_two_prompts_distinguish_route_pieces_and_optional_regional_bonus(self):
+        for map_num, blocked in ((2, False), (3, False), (3, True)):
+            with self.subTest(map_num=map_num, blocked=blocked):
+                game = GameConfiguration(
+                    map_num=map_num,
+                    player_count=5 if blocked else 3,
+                    player_controls=(PlayerControl.HUMAN,) * (5 if blocked else 3),
+                    seed=124,
+                ).create_game()
+                actor = game.current_player
+                kind = "Place2TradesmenFromRoute" if map_num == 2 else "Place2ScotlandOrWales"
+                routes = game.selected_map.routes
+                source = next(route for route in routes if route.has_permanent_bm_type == kind)
+
+                def occupy(player, post):
+                    shape = post.required_shape or "square"
+                    stock = (
+                        "general_stock" if player.has_general_stock(shape) else "personal_supply"
+                    )
+                    attr = f"{stock}_{shape}s"
+                    setattr(player, attr, getattr(player, attr) - 1)
+                    post.claim(player, shape)
+
+                for player in game.players:
+                    player.perform_upgrade("Book")
+                    if blocked:
+                        while player.perform_upgrade("Book"):
+                            pass
+                for post in source.posts:
+                    occupy(actor, post)
+                if blocked:
+                    for route in routes:
+                        for post in route.posts:
+                            if post.region in ("Scotland", "Wales") and not post.is_owned():
+                                shape = post.required_shape or "square"
+                                owner = next(
+                                    p
+                                    for p in game.players
+                                    if p.has_general_stock(shape) or p.has_personal_supply(shape)
+                                )
+                                occupy(owner, post)
+                game.apply_structured_action(RouteInteraction(routes.index(source), 0))
+
+                window = GameWindow.__new__(GameWindow)
+                window.game = game
+                window.choice_rects = {}
+                window.screen = pygame.Surface(
+                    (game.selected_map.map_width + 1100, game.selected_map.map_height)
+                )
+                legal = window.legal_actions()
+                window.layout = redraw_window(window.screen, game, legal)
+                if map_num == 2:
+                    self.assertEqual(phase_prompt(game), "Choose two pieces from the claimed route")
+                else:
+                    self.assertEqual(
+                        phase_prompt(game), "Choose two pieces for Wales or Scotland, or skip"
+                    )
+                if blocked:
+                    skip = DEFAULT_ACTION_CODEC.encode(ControlInteraction(0))
+                    self.assertEqual(legal, [skip])
+                    self.assertEqual(
+                        window.action_for_click(window.layout.action_rects[skip].center, 1, legal),
+                        skip,
+                    )
+                    continue
+
+                mix = next(
+                    i
+                    for i in legal
+                    if isinstance(DEFAULT_ACTION_CODEC.decode(i), IncomeInteraction)
+                )
+                self.assertEqual(
+                    window.action_for_click(window.layout.action_rects[mix].center, 1, legal), mix
+                )
+                game.apply_ai_action(mix)
+                prompt = phase_prompt(game)
+                self.assertIn("claimed route" if map_num == 2 else "Wales or Scotland", prompt)
+                first = "Merchant" if actor.holding_pieces[0][0] == "circle" else "Trader"
+                self.assertIn(f"Next placement: {first} (2 held)", prompt)
+                legal = window.legal_actions()
+                placed = next(
+                    i for i in legal if isinstance(DEFAULT_ACTION_CODEC.decode(i), PostInteraction)
+                )
+                choice = DEFAULT_ACTION_CODEC.decode(placed)
+                self.assertTrue(
+                    action_label(placed, game).startswith(f"Place {choice.shape.value} here")
+                )
+                dest = game.post_context(choice.post_slot)[1]
+                if map_num == 3:
+                    self.assertIn(dest.region, ("Scotland", "Wales"))
+                button = 3 if choice.shape is PieceShape.MERCHANT else 1
+                self.assertEqual(window.action_for_click(dest.pos, button, legal), placed)
+                game.apply_ai_action(placed)
+                self.assertIn("(1 held)", phase_prompt(game))
+
     def test_displacement_labels_fit_and_follow_the_active_victim(self):
         finish = DEFAULT_ACTION_CODEC.encode(ControlInteraction(0))
         for map_num in (1, 2, 3):
@@ -1301,7 +1397,7 @@ class DrawingTests(unittest.TestCase):
             ("circle", game.current_player, None),
         ]
 
-        self.assertEqual(phase_prompt(game), "Choose the required two-piece mix")
+        self.assertEqual(phase_prompt(game), "Choose two pieces from the claimed route")
         self.assertEqual(action_label(576, game), "2 Traders")
         self.assertEqual(action_label(577, game), "1 Trader + 1 Merchant")
         self.assertEqual(action_label(578, game), "2 Merchants")

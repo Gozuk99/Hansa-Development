@@ -349,6 +349,63 @@ class LegalActionTests(unittest.TestCase):
                         uncached_can_finish(game, post),
                     )
 
+        for map_num in (2, 3):
+            with self.subTest(map_num=map_num, dense=True):
+                game = create_headless_game(map_num, 5, seed=8_700 + map_num)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                for owner in game.players:
+                    for ability in ("Actions", "Bank", "Book", "Privilege", "Keys"):
+                        while owner.perform_upgrade(ability):
+                            pass
+                    if owner is player:
+                        owner.book = 3
+                    owner.general_stock_squares = 26 - owner.locked_ability_traders
+                    owner.general_stock_circles = 4 - owner.locked_ability_merchants
+                    owner.personal_supply_squares = owner.personal_supply_circles = 0
+                    owner.start_turn()
+                posts = [post for route in game.selected_map.routes for post in route.posts]
+                generic = next(
+                    post for post in posts if post.required_shape is None and post.region is None
+                )
+                if map_num == 2:
+                    first, last = [post for post in posts if post.required_shape == "circle"][:2]
+                    pickups = ((first, "circle"), (generic, "square"), (last, "circle"))
+                else:
+                    first, second = [
+                        post for post in posts if post.region == "Wales" and not post.required_shape
+                    ][:2]
+                    pickups = ((first, "square"), (second, "circle"), (generic, "square"))
+
+                def occupy(owner, post, shape):
+                    field = f"general_stock_{shape}s"
+                    setattr(owner, field, getattr(owner, field) - 1)
+                    post.claim(owner, shape)
+
+                for post, shape in pickups:
+                    occupy(player, post, shape)
+                for post in posts:
+                    if not post.is_owned():
+                        shape = post.required_shape or "square"
+                        owner = next(
+                            p for p in game.players if getattr(p, f"general_stock_{shape}s")
+                        )
+                        occupy(owner, post, shape)
+                validate_game(game)
+                for post, shape in pickups:
+                    piece = PieceShape.MERCHANT if shape == "circle" else PieceShape.TRADER
+                    game.apply_structured_action(PostInteraction(posts.index(post), piece))
+                validate_game(game)
+
+                solver = _MovePlacementFeasibility(game)
+                expected = {post: uncached_can_finish(game, post) for post, _ in pickups}
+                self.assertEqual(set(expected.values()), {False, True})
+                self.assertFalse(expected[generic])
+                for post, can_finish in expected.items():
+                    self.assertEqual(
+                        _can_finish_move_after_placement(game, post, solver), can_finish
+                    )
+
     def test_displacement_feasibility_is_reused_for_equivalent_route_pieces(self):
         game = create_headless_game(2, 3, seed=8_704)
         actor, opponent = game.players[:2]

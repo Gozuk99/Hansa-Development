@@ -125,6 +125,17 @@ def phase_prompt(game) -> str:
         and getattr(game, "DisplaceAnywhereOwner", None) is game.players[game.active_player]
     ):
         prompt = "Resolve displacement on any legal route"
+    if phase is TurnPhase.PERMANENT_ROUTE_PIECE_SELECTION:
+        prompt = (
+            "Choose two pieces for Wales or Scotland, or skip"
+            if getattr(game, "pending_britannia_place2", False)
+            else "Choose two pieces from the claimed route"
+        )
+    elif phase is TurnPhase.BONUS_MARKER_CHOICE:
+        if getattr(game, "waiting_for_place2_in_scotland_or_wales", False):
+            prompt = "Place the chosen pieces in Wales or Scotland"
+        elif getattr(game, "waiting_for_place2_from_route", False):
+            prompt = "Place the pieces from the claimed route"
     if phase in (TurnPhase.MOVE_PIECES, TurnPhase.DISPLACEMENT, TurnPhase.BONUS_MARKER_CHOICE):
         held = game.players[game.active_player].holding_pieces
         if held:
@@ -224,7 +235,11 @@ def _post_action_label(action, game) -> str:
             return f"Relocate displaced {piece} · {address}"
         return f"Place extra {piece} · {address}"
     if game.current_player.holding_pieces:
-        return f"Move {piece} here · {address}"
+        placing_two = getattr(game, "waiting_for_place2_from_route", False) or getattr(
+            game, "waiting_for_place2_in_scotland_or_wales", False
+        )
+        verb = "Place" if placing_two else "Move"
+        return f"{verb} {piece} here · {address}"
     return f"Place {piece} · {address}"
 
 

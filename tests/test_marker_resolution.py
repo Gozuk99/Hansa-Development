@@ -270,8 +270,13 @@ class MarkerResolutionTests(unittest.TestCase):
         validate_loaded_game(game)
 
     def test_green_office_scores_east_west_before_the_game_ends(self):
+        for with_tribute in (False, True):
+            with self.subTest(with_tribute=with_tribute):
+                self._check_green_office_east_west(with_tribute)
+
+    def _check_green_office_east_west(self, with_tribute):
         game = create_headless_game(2, 3, seed=124)
-        claimant = game.current_player
+        claimant, tribute_owner, _ = game.players
         cities = {city.name: city for city in game.selected_map.cities}
         for name in ("Lubeck", "Mismar", "Stettin", "Kulm", "Elbing", "Braunsberg", "Danzig"):
             office = cities[name].offices[0]
@@ -279,6 +284,9 @@ class MarkerResolutionTests(unittest.TestCase):
             office.controller = claimant
             office.owner_piece_shape = office.shape
             office.color = claimant.color
+        if with_tribute:
+            tribute_owner.personal_supply_squares -= 1
+            cities["Waren"].routes[0].establish_tribute_on_route(tribute_owner)
         claimant.score = 13
         index, _ = complete_marker_route(game, "ClaimGreenCity")
         validate_loaded_game(game)
@@ -298,6 +306,18 @@ class MarkerResolutionTests(unittest.TestCase):
         self.assertTrue(game.has_east_west_connection(*endpoints))
         self.assertEqual(claimant.score, 20)
         self.assertEqual(game.east_west_completed_count, 1)
+        if with_tribute:
+            self.assertFalse(game.game_end)
+            self.assertTrue(game.game_end_pending_immediate_resolution)
+            self.assertIs(game.turn_phase, TurnPhase.TRIBUTE_INCOME_RESPONSE)
+            self.assertIs(game.players[game.active_player], tribute_owner)
+            self.assertEqual(game.get_legal_actions(), [IncomeInteraction(0)])
+            stock = tribute_owner.general_stock_squares
+            game.apply_structured_action(IncomeInteraction(0))
+            self.assertEqual(tribute_owner.general_stock_squares, stock - 2)
+            self.assertEqual(claimant.score, 20)
+            self.assertEqual(game.east_west_completed_count, 1)
         self.assertTrue(game.game_end)
+        self.assertIs(game.current_player, claimant)
         self.assertEqual(game.end_the_game(), [claimant])
         validate_loaded_game(game)
