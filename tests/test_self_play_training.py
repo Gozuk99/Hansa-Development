@@ -43,6 +43,7 @@ from map_data.map_attributes import BonusMarker
 from training.near_term_win import generate_near_term_win
 from training.self_play import (
     _office_count_before_claim,
+    _predicted_pointless_final_placement_type,
     ActionSelection,
     ALL_MOVE_TURN_LOCAL_TARGET,
     CASE_A_FAMILY_RANK_MARGIN,
@@ -2946,6 +2947,77 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(alternatives, ((alternative_action,),))
         self.assertEqual(selected_type, "exact_restoration")
 
+    def test_pointless_final_placement_preserves_unrelated_snapshot_restoration(self):
+        owner = object()
+        origin = mock.Mock(owner=owner, owner_piece_shape="square")
+        unrelated = mock.Mock(owner=None, owner_piece_shape=None)
+        restored = mock.Mock(owner=None, owner_piece_shape=None)
+        posts = (origin, unrelated, restored)
+        routes = tuple(mock.Mock(required_circles=0, posts=[post]) for post in posts)
+        for post in posts:
+            post.is_owned.side_effect = lambda post=post: post.owner is not None
+        contexts = tuple(
+            (index, route, post) for index, (route, post) in enumerate(zip(routes, posts))
+        )
+        post_routes = dict(zip(posts, routes))
+        route_indices = {post: index for index, post in enumerate(posts)}
+        snapshot = (((owner, "square"),), ((None, None),), ((owner, "square"),))
+        unrelated_action = DEFAULT_ACTION_CODEC.encode(PostInteraction(1, PieceShape.TRADER))
+        restoration_action = DEFAULT_ACTION_CODEC.encode(PostInteraction(2, PieceShape.TRADER))
+
+        def classify(*, original_snapshot=snapshot, indices=route_indices, groups=None):
+            if groups is None:
+                groups = ((unrelated_action,), (restoration_action,))
+            return pointless_final_placement_action_groups(
+                ((origin, owner, "square"),),
+                (),
+                post_routes,
+                contexts,
+                groups,
+                restoration_action,
+                snapshot=original_snapshot,
+                post_route_indices=indices,
+            )
+
+        self.assertEqual(
+            classify(),
+            ((restoration_action,), ((unrelated_action,),), "exact_restoration"),
+        )
+        self.assertIsNone(
+            _predicted_pointless_final_placement_type(
+                ((origin, owner, "square"),),
+                (),
+                post_routes,
+                unrelated,
+                "square",
+                snapshot=snapshot,
+                post_route_indices=route_indices,
+            )
+        )
+        self.assertEqual(
+            _predicted_pointless_final_placement_type(
+                ((origin, owner, "square"),),
+                (),
+                post_routes,
+                restored,
+                "square",
+                snapshot=snapshot,
+                post_route_indices=route_indices,
+            ),
+            "exact_restoration",
+        )
+        self.assertEqual(
+            classify(groups=((unrelated_action, restoration_action),)),
+            ((unrelated_action, restoration_action), (), "exact_restoration"),
+        )
+        self.assertEqual(
+            classify(indices=None),
+            ((restoration_action,), ((unrelated_action,), (restoration_action,)), None),
+        )
+        incomplete = {origin: 0, unrelated: 1}
+        with self.assertRaises(KeyError):
+            classify(indices=incomplete)
+
     def test_pointless_final_placement_groups_find_equivalent_land_restoration(self):
         owner = object()
         origin_route = mock.Mock(required_circles=0)
@@ -4167,9 +4239,14 @@ class SelfPlayTrainingTests(unittest.TestCase):
         trial.apply_ai_action(script[-1])
         self.assertTrue(trial.game_end)
 
-        trajectory = self._collect_scripted_reward_trace(
-            game, script, completed=True, evaluation=False
-        )
+        with mock.patch(
+            "training.self_play.pointless_final_placement_action_groups",
+            wraps=pointless_final_placement_action_groups,
+        ) as full_classifier:
+            trajectory = self._collect_scripted_reward_trace(
+                game, script, completed=True, evaluation=False
+            )
+        full_classifier.assert_called_once()
         self.assertEqual(trajectory.spent_action_count, 2)
         self.assertEqual(trajectory.move_action_count, 1)
         self.assertEqual(trajectory.pointless_normal_move_workflows, 1)
@@ -4179,6 +4256,27 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
         self.assertTrue(trajectory.decisions[5].pointless_final_nonpointless_action_groups)
         self.assertEqual(trajectory.move_claim_reward_awarded, 0)
+
+        # The same pickup sequence can end by moving the final piece to a
+        # different route. A restoration existed as a legal alternative, but
+        # the chosen Move is productive and cannot receive an undo lesson.
+        productive_script = (*script[:5], 0)
+        with mock.patch(
+            "training.self_play.pointless_final_placement_action_groups",
+            side_effect=AssertionError("Do not scan alternatives for a non-restorative choice"),
+        ) as full_classifier:
+            productive = self._collect_scripted_reward_trace(
+                game, productive_script, evaluation=False
+            )
+        full_classifier.assert_not_called()
+        self.assertEqual(productive.spent_action_count, 1)
+        self.assertEqual(productive.move_action_count, 1)
+        self.assertEqual(productive.pointless_normal_move_workflows, 0)
+        decision = productive.decisions[-1]
+        self.assertEqual(decision.pointless_final_restorative_action_group, ())
+        self.assertEqual(decision.pointless_final_nonpointless_action_groups, ())
+        self.assertIsNone(decision.pointless_final_placement_type)
+        self.assertEqual(decision.pointless_final_placement_piece_count, 0)
 
     def test_move_focus_counts_distinct_destinations_still_occupied_at_completion(self):
         cases = (
