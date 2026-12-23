@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from game.game_config import GameConfiguration, human_players
 from game.persistence import save_game
 from training.balanced_state_generator import (
+    BRITANNIA_END_TRAINING_SCORE_SPREAD,
+    DEFAULT_PROJECTED_SCORE_SPREAD,
     EAST_WEST_FOCUSES,
     BalancedGenerationRequest,
     BonusMarkerSetup,
@@ -337,6 +339,14 @@ class BalancedCurriculumRunner(CurriculumRunner):
                 player_count=player_count,
                 ending_condition=ending_condition,
                 score_range=maturity.score_range,
+                projected_score_spread=(
+                    BRITANNIA_END_TRAINING_SCORE_SPREAD
+                    if is_training_generation
+                    and map_num == 3
+                    and maturity.name == "end"
+                    and ending_condition is EndingCondition.NEAR_SCORE
+                    else DEFAULT_PROJECTED_SCORE_SPREAD
+                ),
                 strategic_focus=focus,
                 regional_focus=regional,
                 use_mission_cards=use_missions,

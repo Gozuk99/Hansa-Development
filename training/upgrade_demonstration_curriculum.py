@@ -10,6 +10,10 @@ from random import Random
 from pathlib import Path
 
 from game.persistence import save_game
+from training.balanced_state_generator import (
+    BRITANNIA_END_TRAINING_SCORE_SPREAD,
+    DEFAULT_PROJECTED_SCORE_SPREAD,
+)
 from training.balanced_curriculum import (
     BalancedCurriculumRunner,
     _PROFILE_BY_NAME,
@@ -165,6 +169,13 @@ def _generate_scheduled_demonstration(slot, setup_seed, *, allow_fallback):
                     maturity_profile=_PROFILE_BY_NAME[candidate.stage],
                     network_size=candidate.network_size,
                     dual_upgrade=candidate.dual_upgrade,
+                    projected_score_spread=(
+                        BRITANNIA_END_TRAINING_SCORE_SPREAD
+                        if candidate.map_num == 3
+                        and candidate.stage == "end"
+                        and candidate.network_size is None
+                        else DEFAULT_PROJECTED_SCORE_SPREAD
+                    ),
                 )
         except UpgradeDemonstrationUnavailable:
             if index == len(candidates) - 1:

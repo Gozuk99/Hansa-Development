@@ -43,6 +43,8 @@ from training.targeted_state_generator import (
 )
 
 GENERATOR_VERSION = 9
+DEFAULT_PROJECTED_SCORE_SPREAD = 3
+BRITANNIA_END_TRAINING_SCORE_SPREAD = 8
 
 
 class EndingCondition(str, Enum):
@@ -147,6 +149,7 @@ class BalancedGenerationRequest:
     move_continuation_scenario: MoveContinuationScenario | None = None
     move_capacity: int | None = None
     move_held_piece_count: int | None = None
+    projected_score_spread: int = DEFAULT_PROJECTED_SCORE_SPREAD
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,12 @@ def _validate_request(request):
     minimum_score, maximum_score = request.score_range
     if minimum_score < 0 or maximum_score < minimum_score or maximum_score > 19:
         raise ValueError("score_range must be between 0 and 19")
+    spread = request.projected_score_spread
+    if type(spread) is not int or spread not in (
+        DEFAULT_PROJECTED_SCORE_SPREAD,
+        BRITANNIA_END_TRAINING_SCORE_SPREAD,
+    ):
+        raise ValueError("Unsupported projected-score spread")
     if request.bonus_markers_remaining < 0:
         raise ValueError("bonus_markers_remaining cannot be negative")
     if request.completed_cities_below_limit < 1:
@@ -205,6 +214,14 @@ def _validate_request(request):
     minimum_round, maximum_round = request.round_range
     if minimum_round < 1 or maximum_round < minimum_round:
         raise ValueError("round_range must contain positive increasing rounds")
+    if spread != DEFAULT_PROJECTED_SCORE_SPREAD and (
+        request.map_num != 3
+        or request.ending_condition is not EndingCondition.NEAR_SCORE
+        or not request.prepare_ending_condition
+        or request.score_range != (16, 17)
+        or minimum_round < 16
+    ):
+        raise ValueError("Wider projected-score spread requires Britannia End near-score training")
     move_fields = (
         request.move_continuation_scenario,
         request.move_capacity,
@@ -485,7 +502,7 @@ def _set_balanced_near_scores(game, request, prepared_player):
             distance = sum(abs(projected - target) for projected in projected_scores)
             candidates.append((spread, distance, -scores[prepared_index], tuple(scores)))
     spread, _distance, _prepared_score, scores = min(candidates)
-    if spread > 3:
+    if spread > request.projected_score_spread:
         return False
     for player, score in zip(game.players, scores):
         player.score = score
@@ -501,9 +518,13 @@ def _apply_starting_scores(
                 total - player.score for total, player in zip(game.projected_scores(), game.players)
             ]
             target = contributions[game.players.index(prepared_player)] + request.score_range[1]
-            if not _set_balanced_scores(
-                game, target, max_spread=3 if allow_regional_score_spread else 0
-            ):
+            max_spread = (
+                request.projected_score_spread
+                if allow_regional_score_spread
+                or request.projected_score_spread != DEFAULT_PROJECTED_SCORE_SPREAD
+                else 0
+            )
+            if not _set_balanced_scores(game, target, max_spread=max_spread):
                 return False
         else:
             if not _set_balanced_near_scores(game, request, prepared_player):
@@ -830,7 +851,7 @@ def _rebalance_favour_near_markers(game, scores):
 
 def _is_valid_generated_state(game, request):
     scores = game.projected_scores()
-    if max(scores) - min(scores) > 3:
+    if max(scores) - min(scores) > request.projected_score_spread:
         return False
     if not starting_scores_have_valid_sources(game):
         return False
@@ -1048,6 +1069,9 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
             _resolved_bonus_marker_setup(request),
         ),
     }
+    # Opt-in training changes board selection, not default/evaluation asset IDs.
+    if request.projected_score_spread != DEFAULT_PROJECTED_SCORE_SPREAD:
+        identity["projected_score_spread"] = request.projected_score_spread
     # The corrected Britannia scoring changes generated board balancing even
     # for identical seeds. Never overwrite a state ID from the old scoring rules.
     if request.map_num == 3:
