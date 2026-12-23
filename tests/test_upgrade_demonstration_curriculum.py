@@ -3,6 +3,8 @@ from itertools import product
 import json
 import unittest
 
+from tools import run_curriculum_training as cli
+
 from training.upgrade_demonstration_curriculum import (
     DEMONSTRATION_ABILITIES,
     DEMONSTRATION_PROFILE,
@@ -15,6 +17,23 @@ from training.upgrade_demonstration_curriculum import (
 
 
 class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
+    def test_upgrade_demo_command_parses_and_rejects_focused_switch(self):
+        argv = [
+            "--upgrade-demonstration",
+            "--iterations",
+            "500",
+            "--batch",
+            "100",
+            "--disable-evaluation-sleep",
+        ]
+        args = cli.parse_args(argv)
+        self.assertTrue(args.upgrade_demonstration)
+        self.assertFalse(args.focused_curriculum)
+        self.assertEqual((args.iterations, args.batch), (500, 100))
+        self.assertTrue(args.disable_evaluation_sleep)
+        with self.assertRaisesRegex(SystemExit, "Keep upgrade demonstration separate"):
+            cli.main([*argv, "--focused-curriculum"])
+
     def test_one_batch_is_exactly_ninety_percent_and_covers_every_stratum_twice(self):
         slots = [upgrade_demonstration_slot(124, index) for index in range(500)]
         self.assertEqual(slots, [upgrade_demonstration_slot(124, i) for i in range(500)])
