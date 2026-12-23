@@ -151,10 +151,10 @@ class ObservationEncoder:
         self.all_game_state_size = self.FEATURE_SIZE
         self._structural_templates = WeakKeyDictionary()
 
-    def build(self, game) -> AIObservation:
+    def build(self, game, *, public_facts=None) -> AIObservation:
         observer_index = self._observer_index(game)
         legal_actions = game.get_legal_actions()
-        features = self._encode(game, observer_index, legal_actions)
+        features = self._encode(game, observer_index, legal_actions, public_facts=public_facts)
         mask = torch.tensor(DEFAULT_ACTION_CODEC.create_mask(legal_actions), dtype=torch.uint8)
         return AIObservation(features, mask, observer_index)
 
@@ -170,7 +170,7 @@ class ObservationEncoder:
         )
         return self._encode(game, observer_index, legal_actions)
 
-    def _encode(self, game, observer_index, legal_actions):
+    def _encode(self, game, observer_index, legal_actions, *, public_facts=None):
         relative_players = self._relative_players(game, observer_index)
         owner_ids = {player: index + 1 for index, player in enumerate(relative_players)}
         features = list(self._structural_template(game))
@@ -202,7 +202,9 @@ class ObservationEncoder:
             self._route_reward_history_features(game)
         )
         features[self.ROUTE_FACTS_START : self.SEAT_FACTS_START] = route_facts
-        by_seat = dict(zip(game.players, public_seat_facts(game), strict=True))
+        if public_facts is None:
+            public_facts = public_seat_facts(game)
+        by_seat = dict(zip(game.players, public_facts, strict=True))
         seat_facts = [value for player in relative_players for value in by_seat[player]]
         features[self.SEAT_FACTS_START : self.SEAT_FACTS_START + len(seat_facts)] = seat_facts
         features = torch.frombuffer(array("h", features), dtype=torch.int16)
