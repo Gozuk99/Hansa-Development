@@ -146,13 +146,9 @@ def validate_legacy_upgrade_partial(
             or path.suffix != ".hansa"
             or path in seen
         ):
-            raise ValueError(
-                f"Legacy partial starting-state integrity: unexpected path {filename}"
-            )
+            raise ValueError(f"Legacy partial starting-state integrity: unexpected path {filename}")
         if not path.is_file():
-            raise ValueError(
-                f"Legacy partial starting-state integrity: missing file {filename}"
-            )
+            raise ValueError(f"Legacy partial starting-state integrity: missing file {filename}")
         if _file_sha256(path) != digest:
             raise ValueError(
                 f"Legacy partial starting-state integrity: hash mismatch for {filename}"
