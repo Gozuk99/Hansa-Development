@@ -136,17 +136,25 @@ def validate_legacy_upgrade_partial(
     directories = set()
     for filename, digest in sources.items():
         path = Path(filename).resolve()
+        # Ordinary balanced states are stored in scenario/map/player
+        # subdirectories, unlike demonstration and fresh states.
+        relative = path.relative_to(root) if path.is_relative_to(root) else None
         if (
-            path.parent.parent != root
-            or not path.parent.name.startswith(f"batch_{batch}_")
+            relative is None
+            or len(relative.parts) < 2
+            or not relative.parts[0].startswith(f"batch_{batch}_")
             or path.suffix != ".hansa"
             or path in seen
-            or not path.is_file()
-            or _file_sha256(path) != digest
         ):
-            raise ValueError("Legacy partial starting-state integrity verification failed")
+            raise ValueError(f"Legacy partial starting-state integrity: unexpected path {filename}")
+        if not path.is_file():
+            raise ValueError(f"Legacy partial starting-state integrity: missing file {filename}")
+        if _file_sha256(path) != digest:
+            raise ValueError(
+                f"Legacy partial starting-state integrity: hash mismatch for {filename}"
+            )
         seen.add(path)
-        directories.add(path.parent)
+        directories.add(root / relative.parts[0])
     if len(directories) != 1:
         raise ValueError("Legacy partial references more than one training batch directory")
 
