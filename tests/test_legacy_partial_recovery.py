@@ -17,8 +17,13 @@ def recovery(tmp_path):
     root = tmp_path / "states"
     batch = root / "batch_60_old"
     batch.mkdir(parents=True)
-    paths = [batch / f"state-{i}.hansa" for i in range(3)]
+    paths = [
+        batch / "upgrade-demo-0.hansa",
+        batch / "early" / "map_2" / "5_players" / "state-1.hansa",
+        batch / "near_score" / "map_3" / "4_players" / "state-2.hansa",
+    ]
     for i, path in enumerate(paths):
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(i))
     backups = tmp_path / "backups"
     anchor = backups / "batch_0059"
@@ -135,6 +140,42 @@ class LegacyPartialRecoveryTests(unittest.TestCase):
             trainer, _, validate = fixture
             Path(next(iter(trainer.source_state_sha256))).write_text("changed")
             with self.assertRaisesRegex(ValueError, "integrity"):
+                validate()
+
+    def test_missing_nested_state_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory, recovery(Path(directory)) as fixture:
+            trainer, _, validate = fixture
+            Path(list(trainer.source_state_sha256)[1]).unlink()
+            with self.assertRaisesRegex(ValueError, "missing file"):
+                validate()
+
+    def test_outside_root_and_wrong_batch_are_rejected(self):
+        for relative in ("outside/batch_60_old/state.hansa", "states/batch_61_old/state.hansa"):
+            with (
+                self.subTest(relative=relative),
+                tempfile.TemporaryDirectory() as directory,
+                recovery(Path(directory)) as fixture,
+            ):
+                trainer, _, validate = fixture
+                old = next(iter(trainer.source_state_sha256))
+                digest = trainer.source_state_sha256.pop(old)
+                new = Path(directory) / relative
+                new.parent.mkdir(parents=True)
+                new.write_bytes(Path(old).read_bytes())
+                trainer.source_state_sha256[str(new)] = digest
+                with self.assertRaisesRegex(ValueError, "unexpected path"):
+                    validate()
+
+    def test_different_directories_for_same_batch_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory, recovery(Path(directory)) as fixture:
+            trainer, kwargs, validate = fixture
+            old = next(iter(trainer.source_state_sha256))
+            digest = trainer.source_state_sha256.pop(old)
+            new = kwargs["temporary_directory"] / "batch_60_other" / "state.hansa"
+            new.parent.mkdir()
+            new.write_bytes(Path(old).read_bytes())
+            trainer.source_state_sha256[str(new)] = digest
+            with self.assertRaisesRegex(ValueError, "more than one"):
                 validate()
 
     def test_nonfinite_training_state_is_rejected(self):
