@@ -1857,9 +1857,11 @@ class CurriculumTrainingTests(unittest.TestCase):
                 runner.run()
 
             for index, maturity in enumerate(maturities, 1):
-                label = f"[Batch 1/1] Training game {index:>2}/10 [{maturity.title():<5}]"
+                label = f"[Batch 1/1] Training {maturity.title():<5} {index:>2}/10"
                 self.assertIn(f"{label}...", messages)
-                self.assertTrue(any(message.startswith(f"{label}: normal;") for message in messages))
+                self.assertTrue(
+                    any(message.startswith(f"{label}: normal;") for message in messages)
+                )
 
     def test_one_iteration_trains_evaluates_checkpoints_and_logs_csv(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1905,7 +1907,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertNotEqual(rows[0]["generation_seconds"], "")
             self.assertNotEqual(rows[0]["learning_seconds"], "")
             prefix = "[Batch 1/1] "
-            self.assertIn(f"{prefix}Training game 1/1 [End  ]...", messages)
+            self.assertIn(f"{prefix}Training End   1/1...", messages)
             self.assertIn(
                 f"{prefix}Starting stage 'mixed_end_game': 1 training games and 1 evaluation game(s)",
                 messages,
@@ -1918,7 +1920,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertTrue(
                 any(
-                    "Training game 1/1 [End  ]: normal; 1 interactions; 5 paid actions;" in message
+                    "Training End   1/1: normal; 1 interactions; 5 paid actions;" in message
                     for message in messages
                 )
             )
@@ -2346,7 +2348,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(runner.generated_seeds, [125, 10000])
             self.assertTrue(
                 any(
-                    "Training game 1/1 [End  ] (retry 1: generation constraints:" in message
+                    "Training End   1/1 (retry 1: generation constraints:" in message
                     for message in messages
                 )
             )
