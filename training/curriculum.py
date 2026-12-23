@@ -222,6 +222,10 @@ CSV_FIELDS = (
     "turn_count",
     "total_training_decisions",
     "sampled_training_decisions",
+    "upgrade_demonstration_target_decisions",
+    "upgrade_demonstration_compared_samples",
+    "upgrade_demonstration_loss",
+    "upgrade_demonstration_rankings",
     "move_action_count",
     "spent_action_count",
     "pointless_move_workflows",
@@ -458,6 +462,9 @@ class StateDescriptor:
     bonus_marker_supply_mode: str | None = None
     bonus_marker_draw_supply: tuple[str, ...] = ()
     starting_bonus_marker_routes: tuple[tuple[str, str, str], ...] = ()
+    upgrade_demonstration_actions: tuple[tuple[int, int, bool], ...] = ()
+    upgrade_demonstration_goal: tuple[int, str, int, int] | None = None
+    upgrade_demonstration_secondary: tuple[str, int, int] | None = None
 
     @property
     def action_seed(self):
@@ -1272,6 +1279,36 @@ class CurriculumRunner:
         else:
             run = f"evaluation_{descriptor.evaluation_set or 'mid_late_end'}"
             scenario = "" if descriptor.evaluation_set == "fresh" else scenario_label
+        demonstration_rankings = None
+        if is_training and descriptor.upgrade_demonstration_actions:
+            rankings = [
+                asdict(decision.upgrade_demonstration_ranking)
+                for decision in trajectory.decisions
+                if decision.upgrade_demonstration_ranking is not None
+            ]
+            if descriptor.upgrade_demonstration_secondary is not None and rankings:
+                _, _, secondary_index = descriptor.upgrade_demonstration_secondary
+                goal = rankings[-1]
+                # Only an actual same-player, same-turn next AI decision with the
+                # second upgrade still legal counts as an opportunity.
+                following = next(
+                    (
+                        d
+                        for d in trajectory.decisions
+                        if not d.upgrade_demonstration and not d.scripted_filler
+                    ),
+                    None,
+                )
+                chosen_next = None
+                if (
+                    following is not None
+                    and following.acting_player_index + 1 == goal["actor"]
+                    and following.game_turn_number == goal["turn"]
+                    and bool(following.legal_action_mask[secondary_index])
+                ):
+                    chosen_next = following.action_index == secondary_index
+                goal["planned_secondary_chosen_next"] = chosen_next
+            demonstration_rankings = json.dumps(rankings, separators=(",", ":"), allow_nan=False)
         row = {
             "game#": game_number,
             "batch#": self.report_batch_number,
@@ -1316,6 +1353,22 @@ class CurriculumRunner:
             "sampled_training_decisions": (
                 training_sample_coverage.sampled_decisions if training_sample_coverage else None
             ),
+            "upgrade_demonstration_target_decisions": (
+                self.trainer.progress.last_upgrade_demonstration_target_decisions
+                if is_training and descriptor.upgrade_demonstration_actions
+                else None
+            ),
+            "upgrade_demonstration_compared_samples": (
+                self.trainer.progress.last_upgrade_demonstration_samples
+                if is_training and descriptor.upgrade_demonstration_actions
+                else None
+            ),
+            "upgrade_demonstration_loss": (
+                self.trainer.progress.last_upgrade_demonstration_loss
+                if is_training and descriptor.upgrade_demonstration_actions
+                else None
+            ),
+            "upgrade_demonstration_rankings": demonstration_rankings,
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),
@@ -1753,7 +1806,22 @@ class CurriculumRunner:
                             stage, descriptor, retry_count, "training"
                         ),
                         zero_epsilon=(training_exploration_mode == ZERO_EPSILON_EXPLORATION_MODE),
-                        restrict_fresh_opening=descriptor.scenario == "fresh",
+                        restrict_fresh_opening=(
+                            descriptor.scenario == "fresh"
+                            or bool(
+                                descriptor.upgrade_demonstration_actions
+                                and (descriptor.scenario or "").startswith("fresh+upgrade_demo_")
+                            )
+                        ),
+                        **(
+                            {
+                                "upgrade_demonstration_actions": descriptor.upgrade_demonstration_actions,
+                                "upgrade_demonstration_goal": descriptor.upgrade_demonstration_goal,
+                                "upgrade_demonstration_secondary": descriptor.upgrade_demonstration_secondary,
+                            }
+                            if descriptor.upgrade_demonstration_actions
+                            else {}
+                        ),
                         **(
                             {"opening_upgrade_bonus": self.config.opening_upgrade_bonus}
                             if self.config.opening_upgrade_bonus and descriptor.scenario == "fresh"

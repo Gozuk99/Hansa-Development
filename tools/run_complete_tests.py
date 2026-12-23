@@ -24,6 +24,7 @@ TARGET_MODULES = frozenset(
         "test_prepare_evaluation_holdout",
         "test_report_endgame_conversion",
         "test_tactical_finish",
+        "test_upgrade_demonstrations",
     )
 )
 

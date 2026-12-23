@@ -375,6 +375,20 @@ use a verified completed compatible backup instead. Do not combine this profile 
 opening-preference, opening-upgrade or avoidable-Move-undo experiments.
 Change `--batch` to adjust the number of 500-game training and evaluation cycles.
 
+## Upgrade demonstration training
+
+From a verified completed checkpoint, use the same trainer and model:
+
+```powershell
+python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500 --batch 100 --disable-evaluation-sleep
+```
+
+Each 500-game batch has 450 randomized Actions, Bank, Book, Privilege or Keys demonstrations and 50 ordinary games. Demonstrations begin at genuine fresh, early, mid, late or end positions. They prove a legal Place, Move or Displace sequence followed by the intended upgrade; then the AI plays the remaining game normally. A smaller set of developed positions offers two different legal upgrades; the first is demonstrated and the other is available for autonomous choice. Both choices' original rankings are recorded. Only completed games update the model. The learner's scripted decisions receive a relative preference lesson against unrelated choices, not other valid upgrade routes or invented game rewards; other scripted players are context only. All actual game rewards and the ordinary AI-played suffix are unchanged. The held-out evaluation games are unforced.
+
+Keys examples target networks of two or three offices in fresh/early starts and a bell-shaped range of two to seven in later starts. Actual office ownership, connectivity, regional access and maritime shapes are validated. The CSV records each taught step's original rank, Q estimate and Top-K eligibility; a batch summary compares matched groups with the previous completed batch (baseline, improved, unchanged or mixed, or worse). It measures learning the demonstrated decisions, not a guarantee of better play. One-choice steps do not count toward ranking improvement.
+
+The existing checkpoint, playable model and matching results CSV are retained. Do not combine this option with focused, mixed, opening or undo experiments. A missing CSV follows the ordinary completed-checkpoint workflow. To return to the ordinary curriculum, omit the option after a completed batch.
+
 ## Practice from saved positions
 
 See [Save Game and Load Saved Game](../README.md#run-the-interactive-game)

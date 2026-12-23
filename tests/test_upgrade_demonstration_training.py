@@ -1,0 +1,607 @@
+from copy import deepcopy
+from dataclasses import asdict, replace
+import json
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+import torch
+
+from ai.ai_model import HansaNNOutput, device
+from ai.observation_encoder import ObservationEncoder
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_groups import action_phase_selection_groups, post_contexts_by_slot
+from game.action_schema import ACTION_SPACE_SIZE
+from game.game_runner import select_progress_action
+from game.structured_actions import IncomeInteraction, PostInteraction, RouteInteraction
+from tests import test_curriculum_training as curriculum_fixtures
+from tests.test_self_play_training import TinyDualHead, tiny_training_decisions
+from training.curriculum import StateDescriptor
+from training.self_play import (
+    ActionSelection,
+    IncompleteGameError,
+    PolicyTier,
+    SelfPlayTrainer,
+    TrainingConfig,
+    TrainingRunError,
+    UpgradeClaimRanking,
+    UpgradeDemonstrationRanking,
+    _upgrade_demonstration_alternatives,
+    _upgrade_demonstration_ranking,
+    training_action_mask,
+    upgrade_demonstration_preference_loss,
+)
+from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+
+class UpgradeDemonstrationTrainingTests(unittest.TestCase):
+    def demo(self, sample, *, alternatives=((1,),)):
+        return replace(
+            sample,
+            action_index=0,
+            equivalent_action_indices=(0, 2),
+            reward_to_go=-500.0,
+            local_training_target=-500.0,
+            upgrade_demonstration=True,
+            upgrade_demonstration_alternative_groups=alternatives,
+        )
+
+    def trainer(self):
+        model = TinyDualHead().to(device)
+        for parameter in model.parameters():
+            torch.nn.init.zeros_(parameter)
+        return SelfPlayTrainer(model=model, config=TrainingConfig(seed=124))
+
+    def test_preference_teaches_selected_aliases_without_downrating_unplayed_alternative(self):
+        sample = self.demo(tiny_training_decisions(1)[0])
+        q = torch.tensor([0.0, 2.0, 0.0], requires_grad=True)
+        loss = upgrade_demonstration_preference_loss(q, sample)
+        self.assertAlmostEqual(loss.item(), 3.0)
+        loss.backward()
+        self.assertTrue(torch.equal(q.grad, torch.tensor([-0.5, 0.0, -0.5])))
+        self.assertEqual(sample.reward_to_go, -500.0)
+        self.assertEqual(sample.local_training_target, -500.0)
+        sample = self.demo(sample, alternatives=())
+        q = torch.tensor([0.0, 2.0, 0.0], requires_grad=True)
+        loss = upgrade_demonstration_preference_loss(q, sample)
+        self.assertEqual(loss.item(), 0.0)
+        loss.backward()
+        self.assertTrue(torch.equal(q.grad, torch.zeros_like(q)))
+
+    def test_complete_episode_teaches_eligible_prefix_and_only_trains_ordinary_suffix(self):
+        first, no_alternative, filler, normal1, normal2 = tiny_training_decisions(5)
+        first = self.demo(first)
+        no_alternative = self.demo(no_alternative, alternatives=())
+        filler = replace(filler, scripted_filler=True)
+        trainer = self.trainer()
+        episode = mock.Mock(
+            completed=True, decisions=(first, no_alternative, filler, normal1, normal2)
+        )
+        with (
+            mock.patch.object(
+                trainer,
+                "_optimize_upgrade_demonstration",
+                wraps=trainer._optimize_upgrade_demonstration,
+            ) as teach,
+            mock.patch.object(
+                trainer, "_optimize_effective_batch", wraps=trainer._optimize_effective_batch
+            ) as ordinary,
+        ):
+            trainer.update_model((episode,), curriculum_maturities=("mid",))
+        teach.assert_called_once()
+        (eligible,) = teach.call_args.args
+        self.assertEqual(len(eligible), 1)
+        self.assertIs(eligible[0], first)
+        trained = [sample for call in ordinary.call_args_list for sample in call.args[0]]
+        self.assertCountEqual(map(id, trained), (id(normal1), id(normal2)))
+        self.assertEqual(trainer.progress.last_upgrade_demonstration_target_decisions, 2)
+        self.assertEqual(trainer.progress.last_upgrade_demonstration_samples, 1)
+        self.assertEqual(trainer.progress.upgrade_demonstration_updates, 1)
+        self.assertEqual(first.reward_to_go, -500.0)
+
+    def test_satisfied_preference_does_not_step_optimizer_with_momentum(self):
+        trainer = self.trainer()
+        sample = self.demo(tiny_training_decisions(1)[0])
+        _, first_step = trainer._optimize_upgrade_demonstration((sample,))
+        self.assertTrue(first_step)
+        with torch.no_grad():
+            trainer.model.q_head.bias[0] = 5.0
+            trainer.model.q_head.bias[2] = 5.0
+        before = tuple(p.detach().clone() for p in trainer.model.parameters())
+        with mock.patch.object(trainer.optimizer, "step", wraps=trainer.optimizer.step) as step:
+            loss, did_step = trainer._optimize_upgrade_demonstration((sample,))
+        step.assert_not_called()
+        self.assertFalse(did_step)
+        self.assertEqual(loss, 0.0)
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(before, trainer.model.parameters())))
+
+    def test_incomplete_or_demo_only_episode_cannot_update_any_weights(self):
+        first, normal = tiny_training_decisions(2)
+        first = self.demo(first)
+        for completed, decisions in ((False, (first, normal)), (True, (first,))):
+            with self.subTest(completed=completed):
+                trainer = self.trainer()
+                before = tuple(p.detach().clone() for p in trainer.model.parameters())
+                with mock.patch.object(
+                    trainer.optimizer, "step", wraps=trainer.optimizer.step
+                ) as step:
+                    with self.assertRaises(TrainingRunError):
+                        trainer.update_model((mock.Mock(completed=completed, decisions=decisions),))
+                step.assert_not_called()
+                self.assertTrue(
+                    all(torch.equal(a, b) for a, b in zip(before, trainer.model.parameters()))
+                )
+
+
+class UpgradeDemonstrationCollectorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
+
+    def collect(
+        self,
+        *,
+        actions=None,
+        goal=None,
+        evaluation=False,
+        max_actions=2000,
+        demo=None,
+        first_autonomous=None,
+    ):
+        demo = self.demo if demo is None else demo
+        game = deepcopy(demo.start_game)
+        trainer = SelfPlayTrainer(
+            model=TinyDualHead(),
+            config=TrainingConfig(max_actions=max_actions, disable_move_action=False, seed=124),
+        )
+        rng = Random(124)
+        autonomous = []
+        rankings = []
+        scores = torch.arange(ACTION_SPACE_SIZE, dtype=torch.float32).unsqueeze(0)
+
+        def choose(values, legal_indices, tier, equivalent_groups=None, semantic_q_scores=None):
+            legal = tuple(int(i) for i in legal_indices)
+            groups = tuple((i,) for i in legal) if equivalent_groups is None else equivalent_groups
+            values_by_group = (
+                trainer._group_mean_scores(values, groups)
+                if semantic_q_scores is None
+                else tuple(semantic_q_scores)
+            )
+            if first_autonomous is not None and len(autonomous) == len(demo.collector_actions):
+                self.assertIn(first_autonomous, legal)
+                index = first_autonomous
+            else:
+                index = select_progress_action(game, legal, rng)
+            selected = next(pos for pos, group in enumerate(groups) if index in group)
+            autonomous.append(index)
+            rankings.append((groups, values_by_group, tier.top_k))
+            return ActionSelection(
+                index,
+                False,
+                trainer._model_rank(values_by_group, selected),
+                len(groups),
+                groups[selected],
+                values_by_group,
+            )
+
+        with (
+            mock.patch("training.self_play.load_game", return_value=game),
+            mock.patch.object(
+                trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
+            ),
+            mock.patch.object(trainer, "_select_action", side_effect=choose),
+            mock.patch.object(trainer.optimizer, "step") as update,
+        ):
+            result = trainer.collect_game(
+                "unused",
+                evaluation=evaluation,
+                capture_action_limit=True,
+                restrict_fresh_opening=True,
+                upgrade_demonstration_actions=demo.collector_actions
+                if actions is None
+                else actions,
+                upgrade_demonstration_goal=(
+                    (demo.actor_index, demo.ability, demo.track_before, demo.track_after)
+                    if goal is None
+                    else goal
+                ),
+                upgrade_demonstration_secondary=(
+                    (demo.secondary_ability, demo.secondary_route_slot, demo.secondary_action_index)
+                    if demo.secondary_action_index is not None
+                    else None
+                ),
+            )
+        update.assert_not_called()
+        return result, autonomous, rankings
+
+    def test_teacher_prefix_then_legal_autonomous_suffix_finishes_game(self):
+        result, choices, rankings = self.collect()
+        prefix = self.demo.collector_actions
+        length = len(prefix)
+        self.assertTrue(result.completed, result.completion_reason)
+        self.assertEqual(result.action_trace[:length], self.demo.action_trace)
+        self.assertGreater(len(result.action_trace), length)
+        suffix_length = len(result.action_trace) - length
+        self.assertEqual(result.action_trace[length:], tuple(choices[-suffix_length:]))
+        for step, (decision, (actor, index, teach)) in enumerate(zip(result.decisions, prefix)):
+            self.assertEqual((decision.acting_player_index, decision.action_index), (actor, index))
+            self.assertIs(decision.upgrade_demonstration, teach)
+            self.assertIs(decision.scripted_filler, not teach)
+            ranking = decision.upgrade_demonstration_ranking
+            if not teach:
+                self.assertFalse(decision.upgrade_demonstration_alternative_groups)
+                self.assertIsNone(ranking)
+                continue
+            self.assertIsNotNone(ranking)
+            groups, values, top_k = rankings[step]
+            group_position = next(i for i, group in enumerate(groups) if index in group)
+            actual = values[group_position]
+            expected_rank = sum(value > actual for value in values)
+            expected_rank += 1 + sum(value == actual for value in values[:group_position])
+            self.assertEqual(
+                (ranking.step, ranking.actor, ranking.action_index), (step + 1, actor + 1, index)
+            )
+            self.assertEqual(ranking.model_rank, expected_rank)
+            self.assertEqual(ranking.model_rank, decision.model_rank)
+            self.assertEqual(ranking.is_goal_claim, step + 1 == length)
+            self.assertAlmostEqual(ranking.chosen_q, actual)
+            effective_k = min(top_k or len(groups), len(groups))
+            self.assertEqual(ranking.legal_group_count, len(groups))
+            self.assertEqual(ranking.effective_top_k, effective_k)
+            self.assertEqual(ranking.top_k_eligible, expected_rank <= effective_k)
+            alternatives = [value for i, value in enumerate(values) if i != group_position]
+            if alternatives:
+                self.assertAlmostEqual(ranking.best_alternative_q, max(alternatives))
+                self.assertAlmostEqual(ranking.q_gap, actual - max(alternatives))
+            else:
+                self.assertIsNone(ranking.best_alternative_q)
+                self.assertIsNone(ranking.q_gap)
+        self.assertTrue(
+            any(
+                d.upgrade_demonstration_ranking is not None
+                and d.upgrade_demonstration_ranking.model_rank > 1
+                for d in result.decisions[:length]
+            ),
+            "Scripted teaching must not pretend the model ranked every move first",
+        )
+        self.assertTrue(
+            all(
+                not d.upgrade_demonstration
+                and not d.scripted_filler
+                and d.upgrade_demonstration_ranking is None
+                for d in result.decisions[length:]
+            )
+        )
+
+    def test_dual_claim_ranking_keeps_second_upgrade_visible_but_autonomous(self):
+        demo = generate_upgrade_demonstration(
+            1, 3, 124, "mid", "Actions", "place", dual_upgrade=True
+        )
+        result, choices, rankings = self.collect(
+            demo=demo, first_autonomous=demo.secondary_action_index
+        )
+        length = len(demo.collector_actions)
+        self.assertTrue(result.completed, result.completion_reason)
+        self.assertEqual(result.action_trace[:length], demo.action_trace)
+        self.assertNotIn(demo.secondary_action_index, demo.action_trace)
+        self.assertEqual(result.action_trace[length], demo.secondary_action_index)
+        self.assertEqual(choices[length], demo.secondary_action_index)
+        teacher = result.decisions[length - 1]
+        ranking = teacher.upgrade_demonstration_ranking
+        self.assertTrue(ranking.is_goal_claim)
+        planned = [claim for claim in ranking.other_upgrade_claims if claim.is_planned_secondary]
+        self.assertEqual(len(planned), 1)
+        alternative = planned[0]
+        self.assertEqual(alternative.action_index, demo.secondary_action_index)
+        self.assertEqual(alternative.ability.lower(), demo.secondary_ability.lower())
+        self.assertEqual(
+            tuple(alternative.route),
+            tuple(
+                c.name
+                for c in demo.start_game.selected_map.routes[demo.secondary_route_slot].cities
+            ),
+        )
+        groups, scores, top_k = rankings[length - 1]
+        position = next(i for i, group in enumerate(groups) if demo.secondary_action_index in group)
+        secondary_q = scores[position]
+        secondary_rank = 1 + sum(s > secondary_q for s in scores)
+        secondary_rank += sum(s == secondary_q for s in scores[:position])
+        self.assertEqual(alternative.model_rank, secondary_rank)
+        self.assertAlmostEqual(alternative.q, secondary_q)
+        self.assertAlmostEqual(alternative.q_gap_from_goal, secondary_q - ranking.chosen_q)
+        self.assertEqual(alternative.ranked_above_goal, secondary_rank < ranking.model_rank)
+        self.assertEqual(
+            alternative.top_k_eligible, secondary_rank <= min(top_k or len(groups), len(groups))
+        )
+        self.assertNotIn(groups[position], teacher.upgrade_demonstration_alternative_groups)
+        next_decision = result.decisions[length]
+        self.assertEqual(next_decision.action_index, demo.secondary_action_index)
+        self.assertEqual(next_decision.acting_player_index, demo.actor_index)
+        self.assertEqual(next_decision.game_turn_number, teacher.game_turn_number)
+        self.assertFalse(next_decision.upgrade_demonstration)
+        self.assertFalse(next_decision.scripted_filler)
+        self.assertIsNone(next_decision.upgrade_demonstration_ranking)
+
+    def test_teacher_cannot_enter_evaluation_or_play_wrong_actor_or_illegal_index(self):
+        with self.assertRaisesRegex(ValueError, "ordinary training game"):
+            self.collect(evaluation=True)
+        first_actor, first_index, first_teach = self.demo.collector_actions[0]
+        rest = self.demo.collector_actions[1:]
+        with self.assertRaises(IncompleteGameError):
+            self.collect(actions=(((first_actor + 1) % 3, first_index, False), *rest))
+        with self.assertRaises(IncompleteGameError):
+            self.collect(actions=((first_actor, -1, first_teach), *rest))
+        with self.assertRaises(IncompleteGameError):
+            demo = self.demo
+            self.collect(
+                goal=(demo.actor_index, demo.ability, demo.track_before + 1, demo.track_after + 1)
+            )
+
+    def test_incomplete_prefix_never_produces_training_decisions(self):
+        result, _, _ = self.collect(max_actions=len(self.demo.collector_actions) - 1)
+        self.assertFalse(result.completed)
+        self.assertEqual(result.completion_reason, "action_limit")
+        self.assertEqual(result.decisions, ())
+
+
+class UpgradeRankingCSVTests(unittest.TestCase):
+    def test_only_taught_training_prefix_is_serialized_and_evaluation_is_blank(self):
+        ranking = UpgradeDemonstrationRanking(
+            step=2,
+            turn=3,
+            actor=1,
+            phase="actions",
+            action_category="place",
+            action_index=7,
+            tier=1,
+            model_rank=3,
+            legal_group_count=4,
+            top_k=2,
+            effective_top_k=2,
+            top_k_eligible=False,
+            chosen_q=1.5,
+            best_alternative_q=4.0,
+            q_gap=-2.5,
+            is_goal_claim=True,
+        )
+        filler, taught, ordinary = tiny_training_decisions(3)
+        trajectory = curriculum_fixtures.completed_trajectory()
+        trajectory.decisions = (
+            replace(filler, scripted_filler=True),
+            replace(taught, upgrade_demonstration=True, upgrade_demonstration_ranking=ranking),
+            ordinary,
+        )
+        descriptor = StateDescriptor(
+            curriculum_fixtures.VALIDATION_STATE,
+            None,
+            1,
+            3,
+            124,
+            "mid+upgrade_demo_actions_place",
+            upgrade_demonstration_actions=((1, 0, False), (0, 7, True)),
+            upgrade_demonstration_goal=(0, "Actions", 0, 1),
+        )
+        with TemporaryDirectory() as folder:
+            runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
+            stage = runner.config.stages[0]
+            row = runner._trajectory_row(trajectory, descriptor, stage, "training", 0, None, 1)
+            self.assertEqual(
+                json.loads(row["upgrade_demonstration_rankings"]),
+                json.loads(json.dumps([asdict(ranking)])),
+            )
+            ordinary_descriptor = replace(
+                descriptor,
+                scenario="mid",
+                upgrade_demonstration_actions=(),
+                upgrade_demonstration_goal=None,
+            )
+            row = runner._trajectory_row(
+                trajectory, ordinary_descriptor, stage, "training", 0, None, 1
+            )
+            self.assertIsNone(row["upgrade_demonstration_rankings"])
+            row = runner._trajectory_row(trajectory, descriptor, stage, "evaluation", 0, None, 1)
+            self.assertIsNone(row["upgrade_demonstration_rankings"])
+
+    def test_dual_csv_records_only_the_eligible_next_same_turn_autonomous_choice(self):
+        secondary = UpgradeClaimRanking(
+            ability="Bank",
+            route=("A", "B"),
+            action_index=2,
+            model_rank=1,
+            q=4.0,
+            q_gap_from_goal=2.5,
+            ranked_above_goal=True,
+            top_k_eligible=True,
+            is_planned_secondary=True,
+        )
+        ranking = UpgradeDemonstrationRanking(
+            step=2,
+            turn=3,
+            actor=1,
+            phase="actions",
+            action_category="claim",
+            action_index=7,
+            tier=1,
+            model_rank=3,
+            legal_group_count=4,
+            top_k=2,
+            effective_top_k=2,
+            top_k_eligible=False,
+            chosen_q=1.5,
+            best_alternative_q=4.0,
+            q_gap=-2.5,
+            is_goal_claim=True,
+            other_upgrade_claims=(secondary,),
+        )
+        filler, taught, ordinary = tiny_training_decisions(3)
+        trajectory = curriculum_fixtures.completed_trajectory()
+        descriptor = StateDescriptor(
+            curriculum_fixtures.VALIDATION_STATE,
+            None,
+            1,
+            3,
+            124,
+            "mid+upgrade_demo_actions_place_dual_bank",
+            upgrade_demonstration_actions=((1, 0, False), (0, 7, True)),
+            upgrade_demonstration_goal=(0, "Actions", 0, 1),
+            upgrade_demonstration_secondary=("Bank", 1, 2),
+        )
+        with TemporaryDirectory() as folder:
+            runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
+            stage = runner.config.stages[0]
+            for action, actor, turn, legal, expected in (
+                (2, 0, 3, True, True),
+                (1, 0, 3, True, False),
+                (1, 0, 3, False, None),
+                (2, 0, 4, True, None),
+                (2, 1, 3, True, None),
+            ):
+                with self.subTest(action=action, actor=actor, turn=turn, legal=legal):
+                    mask = ordinary.legal_action_mask.clone()
+                    mask[2] = legal
+                    trajectory.decisions = (
+                        replace(filler, scripted_filler=True),
+                        replace(
+                            taught,
+                            upgrade_demonstration=True,
+                            upgrade_demonstration_ranking=ranking,
+                        ),
+                        replace(
+                            ordinary,
+                            action_index=action,
+                            acting_player_index=actor,
+                            game_turn_number=turn,
+                            legal_action_mask=mask,
+                        ),
+                    )
+                    row = runner._trajectory_row(
+                        trajectory, descriptor, stage, "training", 0, None, 1
+                    )
+                    (goal,) = json.loads(row["upgrade_demonstration_rankings"])
+                    self.assertIs(goal["planned_secondary_chosen_next"], expected)
+                    self.assertEqual(
+                        goal["other_upgrade_claims"], json.loads(json.dumps([asdict(secondary)]))
+                    )
+
+
+class UpgradeDemonstrationAlternativeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.examples = (
+            generate_upgrade_demonstration(1, 3, 127, "fresh", "Privilege", "place"),
+            generate_upgrade_demonstration(1, 3, 128, "fresh", "Actions", "place"),
+        )
+
+    @staticmethod
+    def decision_state(demo, *, final=False):
+        game = deepcopy(demo.start_game)
+        step = (
+            len(demo.collector_actions) - 1
+            if final
+            else next(i for i, (_, _, teach) in enumerate(demo.collector_actions) if teach)
+        )
+        for _, index, _ in demo.collector_actions[:step]:
+            game.apply_ai_action(index)
+        actor, selected, teach = demo.collector_actions[step]
+        if not teach:
+            raise AssertionError("Expected an actual demonstration interaction")
+        observation = ObservationEncoder().build(game)
+        contexts = post_contexts_by_slot(game)
+        mask = training_action_mask(
+            game,
+            disable_move_action=False,
+            base_mask=observation.legal_action_mask,
+            post_contexts=contexts,
+            restrict_fresh_opening=True,
+        )
+        legal = tuple(mask.nonzero(as_tuple=False).flatten().tolist())
+        groups = action_phase_selection_groups(game, legal, contexts) or tuple(
+            (index,) for index in legal
+        )
+        position = next(i for i, group in enumerate(groups) if selected in group)
+        return game, observation, mask, groups, position, actor, selected
+
+    def test_identical_fresh_states_do_not_rank_one_valid_upgrade_lesson_against_the_other(self):
+        first, second = self.examples
+        state_a, state_b = map(self.decision_state, self.examples)
+        game_a, observation_a, mask_a, groups_a, i_a, actor_a, index_a = state_a
+        game_b, observation_b, mask_b, groups_b, i_b, actor_b, index_b = state_b
+        self.assertEqual(observation_a.features.numel(), 4869)
+        self.assertTrue(torch.equal(observation_a.features, observation_b.features))
+        self.assertTrue(torch.equal(mask_a, mask_b))
+        self.assertEqual(groups_a, groups_b)
+        self.assertEqual((actor_a, actor_b), (0, 0))
+        self.assertEqual(groups_a[i_a], (42, 43, 44))
+        self.assertEqual(groups_b[i_b], (98, 99, 100))
+
+        alternatives_a = _upgrade_demonstration_alternatives(
+            game_a, groups_a, i_a, first.route_slot
+        )
+        alternatives_b = _upgrade_demonstration_alternatives(
+            game_b, groups_b, i_b, second.route_slot
+        )
+        self.assertTrue(alternatives_a)
+        self.assertTrue(alternatives_b)
+        self.assertNotIn(groups_b[i_b], alternatives_a)
+        self.assertNotIn(groups_a[i_a], alternatives_b)
+
+        # Both valuable choices can be preferred to unproductive alternatives
+        # without forcing mutually contradictory rankings on one observation.
+        q_values = torch.zeros(ACTION_SPACE_SIZE)
+        q_values[list(groups_a[i_a])] = 5.0
+        q_values[list(groups_b[i_b])] = 5.0
+        for observation, mask, selected, aliases, alternatives in (
+            (observation_a, mask_a, index_a, groups_a[i_a], alternatives_a),
+            (observation_b, mask_b, index_b, groups_b[i_b], alternatives_b),
+        ):
+            sample = replace(
+                tiny_training_decisions(1)[0],
+                observation=observation.features,
+                legal_action_mask=mask,
+                action_index=selected,
+                equivalent_action_indices=aliases,
+                upgrade_demonstration=True,
+                upgrade_demonstration_alternative_groups=alternatives,
+            )
+            self.assertEqual(upgrade_demonstration_preference_loss(q_values, sample).item(), 0.0)
+
+        # Diagnostic ranks still compare against ALL legal choices, even if
+        # a legitimate competing upgrade route is excluded from supervision.
+        grouped_scores = [0.0] * len(groups_a)
+        grouped_scores[i_a], grouped_scores[i_b] = 1.0, 5.0
+        selection = ActionSelection(
+            index_a, False, 2, len(groups_a), groups_a[i_a], tuple(grouped_scores)
+        )
+        ranking = _upgrade_demonstration_ranking(
+            game_a, 1, actor_a, PolicyTier(1, 2, 0.0), selection, i_a
+        )
+        self.assertEqual(ranking.legal_group_count, len(groups_a))
+        self.assertEqual(ranking.model_rank, 2)
+        self.assertEqual(ranking.chosen_q, 1.0)
+        self.assertEqual(ranking.best_alternative_q, 5.0)
+        self.assertEqual(ranking.q_gap, -4.0)
+        self.assertTrue(ranking.top_k_eligible)
+
+    def test_final_goal_claim_can_still_compare_against_ordinary_nonclaim_choices(self):
+        for demo in self.examples:
+            with self.subTest(ability=demo.ability):
+                game, _, _, groups, position, _, selected = self.decision_state(demo, final=True)
+                self.assertIsInstance(DEFAULT_ACTION_CODEC.decode(selected), RouteInteraction)
+                alternatives = _upgrade_demonstration_alternatives(
+                    game, groups, position, demo.route_slot, goal_claim=True
+                )
+                self.assertTrue(alternatives)
+                self.assertTrue(
+                    all(
+                        isinstance(
+                            DEFAULT_ACTION_CODEC.decode(index), (PostInteraction, IncomeInteraction)
+                        )
+                        for group in alternatives
+                        for index in group
+                    )
+                )
+                self.assertNotIn(groups[position], alternatives)
