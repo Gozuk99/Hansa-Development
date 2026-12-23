@@ -13,6 +13,16 @@ from tools.review_evaluation import summarize_failure
 
 
 class FailureSummaryTests(unittest.TestCase):
+    def test_retry_group_without_action_trace_is_not_a_replayable_failure(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "diagnostics.json").write_text(
+                json.dumps({"failure_kind": "training_retry_exhaustion", "attempts": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "interaction-limit failure"):
+                summarize_failure(folder)
+
     def test_replays_limit_and_refuses_changed_board_or_other_error(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
