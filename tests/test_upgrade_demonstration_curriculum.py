@@ -1,7 +1,9 @@
 from collections import Counter, defaultdict
 from itertools import product
 import json
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools import run_curriculum_training as cli
 
@@ -9,6 +11,9 @@ from training.upgrade_demonstration_curriculum import (
     DEMONSTRATION_ABILITIES,
     DEMONSTRATION_PROFILE,
     DEMONSTRATION_STAGES,
+    UpgradeDemonstrationCurriculumRunner,
+    UpgradeDemonstrationSlot,
+    _generate_scheduled_demonstration,
     demonstration_resume_origin,
     dual_upgrade_summary_lines,
     summarize_upgrade_rankings,
@@ -94,7 +99,9 @@ class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
         expected = set(product(("square", "circle"), repeat=2))
         self.assertTrue(all(value == expected for value in shapes.values()))
 
-    def test_keys_schedule_uses_exact_bell_distribution_and_no_other_ability_network_size(self):
+    def test_keys_schedule_uses_exact_bell_distribution_and_no_other_ability_network_size(
+        self,
+    ):
         slots = [upgrade_demonstration_slot(124, i) for i in range(5000)]
         keys = [s for s in slots if s.demonstration and s.ability == "Keys"]
         young = [s.network_size for s in keys if s.stage in ("fresh", "early")]
@@ -109,7 +116,9 @@ class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
             )
         )
 
-    def test_resume_uses_same_completed_schedule_and_rejects_incompatible_metadata(self):
+    def test_resume_uses_same_completed_schedule_and_rejects_incompatible_metadata(
+        self,
+    ):
         policy = {"curriculum_seed": 124}
         self.assertEqual(demonstration_resume_origin({}, 987, "heldout", policy), 987)
         saved = {
@@ -172,13 +181,16 @@ class UpgradeRankingSummaryTests(unittest.TestCase):
         self.assertEqual(
             list(
                 upgrade_ranking_summary_lines(
-                    before, summarize_upgrade_rankings((self.row(self.ranking(1, 4), map_num=2),))
+                    before,
+                    summarize_upgrade_rankings((self.row(self.ranking(1, 4), map_num=2),)),
                 )
             ),
             [],
         )
 
-    def test_each_game_has_equal_weight_and_conflicting_changes_are_not_improvements(self):
+    def test_each_game_has_equal_weight_and_conflicting_changes_are_not_improvements(
+        self,
+    ):
         long_game = self.row(*(self.ranking(1, 4) for _ in range(20)))
         short_game = self.row(self.ranking(4, 4))
         weighted = summarize_upgrade_rankings((long_game, short_game))
@@ -279,3 +291,160 @@ class DualUpgradeSummaryTests(unittest.TestCase):
                 "took the other upgrade next on its own 1/2 eligible decisions"
             ],
         )
+
+
+class UpgradeDemonstrationRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.slot = UpgradeDemonstrationSlot(
+            0, True, 2, 5, "fresh", "Keys", "displace", "circle", "circle", 3
+        )
+        self.seed = 1_000_000_000_000
+
+    def test_exhausted_last_retry_can_replace_displacement_shape(self):
+        from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
+
+        result = object()
+        with patch(
+            "training.upgrade_demonstration_curriculum.generate_upgrade_demonstration",
+            side_effect=[UpgradeDemonstrationUnavailable("exhausted")] * 2 + [result],
+        ) as generate:
+            actual, demo, used_seed = _generate_scheduled_demonstration(
+                self.slot, self.seed, allow_fallback=True
+            )
+        self.assertIs(demo, result)
+        self.assertEqual(
+            (actual.map_num, actual.player_count, actual.stage, actual.ability),
+            (2, 5, "fresh", "Keys"),
+        )
+        self.assertEqual(actual.network_size, 3)
+        self.assertEqual(actual.approach, "displace")
+        self.assertNotEqual((actual.attacker_shape, actual.defender_shape), ("circle", "circle"))
+        self.assertEqual(used_seed, self.seed + 2_000_000_000)
+        self.assertEqual(
+            [c.args[2] for c in generate.call_args_list],
+            [self.seed + i * 1_000_000_000 for i in range(3)],
+        )
+
+    def test_exhaustion_can_use_other_approach_but_not_other_lesson(self):
+        from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
+
+        result = object()
+
+        def generate(*args, **kwargs):
+            self.assertEqual(args[:2], (2, 5))
+            self.assertEqual(args[3:5], ("fresh", "Keys"))
+            self.assertEqual(kwargs["network_size"], 3)
+            if args[-1] == "place":
+                return result
+            raise UpgradeDemonstrationUnavailable("exhausted")
+
+        with patch(
+            "training.upgrade_demonstration_curriculum.generate_upgrade_demonstration",
+            side_effect=generate,
+        ):
+            actual, demo, _ = _generate_scheduled_demonstration(
+                self.slot, self.seed, allow_fallback=True
+            )
+        self.assertEqual(
+            (actual.approach, actual.attacker_shape, actual.defender_shape),
+            ("place", None, None),
+        )
+        self.assertIs(demo, result)
+
+    def test_fallback_is_bounded_and_requires_final_retry(self):
+        from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
+
+        for allow, count in ((False, 1), (True, 7)):
+            with (
+                self.subTest(allow=allow),
+                patch(
+                    "training.upgrade_demonstration_curriculum.generate_upgrade_demonstration",
+                    side_effect=UpgradeDemonstrationUnavailable("exhausted"),
+                ) as generate,
+            ):
+                with self.assertRaises(UpgradeDemonstrationUnavailable):
+                    _generate_scheduled_demonstration(self.slot, self.seed, allow_fallback=allow)
+                self.assertEqual(generate.call_count, count)
+
+    def test_invariant_errors_are_not_recoverable(self):
+        from training.targeted_state_generator import StateGenerationError
+
+        for error in (
+            StateGenerationError("broken invariant"),
+            ValueError("invalid input"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch(
+                    "training.upgrade_demonstration_curriculum.generate_upgrade_demonstration",
+                    side_effect=error,
+                ) as generate,
+            ):
+                with self.assertRaises(type(error)):
+                    _generate_scheduled_demonstration(self.slot, self.seed, allow_fallback=True)
+                self.assertEqual(generate.call_count, 1)
+
+    def test_final_emergency_is_truthful_fresh_game_in_same_cell(self):
+        runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
+        runner.demonstration_holdout_origins = set()
+        messages = []
+        runner._report = messages.append
+        seed = self.seed + 9_000_030_000
+        descriptor = SimpleNamespace(
+            map_num=2,
+            player_count=5,
+            seed=seed,
+            scenario="fresh",
+            upgrade_demonstration_actions=(),
+        )
+        with patch(
+            "training.upgrade_demonstration_curriculum.BalancedCurriculumRunner._generate_state",
+            return_value=descriptor,
+        ) as generate:
+            self.assertIs(
+                runner._ordinary_emergency_state("stage", "dir", self.slot, self.seed),
+                descriptor,
+            )
+            generate.assert_called_once_with("stage", seed, "dir", fresh_only=True)
+            self.assertIn("ordinary Fresh game instead (no demonstration)", messages[0])
+            descriptor.map_num = 1
+            from training.targeted_state_generator import StateGenerationError
+
+            with self.assertRaisesRegex(StateGenerationError, "Emergency Fresh"):
+                runner._ordinary_emergency_state("stage", "dir", self.slot, self.seed)
+
+    def test_scheduled_generation_uses_emergency_only_on_final_exhaustion(self):
+        from training.targeted_state_generator import StateGenerationError
+        from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
+
+        runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
+        runner.config = SimpleNamespace(seed=124, retry_limit=5)
+        runner.game_number = 10
+        runner.training_generation_number = 461597
+        runner._current_slot = lambda: self.slot
+        emergency = object()
+        first_seed = 124 + 10 * 10_007
+        with (
+            patch(
+                "training.upgrade_demonstration_curriculum._generate_scheduled_demonstration",
+                side_effect=UpgradeDemonstrationUnavailable("exhausted"),
+            ) as generate,
+            patch.object(runner, "_ordinary_emergency_state", return_value=emergency) as fallback,
+        ):
+            with self.assertRaises(UpgradeDemonstrationUnavailable):
+                runner._generate_state("stage", first_seed, "dir")
+            fallback.assert_not_called()
+            self.assertFalse(generate.call_args.kwargs["allow_fallback"])
+            self.assertIs(runner._generate_state("stage", first_seed + 5, "dir"), emergency)
+            self.assertTrue(generate.call_args.kwargs["allow_fallback"])
+            fallback.assert_called_once()
+        with (
+            patch(
+                "training.upgrade_demonstration_curriculum._generate_scheduled_demonstration",
+                side_effect=StateGenerationError("integrity error"),
+            ),
+            patch.object(runner, "_ordinary_emergency_state") as fallback,
+        ):
+            with self.assertRaisesRegex(StateGenerationError, "integrity error"):
+                runner._generate_state("stage", first_seed + 5, "dir")
+            fallback.assert_not_called()
