@@ -18,12 +18,13 @@ from training.balanced_curriculum import (
 from training.curriculum import (
     CurriculumRunError,
     StateDescriptor,
+    TrainingSetupIntegrityError,
     _validate_backup_artifacts,
 )
-from training.focused_plan import FOCUSED_SEED_WINDOW, focused_seed
+from training.focused_plan import FOCUSED_SEED_WINDOW, focused_recovery_seed, focused_seed
 from training.legacy_partial_recovery import validate_legacy_upgrade_partial
 from training.practice_overlap import verified_holdout
-from training.targeted_state_generator import StateGenerationError, _development_total
+from training.targeted_state_generator import _development_total
 from training.training_balance import CONFIGURATIONS, configuration_at
 from training.upgrade_demonstrations import (
     UpgradeDemonstrationUnavailable,
@@ -546,11 +547,13 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
 
     def _verify_origin(self, map_num, player_count, seed, setup_seed):
         if type(seed) is not int or not setup_seed <= seed < setup_seed + FOCUSED_SEED_WINDOW:
-            raise StateGenerationError("Generator escaped its reserved setup seed window")
+            raise TrainingSetupIntegrityError("Generator escaped its reserved setup seed window")
         if (map_num, player_count, seed) in self.demonstration_holdout_origins:
-            raise StateGenerationError("Generated starting position belongs to held-out evaluation")
+            raise TrainingSetupIntegrityError(
+                "Generated starting position belongs to held-out evaluation"
+            )
 
-    def _ordinary_emergency_state(self, stage, directory, slot, setup_seed):
+    def _ordinary_emergency_state(self, stage, directory, slot, setup_seed, *, reason=None):
         # A fresh game has no targeted generation constraints, but still uses
         # the same map/player cell and a distinct seed within this retry window.
         seed = setup_seed + FOCUSED_SEED_WINDOW - _DEMO_FALLBACK_SEED_STRIDE
@@ -561,11 +564,14 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             or descriptor.scenario != "fresh"
             or descriptor.upgrade_demonstration_actions
         ):
-            raise StateGenerationError("Emergency Fresh setup does not match its ordinary game")
+            raise TrainingSetupIntegrityError(
+                "Emergency Fresh setup does not match its ordinary game"
+            )
         self._verify_origin(descriptor.map_num, descriptor.player_count, seed, setup_seed)
+        if reason is None:
+            reason = f"no legal {slot.stage} {slot.ability} demonstration"
         self._report(
-            f"Training Setup recovered: no legal {slot.stage} {slot.ability} "
-            f"demonstration for map {slot.map_num}/{slot.player_count}; "
+            f"Training Setup recovered: {reason} for map {slot.map_num}/{slot.player_count}; "
             "playing an ordinary Fresh game instead (no demonstration)"
         )
         return descriptor
@@ -591,11 +597,58 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             )
         slot = self._current_slot()
         retry = seed - (self.config.seed + self.game_number * 10_007)
-        setup_seed = focused_seed(self.training_generation_number, retry, self.config.retry_limit)
+        setup_seed = self._training_attempt_setup_seed(seed, retry)
+        return self._generate_slot_state(
+            stage,
+            directory,
+            slot,
+            setup_seed,
+            allow_fallback=retry == self.config.retry_limit,
+            fresh_only=fresh_only,
+        )
+
+    def _training_attempt_setup_seed(self, seed, retry_count):
+        if retry_count <= self.config.retry_limit:
+            return focused_seed(
+                self.training_generation_number, retry_count, self.config.retry_limit
+            )
+        return focused_recovery_seed(
+            self.training_generation_number, retry_count, self.config.retry_limit
+        )
+
+    def _generate_recovery_state(self, stage, seed, directory, retry_count):
+        group_size = self.config.retry_limit + 1
+        if retry_count < group_size:
+            raise ValueError("Recovery attempts must follow the original retry group")
+        slot = self._current_slot()
+        setup_seed = self._training_attempt_setup_seed(seed, retry_count)
+        if retry_count >= 2 * group_size:
+            return self._ordinary_emergency_state(
+                stage,
+                directory,
+                slot,
+                setup_seed,
+                reason="scheduled board or gameplay attempts exhausted",
+            )
+        return self._generate_slot_state(
+            stage,
+            directory,
+            slot,
+            setup_seed,
+            allow_fallback=retry_count == 2 * group_size - 1,
+        )
+
+    def _generate_slot_state(
+        self, stage, directory, slot, setup_seed, *, allow_fallback, fresh_only=False
+    ):
         if not slot.demonstration:
             descriptor = super()._generate_state(
                 stage, setup_seed, directory, fresh_only=fresh_only
             )
+            if (descriptor.map_num, descriptor.player_count) != (slot.map_num, slot.player_count):
+                raise TrainingSetupIntegrityError(
+                    "Ordinary generated board does not match its scheduled map/player cell"
+                )
             actual_seed = descriptor.seed
             if descriptor.metadata_path is not None:
                 actual_seed = json.loads(descriptor.metadata_path.read_text())["attempt_seed"]
@@ -604,12 +657,22 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             )
             return descriptor
         original_slot = slot
+        # Report the attempted lesson even when generation fails before a board exists.
+        self._latest_descriptor = StateDescriptor(
+            Path(directory) / f"pending-{setup_seed}.hansa",
+            None,
+            slot.map_num,
+            slot.player_count,
+            setup_seed,
+            scenario=f"{slot.stage}+upgrade_demo_{slot.ability.lower()}_{slot.approach}",
+            starting_position=slot.stage,
+        )
         try:
             slot, demo, actual_setup_seed = _generate_scheduled_demonstration(
-                slot, setup_seed, allow_fallback=retry == self.config.retry_limit
+                slot, setup_seed, allow_fallback=allow_fallback
             )
         except UpgradeDemonstrationUnavailable:
-            if retry != self.config.retry_limit:
+            if not allow_fallback:
                 raise
             return self._ordinary_emergency_state(stage, directory, original_slot, setup_seed)
         if actual_setup_seed != setup_seed:
@@ -637,16 +700,20 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             slot.ability,
             slot.approach,
         ):
-            raise StateGenerationError("Upgrade demonstration does not match its scheduled lesson")
+            raise TrainingSetupIntegrityError(
+                "Upgrade demonstration does not match its scheduled lesson"
+            )
         self._verify_origin(game.map_num, len(game.players), game.seed, setup_seed)
         if not actual_setup_seed <= game.seed < actual_setup_seed + _DEMO_FALLBACK_SEED_STRIDE:
-            raise StateGenerationError("Generator escaped its reserved demonstration seed slice")
+            raise TrainingSetupIntegrityError(
+                "Generator escaped its reserved demonstration seed slice"
+            )
         label = f"{slot.stage}+upgrade_demo_{slot.ability.lower()}_{slot.approach}"
         if slot.approach == "displace":
             label += f"_{slot.attacker_shape}_{slot.defender_shape}"
         if slot.network_size is not None:
             if demo.network_size != slot.network_size:
-                raise StateGenerationError(
+                raise TrainingSetupIntegrityError(
                     "Keys demonstration network size does not match its lesson"
                 )
             label += f"_network{demo.network_size}"
@@ -663,12 +730,12 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                 or demo.secondary_route_slot == demo.route_slot
                 or type(demo.secondary_action_index) is not int
             ):
-                raise StateGenerationError(
+                raise TrainingSetupIntegrityError(
                     "Dual demonstration must prove a different second upgrade"
                 )
             label += f"_dual_{demo.secondary_ability.lower()}"
         elif any(value is not None for value in secondary):
-            raise StateGenerationError("Unexpected dual upgrade in a single-goal lesson")
+            raise TrainingSetupIntegrityError("Unexpected dual upgrade in a single-goal lesson")
         path = save_game(game, directory / f"upgrade-demo-{game.seed}.hansa")
         descriptor = StateDescriptor(
             path,

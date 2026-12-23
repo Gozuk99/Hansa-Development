@@ -156,8 +156,10 @@ any one choice caused the final score.
 The model learns only after a game reaches a rules-defined ending. A game that
 ends on the last allowed interaction counts; an unfinished timeout, deadlock,
 or aborted game supplies no training decisions or updates. Failed attempts are
-diagnostic only. If no attempt finishes within the retry budget, the run stops
-without counting that slot as completed. Training uses one 256-decision update per sampled
+diagnostic only. Generated training retries the slot with a new seed, then
+uses a fresh board in the same map/player cell if necessary. The run stops
+only if the bounded recovery attempts also fail or an unexpected error occurs;
+it never counts an unfinished game as completed. Training uses one 256-decision update per sampled
 block: mid, late, and end games use at most four blocks (1,024 decisions),
 while fresh and generated early games use at most 4,096 decisions. CSV coverage columns record the
 trajectory and sampled decision counts. Early
@@ -291,8 +293,10 @@ later succeeds. `--minimum-evaluation-completion` is kept for checkpoint
 compatibility and does not relax this requirement.
 
 Generated training retries an unsuccessful game slot with a new generated start and
-seed. The failed attempt does not update the model or appear as a completed
-training row. Fixed evaluation retries dead ends and missing replacement
+seed. After the normal attempt group, it tries a second group with independent
+seeds, then an ordinary Fresh setup in the same map/player cell. With the default
+retry limit this allows up to 18 attempts. The failed attempt does not update the
+model or appear as a completed training row. Fixed evaluation retries dead ends and missing replacement
 routes on the same board with a different action seed, up to two retries
 (or fewer with a lower `--retry-limit`). A developed-state interaction limit
 is also retried; a Fresh-state interaction limit is retained as an unfinished
@@ -307,8 +311,10 @@ available; the latest board is saved when possible, with save errors recorded.
 `interaction_limit` means the interaction safety cap was reached, not necessarily
 an illegal action. `no_replacement_route` means a required replacement bonus
 marker had no legal destination. Failure files count recorded attempts, not
-unique games: later retries can finish, and generation or logging failures
-may leave no diagnostic file.
+unique games: later retries can finish. Exhausted retry groups also record their
+attempted seeds and reasons in `retry-group-*/diagnostics.json`. Progress and
+unexpected runner errors are saved to per-run logs under `training_logs/` beside
+the run's `states/` directory; no additional command is needed.
 
 New training and evaluation rows record `starting_turn`, `ending_turn` and
 `turn_count`. Turns count player handoffs after the saved starting position,
@@ -384,7 +390,7 @@ From a verified completed checkpoint, use the same trainer and model:
 python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500 --batch 100 --disable-evaluation-sleep
 ```
 
-Each 500-game batch has 450 randomized Actions, Bank, Book, Privilege or Keys demonstrations and 50 ordinary games. Demonstrations begin at genuine fresh, early, mid, late or end positions. They prove a legal Place, Move or Displace sequence followed by the intended upgrade; then the AI plays the remaining game normally. A smaller set of developed positions offers two different legal upgrades; the first is demonstrated and the other is available for autonomous choice. Both choices' original rankings are recorded. Only completed games update the model. The learner's scripted decisions receive a relative preference lesson against unrelated choices, not other valid upgrade routes or invented game rewards; other scripted players are context only. All actual game rewards and the ordinary AI-played suffix are unchanged. The held-out evaluation games are unforced.
+Each 500-game batch targets 450 randomized Actions, Bank, Book, Privilege or Keys demonstrations and 50 ordinary games. An exhausted demonstration can be replaced by an ordinary Fresh game of the same map/player count; the log and CSV identify the actual game. Demonstrations begin at genuine fresh, early, mid, late or end positions. They prove a legal Place, Move or Displace sequence followed by the intended upgrade; then the AI plays the remaining game normally. A smaller set of developed positions offers two different legal upgrades; the first is demonstrated and the other is available for autonomous choice. Both choices' original rankings are recorded. Only completed games update the model. The learner's scripted decisions receive a relative preference lesson against unrelated choices, not other valid upgrade routes or invented game rewards; other scripted players are context only. All actual game rewards and the ordinary AI-played suffix are unchanged. The held-out evaluation games are unforced.
 
 Keys examples target networks of two or three offices in fresh/early starts and a bell-shaped range of two to seven in later starts. Actual office ownership, connectivity, regional access and maritime shapes are validated. The CSV records each taught step's original rank, Q estimate and Top-K eligibility; a batch summary compares matched groups with the previous completed batch (baseline, improved, unchanged or mixed, or worse). It measures learning the demonstrated decisions, not a guarantee of better play. One-choice steps do not count toward ranking improvement.
 

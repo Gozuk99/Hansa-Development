@@ -22,6 +22,7 @@ from training.balanced_state_generator import (
     starting_bonus_marker_routes,
 )
 from training.curriculum import CurriculumRunner, StateDescriptor
+from training.focused_plan import focused_recovery_seed
 
 from training.training_balance import CONFIGURATIONS as CONFIGURATIONS
 from training.training_balance import configuration_at
@@ -189,6 +190,26 @@ class BalancedCurriculumRunner(CurriculumRunner):
     def _configuration_for_game(self):
         return configuration_at(self.config.seed, self.training_generation_number)
 
+    def _training_attempt_count(self):
+        attempts = super()._training_attempt_count()
+        # Saved-game pairs in the isolated mixed runner have a separate plan.
+        return attempts if self._supports_mixed_plan else 3 * attempts
+
+    def _training_attempt_setup_seed(self, seed, retry_count):
+        if retry_count <= self.config.retry_limit:
+            return seed
+        return focused_recovery_seed(
+            self.training_generation_number, retry_count, self.config.retry_limit
+        )
+
+    def _generate_recovery_state(self, stage, seed, directory, retry_count):
+        setup_seed = self._training_attempt_setup_seed(seed, retry_count)
+        if retry_count < 2 * (self.config.retry_limit + 1):
+            return self._generate_state(stage, setup_seed, directory)
+        descriptor = self._generate_state(stage, setup_seed, directory, fresh_only=True)
+        self._report("Training Setup recovered: playing an ordinary Fresh game in the same cell")
+        return descriptor
+
     def _maturity_for_game(self, generation_number=None):
         generation_number = (
             self.training_generation_number if generation_number is None else generation_number
@@ -244,16 +265,21 @@ class BalancedCurriculumRunner(CurriculumRunner):
             map_num = rng.choice((1, 2, 3)) if map_num is None else map_num
             player_count = rng.choice((3, 4, 5)) if player_count is None else player_count
 
-        pending = StateDescriptor(
-            directory / f"pending-{seed}.hansa", None, map_num, player_count, seed
-        )
-        self._latest_descriptor = pending
         if fresh_only:
             maturity = _PROFILE_BY_NAME["fresh"]
         elif is_training_generation:
             maturity = self._maturity_for_game()
         else:
             maturity = self._evaluation_maturity_for_seed(seed)
+        self._latest_descriptor = StateDescriptor(
+            directory / f"pending-{seed}.hansa",
+            None,
+            map_num,
+            player_count,
+            seed,
+            scenario=maturity.name,
+            starting_position=maturity.starting_position_label,
+        )
         if maturity.fresh:
             use_missions, use_favour, marker_setup = _select_fresh_optional_modules(rng, map_num)
             use_promos, promo_mode, promo_markers = bonus_marker_configuration(marker_setup, seed)

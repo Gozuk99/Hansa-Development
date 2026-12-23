@@ -471,6 +471,10 @@ class StateDescriptor:
         return self.seed + ACTION_SEED_OFFSET
 
 
+class TrainingSetupIntegrityError(StateGenerationError):
+    """A generated setup violates provenance or another non-retryable invariant."""
+
+
 class CurriculumRunError(RuntimeError):
     """Raised when the standalone curriculum cannot safely continue."""
 
@@ -1143,6 +1147,39 @@ class CurriculumRunner:
     def _generate_state(self, stage, seed, directory, *, map_num=None, player_count=None):
         raise NotImplementedError
 
+    def _training_attempt_count(self):
+        return self.config.retry_limit + 1
+
+    def _training_attempt_setup_seed(self, seed, retry_count):
+        return seed
+
+    def _generate_recovery_state(self, stage, seed, directory, retry_count):
+        raise NotImplementedError
+
+    def _record_training_retry_group(self, game_index, attempts, *, will_retry):
+        """Persist exhausted attempt groups even when no board could be generated."""
+        self.failure_directory.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        directory = Path(
+            tempfile.mkdtemp(prefix=f"retry-group-{timestamp}_", dir=self.failure_directory)
+        )
+        details = {
+            "failure_kind": "training_retry_exhaustion",
+            "run_type": "training",
+            "batch_number": self.batch_number,
+            "report_batch_number": self.report_batch_number,
+            "game_index": game_index,
+            "game_number": self.game_number + 1,
+            "report_game_number": self.report_game_number + 1,
+            "training_generation_number": getattr(self, "training_generation_number", None),
+            "will_retry": will_retry,
+            "attempts": attempts,
+        }
+        (directory / "diagnostics.json").write_text(
+            json.dumps(details, indent=2) + "\n", encoding="utf-8"
+        )
+        self._report(f"Saved exhausted training attempts: {directory}")
+
     @staticmethod
     def _stage_label(stage):
         return "full_game" if stage.full_game else "mixed_end_game"
@@ -1171,9 +1208,8 @@ class CurriculumRunner:
                     seat_tiers=seat_tiers,
                 )
             except OSError as log_error:
-                if run_type != "evaluation":
-                    raise
-                self._report(f"Could not save evaluation failure details: {log_error}")
+                # A diagnostic bundle must not hide the original gameplay failure.
+                self._report(f"Could not save {run_type} failure details: {log_error}")
                 return
             self._captured_errors.add(id(error))
             if isinstance(error, IncompleteGameError) and not isinstance(
@@ -1783,27 +1819,83 @@ class CurriculumRunner:
             game_number_label = f"{game_index + 1:>{game_number_width}}/{total_games}"
             retry_reason = None
             training_exploration_mode = None
-            for retry_count in range(self.config.retry_limit + 1):
+            training_exploration_maturity = None
+            attempts = []
+            attempt_count = self._training_attempt_count()
+            attempt_group_size = self.config.retry_limit + 1
+
+            def record_failure(retry_count, setup_seed, descriptor, reason):
+                attempted = descriptor if descriptor is not None else self._latest_descriptor
+                actual_setup_seed = None
+                if descriptor is not None and descriptor.metadata_path is not None:
+                    actual_setup_seed = json.loads(
+                        descriptor.metadata_path.read_text(encoding="utf-8")
+                    ).get("attempt_seed")
+                attempts.append(
+                    {
+                        "retry_count": retry_count,
+                        "setup_seed": setup_seed,
+                        "state_seed": descriptor.seed if descriptor is not None else None,
+                        "actual_setup_seed": actual_setup_seed,
+                        "action_seed": descriptor.action_seed if descriptor is not None else None,
+                        "scenario": attempted.scenario if attempted is not None else None,
+                        "map": attempted.map_num if attempted is not None else None,
+                        "player_count": attempted.player_count if attempted is not None else None,
+                        "reason": reason,
+                    }
+                )
+                if (retry_count + 1) % attempt_group_size == 0 or retry_count + 1 == attempt_count:
+                    will_retry = retry_count + 1 < attempt_count
+                    # A difficult slot must not keep preceding valid updates unsaved.
+                    save_completed_group()
+                    try:
+                        self._record_training_retry_group(
+                            game_index + 1, attempts, will_retry=will_retry
+                        )
+                    except OSError as log_error:
+                        self._report(
+                            f"Could not save exhausted training attempts: {log_error}; "
+                            f"{json.dumps(attempts, separators=(',', ':'))}"
+                        )
+                    attempts.clear()
+                    if will_retry:
+                        self._report(
+                            f"Training {game_number_label} exhausted an attempt group; "
+                            "trying a different board seed without counting an unfinished game"
+                        )
+
+            for retry_count in range(attempt_count):
                 retry = (
                     ""
                     if retry_count == 0
                     else f" (retry {retry_count}: {retry_reason or 'unknown'})"
                 )
                 seed = self.config.seed + self.game_number * 10_007 + retry_count
+                setup_seed = self._training_attempt_setup_seed(seed, retry_count)
                 generation_started = perf_counter()
+                self._latest_descriptor = None
                 try:
-                    descriptor = self._generate_state(stage, seed, directory)
+                    if retry_count < attempt_group_size:
+                        descriptor = self._generate_state(stage, seed, directory)
+                    else:
+                        descriptor = self._generate_recovery_state(
+                            stage, seed, directory, retry_count
+                        )
+                except TrainingSetupIntegrityError:
+                    raise
                 except StateGenerationError as error:
                     unfinished += 1
                     retry_reason = f"generation constraints: {error}"
                     self._report(f"Training Setup {game_number_label}{retry}: {retry_reason}")
+                    record_failure(retry_count, setup_seed, None, retry_reason)
                     continue
                 generation_seconds = perf_counter() - generation_started
                 maturity = (descriptor.scenario or stage.name).partition("+")[0]
                 exploration_maturity = _maturity_from_stage_name(maturity)
                 staged_game_label = f"{exploration_maturity.title():<5} {game_number_label}"
                 self._report(f"Training {staged_game_label}{retry}...")
-                if training_exploration_mode is None:
+                if training_exploration_maturity != exploration_maturity:
+                    training_exploration_maturity = exploration_maturity
                     training_exploration_mode = self._training_exploration_mode(
                         exploration_maturity,
                         self.game_number,
@@ -1852,6 +1944,7 @@ class CurriculumRunner:
                     retry_reason = (
                         f"{reason}: {error}" if reason == "no_legal_interaction" else reason
                     )
+                    record_failure(retry_count, setup_seed, descriptor, retry_reason)
                     continue
                 result = trajectory.completion_reason
                 if not trajectory.completed:
@@ -1861,6 +1954,7 @@ class CurriculumRunner:
                         f"Discarded unfinished training {staged_game_label}: "
                         f"{result}, {len(trajectory.action_trace)} interactions; not used for training"
                     )
+                    record_failure(retry_count, setup_seed, descriptor, retry_reason)
                     continue
                 if self.trainer.config.pointless_move_attribution_audit_enabled:
                     pointless_move_audit_trajectories.append(
@@ -1947,7 +2041,7 @@ class CurriculumRunner:
                 save_completed_group()
                 raise CurriculumRunError(
                     f"Training {game_number_label} did not complete after "
-                    f"{self.config.retry_limit + 1} attempts ({retry_reason}); "
+                    f"{attempt_count} attempts ({retry_reason}); "
                     "no unfinished game was used for training"
                 )
         save_completed_group()
@@ -2274,7 +2368,10 @@ class CurriculumRunner:
                 if id(error) not in self._captured_errors and not isinstance(
                     error, ActionLimitExceeded | CurriculumRunError
                 ):
-                    self._save_failure(stage, self._latest_descriptor, 0, "runner", error)
+                    try:
+                        self._save_failure(stage, self._latest_descriptor, 0, "runner", error)
+                    except OSError as log_error:
+                        self._report(f"Could not save runner failure details: {log_error}")
                 raise
             else:
                 shutil.rmtree(batch_directory)
