@@ -52,6 +52,7 @@ from game.action_schema import (
     action_schema_metadata,
     city_pair_catalogue,
     green_city_catalogue,
+    special_prestige_endpoint,
     validate_action_schema_metadata,
 )
 from game.britannia_place_two import plan_britannia_place_two
@@ -408,6 +409,21 @@ class ActionSelection:
 
 
 @dataclass(frozen=True)
+class UpgradeClaimRanking:
+    """A competing legal upgrade Claim at a taught goal decision."""
+
+    ability: str
+    route: tuple[str, ...]
+    action_index: int
+    model_rank: int
+    q: float
+    q_gap_from_goal: float
+    ranked_above_goal: bool
+    top_k_eligible: bool
+    is_planned_secondary: bool = False
+
+
+@dataclass(frozen=True)
 class UpgradeDemonstrationRanking:
     """Policy-level estimates captured before a scripted learner action."""
 
@@ -427,6 +443,7 @@ class UpgradeDemonstrationRanking:
     best_alternative_q: float | None
     q_gap: float | None
     is_goal_claim: bool = False
+    other_upgrade_claims: tuple[UpgradeClaimRanking, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2091,8 +2108,63 @@ def _upgrade_demonstration_alternatives(
     return tuple(group for group in others if unrelated_placement(group))
 
 
+def _other_upgrade_claim_rankings(
+    game,
+    semantic_groups,
+    scores,
+    chosen_position,
+    chosen_rank,
+    effective_top_k,
+    secondary_action_index,
+):
+    """Read only legal upgrade outcomes; prestige's shared slots are not upgrades."""
+    chosen_q = scores[chosen_position]
+    result = []
+    for rank, position in enumerate(rank_group_positions(scores, len(scores)), 1):
+        if position == chosen_position:
+            continue
+        index = semantic_groups[position][0]
+        action = _ACTIONS_BY_INDEX[index]
+        if (
+            not isinstance(action, RouteInteraction)
+            or action.interaction_slot < ROUTE_OUTCOME_SLOT_START
+        ):
+            continue
+        route = game.selected_map.routes[action.route_slot]
+        if special_prestige_endpoint(route) is not None:
+            continue
+        endpoint, choice = divmod(action.interaction_slot - ROUTE_OUTCOME_SLOT_START, 2)
+        upgrades = route.cities[endpoint].upgrade_city_type
+        if choice >= len(upgrades) or upgrades[choice].lower() not in UPGRADE_MAX_VALUES:
+            continue
+        q = scores[position]
+        result.append(
+            UpgradeClaimRanking(
+                ability=upgrades[choice],
+                route=tuple(city.name for city in route.cities),
+                action_index=index,
+                model_rank=rank,
+                q=q,
+                q_gap_from_goal=q - chosen_q,
+                ranked_above_goal=rank < chosen_rank,
+                top_k_eligible=rank <= effective_top_k,
+                is_planned_secondary=index == secondary_action_index,
+            )
+        )
+    return tuple(result)
+
+
 def _upgrade_demonstration_ranking(
-    game, step, actor_index, tier, selection, group_index, *, goal_claim=False
+    game,
+    step,
+    actor_index,
+    tier,
+    selection,
+    group_index,
+    *,
+    goal_claim=False,
+    semantic_groups=(),
+    secondary_action_index=None,
 ):
     """Report the same grouped Q values and legal ranks used by selection."""
     action = _ACTIONS_BY_INDEX[selection.action_index]
@@ -2142,6 +2214,19 @@ def _upgrade_demonstration_ranking(
         best_alternative_q=best_alternative_q,
         q_gap=None if best_alternative_q is None else chosen_q - best_alternative_q,
         is_goal_claim=goal_claim and category == "claim",
+        other_upgrade_claims=(
+            _other_upgrade_claim_rankings(
+                game,
+                semantic_groups,
+                scores,
+                group_index,
+                selection.model_rank,
+                effective_top_k,
+                secondary_action_index,
+            )
+            if goal_claim and category == "claim" and semantic_groups
+            else ()
+        ),
     )
 
 
@@ -4242,11 +4327,15 @@ class SelfPlayTrainer:
         green_city_tribute_rules_version=1,
         upgrade_demonstration_actions=(),
         upgrade_demonstration_goal=None,
+        upgrade_demonstration_secondary=None,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
         demonstration = tuple(upgrade_demonstration_actions)
         demonstration_route_slot = None
+        secondary_action_index = None
+        if upgrade_demonstration_secondary is not None and not demonstration:
+            raise ValueError("A secondary upgrade requires a demonstration")
         if bool(demonstration) != (upgrade_demonstration_goal is not None):
             raise ValueError("Upgrade demonstration needs its action prefix and goal together")
         if demonstration:
@@ -4276,6 +4365,32 @@ class SelfPlayTrainer:
             )
             if isinstance(goal_action, RouteInteraction) and goal_action.interaction_slot >= 3:
                 demonstration_route_slot = goal_action.route_slot
+            if upgrade_demonstration_secondary is not None:
+                secondary_ability, secondary_route_slot, secondary_action_index = (
+                    upgrade_demonstration_secondary
+                )
+                if (
+                    not isinstance(secondary_ability, str)
+                    or not isinstance(ability, str)
+                    or secondary_ability.lower() not in UPGRADE_MAX_VALUES
+                    or secondary_ability.lower() == ability.lower()
+                    or type(secondary_route_slot) is not int
+                    or secondary_route_slot == demonstration_route_slot
+                    or type(secondary_action_index) is not int
+                    or not 0 <= secondary_action_index < len(_ACTIONS_BY_INDEX)
+                ):
+                    raise ValueError(
+                        "Secondary demonstration requires a distinct upgrade and route"
+                    )
+                secondary_action = _ACTIONS_BY_INDEX[secondary_action_index]
+                if (
+                    not isinstance(secondary_action, RouteInteraction)
+                    or secondary_action.route_slot != secondary_route_slot
+                    or secondary_action.interaction_slot < ROUTE_OUTCOME_SLOT_START
+                ):
+                    raise ValueError(
+                        "Secondary demonstration action is not the intended upgrade claim"
+                    )
             if (
                 type(learner) is not int
                 or not isinstance(ability, str)
@@ -4918,7 +5033,21 @@ class SelfPlayTrainer:
                                 selection,
                                 group_index,
                                 goal_claim=action_number == len(demonstration),
+                                semantic_groups=semantic_action_groups,
+                                secondary_action_index=secondary_action_index,
                             )
+                            if (
+                                secondary_action_index is not None
+                                and action_number == len(demonstration)
+                                and not any(
+                                    claim.is_planned_secondary
+                                    and claim.ability.lower() == secondary_ability.lower()
+                                    for claim in demonstration_ranking.other_upgrade_claims
+                                )
+                            ):
+                                raise IncompleteGameError(
+                                    "Optional secondary upgrade is not legal at the taught goal"
+                                )
                     if game.turn_phase is TurnPhase.ACTIONS and scripted_step is None:
                         record_shadow_policy_metrics(
                             shadow_policy_metrics,

@@ -464,6 +464,7 @@ class StateDescriptor:
     starting_bonus_marker_routes: tuple[tuple[str, str, str], ...] = ()
     upgrade_demonstration_actions: tuple[tuple[int, int, bool], ...] = ()
     upgrade_demonstration_goal: tuple[int, str, int, int] | None = None
+    upgrade_demonstration_secondary: tuple[str, int, int] | None = None
 
     @property
     def action_seed(self):
@@ -1278,6 +1279,36 @@ class CurriculumRunner:
         else:
             run = f"evaluation_{descriptor.evaluation_set or 'mid_late_end'}"
             scenario = "" if descriptor.evaluation_set == "fresh" else scenario_label
+        demonstration_rankings = None
+        if is_training and descriptor.upgrade_demonstration_actions:
+            rankings = [
+                asdict(decision.upgrade_demonstration_ranking)
+                for decision in trajectory.decisions
+                if decision.upgrade_demonstration_ranking is not None
+            ]
+            if descriptor.upgrade_demonstration_secondary is not None and rankings:
+                _, _, secondary_index = descriptor.upgrade_demonstration_secondary
+                goal = rankings[-1]
+                # Only an actual same-player, same-turn next AI decision with the
+                # second upgrade still legal counts as an opportunity.
+                following = next(
+                    (
+                        d
+                        for d in trajectory.decisions
+                        if not d.upgrade_demonstration and not d.scripted_filler
+                    ),
+                    None,
+                )
+                chosen_next = None
+                if (
+                    following is not None
+                    and following.acting_player_index + 1 == goal["actor"]
+                    and following.game_turn_number == goal["turn"]
+                    and bool(following.legal_action_mask[secondary_index])
+                ):
+                    chosen_next = following.action_index == secondary_index
+                goal["planned_secondary_chosen_next"] = chosen_next
+            demonstration_rankings = json.dumps(rankings, separators=(",", ":"), allow_nan=False)
         row = {
             "game#": game_number,
             "batch#": self.report_batch_number,
@@ -1337,19 +1368,7 @@ class CurriculumRunner:
                 if is_training and descriptor.upgrade_demonstration_actions
                 else None
             ),
-            "upgrade_demonstration_rankings": (
-                json.dumps(
-                    [
-                        asdict(decision.upgrade_demonstration_ranking)
-                        for decision in trajectory.decisions
-                        if decision.upgrade_demonstration_ranking is not None
-                    ],
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
-                if is_training and descriptor.upgrade_demonstration_actions
-                else None
-            ),
+            "upgrade_demonstration_rankings": demonstration_rankings,
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),
@@ -1798,6 +1817,7 @@ class CurriculumRunner:
                             {
                                 "upgrade_demonstration_actions": descriptor.upgrade_demonstration_actions,
                                 "upgrade_demonstration_goal": descriptor.upgrade_demonstration_goal,
+                                "upgrade_demonstration_secondary": descriptor.upgrade_demonstration_secondary,
                             }
                             if descriptor.upgrade_demonstration_actions
                             else {}

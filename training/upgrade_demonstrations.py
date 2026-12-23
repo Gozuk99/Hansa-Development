@@ -6,7 +6,7 @@ interactions chosen to advance the target seat are marked teach=True.
 """
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import Random
 
 from game.action_codec import DEFAULT_ACTION_CODEC
@@ -21,6 +21,7 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 from game.loaded_state_validation import validate_loaded_game
 from map_data.constants import (
+    ACTIONS_MAX_VALUES,
     BANK_MAX_VALUES,
     BOOK_OF_KNOWLEDGE_MAX_VALUES,
     PRIVILEGE_COLORS,
@@ -38,6 +39,7 @@ from training.balanced_state_generator import (
 from training.targeted_state_generator import (
     StateGenerationError,
     _configure_player,
+    _apply_upgrade,
     _prepare_player_for_office,
     _next_open_office,
     _place_office,
@@ -45,6 +47,7 @@ from training.targeted_state_generator import (
     _complete_balanced_development,
     _divide_remaining_supply,
     _configure_bonus_marker_scenario,
+    _route_shapes,
 )
 
 ABILITIES = ("Actions", "Bank", "Book", "Privilege", "Keys")
@@ -70,6 +73,9 @@ class UpgradeDemonstration:
     route_slot: int
     collector_actions: tuple[tuple[int, int, bool], ...]
     network_size: int | None = None
+    secondary_ability: str | None = None
+    secondary_route_slot: int | None = None
+    secondary_action_index: int | None = None
 
 
 def track_index(player, ability):
@@ -461,7 +467,7 @@ def _network_plan(game, actor, reserved, rng, network_size):
     return slots, claim, wanted
 
 
-def _keys_board(seed, map_num, player_count, profile, network_size, rng):
+def _keys_board(seed, map_num, player_count, profile, network_size, rng, dual_upgrade=False):
     """Construct an exact connected network with printed office/inventory rules."""
     game = GameConfiguration(
         map_num=map_num,
@@ -474,8 +480,12 @@ def _keys_board(seed, map_num, player_count, profile, network_size, rng):
     actor = rng.choice(game.players)
     rival = rng.choice([p for p in game.players if p is not actor])
     minimum, maximum = profile.development_range
-    if network_size > maximum:
+    if network_size + int(dual_upgrade) > maximum:
         return None
+    if dual_upgrade:
+        # Reserve an actual Actions-track advance in generated setup. No free
+        # action grants: the normal turn starts from the resulting track.
+        _apply_upgrade(actor, pools, ("actions", "square"))
     cities = [
         c
         for c in game.selected_map.cities
@@ -512,7 +522,7 @@ def _keys_board(seed, map_num, player_count, profile, network_size, rng):
     def network_capacity(city):
         # At least one white-reachable connected region must fit the requested
         # offices without exceeding the maturity development budget.
-        max_privilege = maximum - network_size
+        max_privilege = maximum - network_size - int(dual_upgrade)
         reachable = {
             c
             for c in cities
@@ -869,6 +879,102 @@ def _fresh(
     return None
 
 
+def _dual_claim_candidates(start, actor, primary_ability, primary_slot, rng):
+    """Stage a second complete own route with resources already unlocked."""
+    player = start.players[actor]
+    maximum = {
+        "Actions": len(ACTIONS_MAX_VALUES) - 1,
+        "Keys": len(CITY_KEYS_MAX_VALUES) - 1,
+        "Bank": len(BANK_MAX_VALUES) - 1,
+        "Book": len(BOOK_OF_KNOWLEDGE_MAX_VALUES) - 1,
+        "Privilege": len(PRIVILEGE_COLORS) - 1,
+    }
+    choices = [
+        (ability, slot, action)
+        for ability in ABILITIES
+        if ability != primary_ability and track_index(player, ability) < maximum[ability]
+        for slot, action in _routes(start, ability)
+        if slot != primary_slot
+    ]
+    rng.shuffle(choices)
+    for ability, slot, action in choices:
+        route = start.selected_map.routes[slot]
+        if route.permanent_bonus_marker:
+            continue
+        if route.is_controlled_by(player):
+            yield deepcopy(start), ability, action
+            continue
+        # New regional pieces require the actor's current valid permission.
+        # Existing completed routes can be legally claimed regardless of how
+        # they were acquired in earlier rounds.
+        if route.region is not None and not start.check_brown_blue_priv(route):
+            continue
+        # Do not take an opponent's piece or alter any occupied route.
+        if any(post.is_owned() for post in route.posts):
+            continue
+        pool = {
+            shape: getattr(player, f"personal_supply_{shape}s")
+            + getattr(player, f"general_stock_{shape}s")
+            for shape in SHAPES
+        }
+        shapes = _route_shapes(route, pool, rng=rng)
+        if shapes is None:
+            continue
+        candidate = deepcopy(start)
+        owner = candidate.players[actor]
+        for post, shape in zip(candidate.selected_map.routes[slot].posts, shapes, strict=True):
+            # Spend GS first so the existing primary Place/Displace has the
+            # best chance of retaining its prevalidated personal supply.
+            for stock in (f"general_stock_{shape}s", f"personal_supply_{shape}s"):
+                count = getattr(owner, stock)
+                if count:
+                    setattr(owner, stock, count - 1)
+                    break
+            else:
+                raise StateGenerationError("Secondary upgrade route exhausted its validated stock")
+            post.claim(owner, shape)
+        yield candidate, ability, action
+
+
+def _verify_dual_claim(demo, trial, ability, secondary_action):
+    """Prove both legal choices from the exact last pre-claim decision."""
+    before = deepcopy(demo.start_game)
+    for actor, index, _teach in demo.collector_actions[:-1]:
+        if before.active_player != actor:
+            return None
+        before.apply_ai_action(index)
+    if (
+        trial.turn_phase is not TurnPhase.ACTIONS
+        or trial.current_player_index != demo.actor_index
+        or secondary_action not in trial.get_legal_actions()
+        or before.turn_phase is not TurnPhase.ACTIONS
+        or before.current_player_index != demo.actor_index
+    ):
+        return None
+    primary = DEFAULT_ACTION_CODEC.decode(demo.action_trace[-1])
+    legal = before.get_legal_actions()
+    if (
+        not isinstance(primary, RouteInteraction)
+        or primary.route_slot == secondary_action.route_slot
+        or primary not in legal
+        or secondary_action not in legal
+    ):
+        return None
+    player = before.players[demo.actor_index]
+    track_before = track_index(player, ability)
+    if track_index(trial.players[demo.actor_index], ability) != track_before:
+        return None
+    before.apply_structured_action(secondary_action)
+    if track_index(player, ability) != track_before + 1:
+        return None
+    return replace(
+        demo,
+        secondary_ability=ability,
+        secondary_route_slot=secondary_action.route_slot,
+        secondary_action_index=DEFAULT_ACTION_CODEC.encode(secondary_action),
+    )
+
+
 def _generated(
     seed,
     map_num,
@@ -881,10 +987,11 @@ def _generated(
     profile,
     target_slot=None,
     network_size=None,
+    dual_upgrade=False,
 ):
     rng = Random(seed)
     if network_size is not None:
-        game = _keys_board(seed, map_num, player_count, profile, network_size, rng)
+        game = _keys_board(seed, map_num, player_count, profile, network_size, rng, dual_upgrade)
         if game is None:
             return None
     else:
@@ -907,6 +1014,17 @@ def _generated(
         game = generated.game
     _quiet(game)
     actor = game.current_player_index
+    # In a dual lesson the second claim must be immediately available after
+    # the first. Actions itself can add one when moving onto a higher value.
+    if dual_upgrade and game.current_player.actions_remaining < 3:
+        idx = game.current_player.actions_index
+        gains_action = (
+            ability == "Actions"
+            and idx + 1 < len(ACTIONS_MAX_VALUES)
+            and ACTIONS_MAX_VALUES[idx + 1] > ACTIONS_MAX_VALUES[idx]
+        )
+        if not gains_action:
+            return None
     targets = [(s, a) for s, a in _routes(game, ability) if target_slot is None or s == target_slot]
     rng.shuffle(targets)
     for route_slot, claim in targets:
@@ -926,7 +1044,7 @@ def _generated(
                 approach == "place"
                 and route.region is None
                 and len(slots) >= 3
-                and player.actions_remaining >= 3
+                and player.actions_remaining >= (4 if dual_upgrade else 3)
                 and rng.random() < 0.4
             ):
                 extra = rng.choice([i for i in slots if i != hole])
@@ -992,15 +1110,22 @@ def _generated(
                             break
                 if donor is None:
                     continue
-            try:
-                validate_loaded_game(start)
-                result = _finish_witness(
-                    start, actor, approach, hole, shape, donor, claim, rng, extra_place
-                )
-                if result is not None:
+            candidates = (
+                _dual_claim_candidates(start, actor, ability, route_slot, rng)
+                if dual_upgrade
+                else ((start, None, None),)
+            )
+            for candidate, secondary_ability, secondary_action in candidates:
+                try:
+                    validate_loaded_game(candidate)
+                    result = _finish_witness(
+                        candidate, actor, approach, hole, shape, donor, claim, rng, extra_place
+                    )
+                    if result is None:
+                        continue
                     trial, records = result
                     demo = _finalize(
-                        start,
+                        candidate,
                         trial,
                         records,
                         actor,
@@ -1010,10 +1135,14 @@ def _generated(
                         route_slot,
                         network_size,
                     )
+                    if demo is None:
+                        continue
+                    if dual_upgrade:
+                        demo = _verify_dual_claim(demo, trial, secondary_ability, secondary_action)
                     if demo is not None:
                         return demo
-            except (ValueError, StateGenerationError):
-                continue
+                except (ValueError, StateGenerationError):
+                    continue
     return None
 
 
@@ -1030,15 +1159,20 @@ def generate_upgrade_demonstration(
     maturity_profile=None,
     route_slot=None,
     network_size=None,
+    dual_upgrade=False,
 ):
     if map_num not in (1, 2, 3) or player_count not in (3, 4, 5):
         raise ValueError("Unsupported map or player count")
     if stage not in STAGES or ability not in ABILITIES or approach not in APPROACHES:
         raise ValueError("Unsupported upgrade demonstration stage, ability or approach")
+    if type(dual_upgrade) is not bool or dual_upgrade and stage not in ("mid", "late", "end"):
+        raise ValueError("Dual upgrades require a Mid/Late/End board")
     if network_size is not None and (
         ability != "Keys" or type(network_size) is not int or not 2 <= network_size <= 7
     ):
         raise ValueError("Network size must be an integer 2–7 for Keys")
+    if dual_upgrade and stage == "mid" and network_size == 7:
+        raise ValueError("Mid Keys network7 has no development budget for a third paid action")
     if stage == "early" and network_size is not None and network_size > 4:
         raise ValueError("Early Keys start cannot exceed its development profile")
     if attacker_shape not in (None, *SHAPES) or defender_shape not in (None, *SHAPES):
@@ -1078,6 +1212,7 @@ def generate_upgrade_demonstration(
                     maturity_profile,
                     route_slot,
                     network_size,
+                    dual_upgrade,
                 )
             if result is not None:
                 return result

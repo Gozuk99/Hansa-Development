@@ -48,6 +48,7 @@ class UpgradeDemonstrationSlot:
     attacker_shape: str | None = None
     defender_shape: str | None = None
     network_size: int | None = None
+    dual_upgrade: bool = False
 
 
 def upgrade_demonstration_slot(seed, completed_since_origin):
@@ -67,12 +68,10 @@ def upgrade_demonstration_slot(seed, completed_since_origin):
     attacker, defender = None, None
     if approach == "displace":
         attacker, defender = _DISPLACE_SHAPES[(stratum // 3 + cycle // 3) % len(_DISPLACE_SHAPES)]
+    cell, stage_index = divmod(stratum // len(DEMONSTRATION_ABILITIES), len(DEMONSTRATION_STAGES))
     network_size = None
     if ability == "Keys":
         # A genuine fresh/early board has a small network; balance sizes 2 and 3.
-        cell, stage_index = divmod(
-            stratum // len(DEMONSTRATION_ABILITIES), len(DEMONSTRATION_STAGES)
-        )
         if stage in ("fresh", "early"):
             occurrence = cycle * 18 + cell * 2 + stage_index
             size_block, size_offset = divmod(occurrence, 2)
@@ -85,8 +84,27 @@ def upgrade_demonstration_slot(seed, completed_since_origin):
             sizes = [2] + [3] * 3 + [4] * 6 + [5] * 6 + [6] * 3 + [7]
             Random(seed + 93_011 + size_block * 1_000_003).shuffle(sizes)
         network_size = sizes[size_offset]
+    # Forty-five of 450 demonstrations per 500-game batch present a second
+    # real upgrade choice in a developed position. Rotate through mature cells.
+    mature_ordinal = cell * 15 + (stage_index - 2) * 5 + stratum % 5
+    phase = (seed + cycle // 2 + 3 * (cycle % 2)) % 6
+    dual_upgrade = (
+        stage_index >= 2
+        and (mature_ordinal + phase) % 6 == 0
+        and not (stage == "mid" and ability == "Keys" and network_size == 7)
+    )
     return UpgradeDemonstrationSlot(
-        index, True, board, seats, stage, ability, approach, attacker, defender, network_size
+        index,
+        True,
+        board,
+        seats,
+        stage,
+        ability,
+        approach,
+        attacker,
+        defender,
+        network_size,
+        dual_upgrade,
     )
 
 
@@ -214,6 +232,47 @@ def upgrade_ranking_summary_lines(previous, current):
         )
 
 
+def dual_upgrade_summary_lines(rows):
+    """Show the AI's preference before the force and its next free choice separately."""
+    pair_counts = defaultdict(lambda: [0, 0, 0, 0, 0])
+    for row in rows:
+        scenario = row.get("scenario") or ""
+        if "_dual_" not in scenario or not row.get("upgrade_demonstration_rankings"):
+            continue
+        primary = scenario.split("upgrade_demo_", 1)[-1].split("_", 1)[0].capitalize()
+        for goal in json.loads(row["upgrade_demonstration_rankings"]):
+            if not goal.get("is_goal_claim"):
+                continue
+            alternate = next(
+                (
+                    claim
+                    for claim in goal.get("other_upgrade_claims", ())
+                    if claim["is_planned_secondary"]
+                ),
+                None,
+            )
+            if alternate is None:
+                continue
+            pair = tuple(sorted((primary, alternate["ability"])))
+            counts = pair_counts[pair]
+            gap = alternate["q_gap_from_goal"]
+            if gap == 0:
+                counts[2] += 1
+            else:
+                preferred = alternate["ability"] if gap > 0 else primary
+                counts[pair.index(preferred)] += 1
+            chose = goal.get("planned_secondary_chosen_next")
+            if chose is not None:
+                counts[3] += int(chose)
+                counts[4] += 1
+    for (first, second), counts in sorted(pair_counts.items()):
+        a, b, ties, chosen, opportunities = counts
+        yield (
+            f"{first} vs {second}: AI preferred {first} {a} times, {second} {b} times, tied {ties}; "
+            f"took the other upgrade next on its own {chosen}/{opportunities} eligible decisions"
+        )
+
+
 class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
     """Continue completed weights with a 90/10 upgrade demonstration mix."""
 
@@ -326,6 +385,7 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                 defender_shape=slot.defender_shape,
                 maturity_profile=_PROFILE_BY_NAME[slot.stage],
                 network_size=slot.network_size,
+                dual_upgrade=slot.dual_upgrade,
             )
         game = demo.start_game
         if (game.map_num, len(game.players), demo.stage, demo.ability, demo.approach) != (
@@ -346,6 +406,21 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                     "Keys demonstration network size does not match its lesson"
                 )
             label += f"_network{demo.network_size}"
+        secondary = (demo.secondary_ability, demo.secondary_route_slot, demo.secondary_action_index)
+        if slot.dual_upgrade:
+            if (
+                demo.secondary_ability not in DEMONSTRATION_ABILITIES
+                or demo.secondary_ability == slot.ability
+                or type(demo.secondary_route_slot) is not int
+                or demo.secondary_route_slot == demo.route_slot
+                or type(demo.secondary_action_index) is not int
+            ):
+                raise StateGenerationError(
+                    "Dual demonstration must prove a different second upgrade"
+                )
+            label += f"_dual_{demo.secondary_ability.lower()}"
+        elif any(value is not None for value in secondary):
+            raise StateGenerationError("Unexpected dual upgrade in a single-goal lesson")
         path = save_game(game, directory / f"upgrade-demo-{game.seed}.hansa")
         descriptor = StateDescriptor(
             path,
@@ -364,6 +439,7 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             bonus_marker_draw_supply=tuple(game.selected_map.bonus_marker_pool),
             starting_bonus_marker_routes=starting_bonus_marker_routes(game),
             upgrade_demonstration_actions=demo.collector_actions,
+            upgrade_demonstration_secondary=secondary if slot.dual_upgrade else None,
             upgrade_demonstration_goal=(
                 demo.actor_index,
                 demo.ability,
@@ -383,6 +459,8 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
         for line in upgrade_ranking_summary_lines(self.demonstration_rank_summary, summary):
             self._report(line)
         self.demonstration_rank_summary = summary
+        for line in dual_upgrade_summary_lines(rows):
+            self._report(line)
         return rows, descriptors, unfinished
 
     def _collect_evaluation(self, stage, directory):
