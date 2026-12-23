@@ -4272,11 +4272,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(productive.spent_action_count, 1)
         self.assertEqual(productive.move_action_count, 1)
         self.assertEqual(productive.pointless_normal_move_workflows, 0)
-        decision = productive.decisions[-1]
-        self.assertEqual(decision.pointless_final_restorative_action_group, ())
-        self.assertEqual(decision.pointless_final_nonpointless_action_groups, ())
-        self.assertIsNone(decision.pointless_final_placement_type)
-        self.assertEqual(decision.pointless_final_placement_piece_count, 0)
+        # Unfinished training games intentionally discard their decision samples.
+        self.assertEqual(productive.decisions, ())
 
     def test_move_focus_counts_distinct_destinations_still_occupied_at_completion(self):
         cases = (
