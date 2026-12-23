@@ -7,9 +7,11 @@ interactions chosen to advance the target seat are marked teach=True.
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
+import pickle
 from random import Random
 
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_execution import execute_action
 from game.game_config import GameConfiguration, human_players
 from game.structured_actions import (
     ControlInteraction,
@@ -121,7 +123,8 @@ def _record(game, action, records, actor, teach):
     records.append(
         (actual_actor, DEFAULT_ACTION_CODEC.encode(action), bool(teach and actual_actor == actor))
     )
-    game.apply_structured_action(action)
+    # The authoritative current legal list was checked immediately above.
+    execute_action(game, action)
 
 
 def _take_stock(player, shape):
@@ -284,8 +287,11 @@ def _income(game, legal, desired_shape, rng):
     if not choices or game.round_number == 1:
         return None
     scored = []
+    # Every hypothetical Income begins from the same state. These throwaway
+    # clones are never returned or used as the demonstrated starting board.
+    snapshot = pickle.dumps(game, protocol=pickle.HIGHEST_PROTOCOL)
     for a in choices:
-        trial = deepcopy(game)
+        trial = pickle.loads(snapshot)
         p = trial.current_player
         before_total = p.personal_supply_squares + p.personal_supply_circles
         before_desired = getattr(p, f"personal_supply_{desired_shape}s")
