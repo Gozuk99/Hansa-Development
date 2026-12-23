@@ -36,6 +36,7 @@ from game.game_actions import InvalidActionError
 from game.invariants import validate_game
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game
+from game.public_seat_facts import public_seat_facts
 from game.turn_state import TurnPhase
 from map_data.constants import MAX_POSTS
 from map_data.map_attributes import BonusMarker
@@ -3728,14 +3729,28 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         ordinary = self._collect_scripted_reward_trace(game, (259,))
         self.assertEqual(ordinary.decisions[0].immediate_reward, 50)
-        restricted = self._collect_scripted_reward_trace(
-            game,
-            (259, 736, 256),
-            completed=True,
-            evaluation=False,
-            full_income_square_green_city=True,
-            automatic_trace_positions=(1,),
-        )
+        observed_facts = []
+        build = ObservationEncoder.build
+
+        def check_build(encoder, position, *, public_facts=None):
+            observed_facts.append(public_facts)
+            if public_facts is not None:
+                self.assertEqual(public_facts, public_seat_facts(position))
+            return build(encoder, position, public_facts=public_facts)
+
+        with mock.patch.object(ObservationEncoder, "build", autospec=True, side_effect=check_build):
+            restricted = self._collect_scripted_reward_trace(
+                game,
+                (259, 736, 256),
+                completed=True,
+                evaluation=False,
+                full_income_square_green_city=True,
+                automatic_trace_positions=(1,),
+            )
+        self.assertEqual(len(observed_facts), 3)
+        self.assertIsNotNone(observed_facts[0])
+        self.assertIsNotNone(observed_facts[1])
+        self.assertIsNone(observed_facts[2])
         self.assertEqual(restricted.spent_action_count, 2)
         self.assertEqual([item.action_index for item in restricted.decisions], [259, 256])
         self.assertEqual(restricted.decisions[0].immediate_reward, 50)

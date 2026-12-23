@@ -12,6 +12,7 @@ from ai.observation_encoder import ObservationEncoder
 from game.game_actions import displace_action, move_action, refresh_displacement_targets
 from game.game_runner import create_headless_game
 from game.invariants import validate_game
+from game.public_seat_facts import public_facts_and_projected_scores, public_seat_facts
 from game.structured_actions import RouteInteraction, SupplyInteraction, TileInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import (
@@ -596,6 +597,16 @@ class ObservationEncoderTests(unittest.TestCase):
                 city_ids = {city.name: index + 1 for index, city in enumerate(cities)}
                 own_ids = [city_ids[name] for name in acting.mission_card]
                 original = encoder.build(game)
+                facts_before, totals_before = public_facts_and_projected_scores(game)
+                self.assertEqual(facts_before, public_seat_facts(game))
+                self.assertEqual(totals_before, game.projected_scores())
+                with mock.patch(
+                    "ai.observation_encoder.public_seat_facts",
+                    side_effect=AssertionError("Reusing facts must not recompute them"),
+                ):
+                    reused = encoder.build(game, public_facts=facts_before)
+                self.assertTrue(torch.equal(reused.features, original.features))
+                self.assertTrue(torch.equal(reused.legal_action_mask, original.legal_action_mask))
                 self.assertEqual(original.observer_index, game.players.index(acting))
                 self.assertTrue(original.legal_action_mask.any())
                 self.assertTrue(
@@ -618,6 +629,13 @@ class ObservationEncoderTests(unittest.TestCase):
                 validate_game(game)
                 self.assertNotEqual(game.get_mission_card_points(hidden), original_points)
                 after = encoder.build(game)
+                facts_after, totals_after = public_facts_and_projected_scores(game)
+                self.assertEqual(facts_before, facts_after)
+                self.assertEqual(totals_after, game.projected_scores())
+                self.assertNotEqual(totals_before, totals_after)
+                reused = encoder.build(game, public_facts=facts_after)
+                self.assertTrue(torch.equal(reused.features, after.features))
+                self.assertTrue(torch.equal(reused.legal_action_mask, after.legal_action_mask))
                 self.assertTrue(torch.equal(original.features, after.features))
                 self.assertTrue(torch.equal(original.legal_action_mask, after.legal_action_mask))
 
@@ -809,9 +827,21 @@ class ObservationEncoderTests(unittest.TestCase):
                         use_mission_cards=map_num == 1,
                         use_emperors_favour=True,
                     )
-                    self.assertEqual(
-                        self.observation(game).features.numel(),
-                        ObservationEncoder.FEATURE_SIZE,
+                    encoder = ObservationEncoder()
+                    original = encoder.build(game)
+                    self.assertEqual(original.features.numel(), ObservationEncoder.FEATURE_SIZE)
+                    facts, totals = public_facts_and_projected_scores(game)
+                    self.assertEqual(facts, public_seat_facts(game))
+                    self.assertEqual(totals, game.projected_scores())
+                    with mock.patch(
+                        "ai.observation_encoder.public_seat_facts",
+                        side_effect=AssertionError("Reusing facts must not recompute them"),
+                    ):
+                        reused = encoder.build(game, public_facts=facts)
+                    self.assertEqual(reused.observer_index, original.observer_index)
+                    self.assertTrue(torch.equal(reused.features, original.features))
+                    self.assertTrue(
+                        torch.equal(reused.legal_action_mask, original.legal_action_mask)
                     )
 
     def test_category_ids_are_stable(self):
