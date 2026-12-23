@@ -1,0 +1,295 @@
+from copy import deepcopy
+from itertools import product
+import unittest
+
+from game.action_codec import DEFAULT_ACTION_CODEC
+from game.action_validation import state_fingerprint
+from game.game_runner import legal_action_indices
+from game.invariants import validate_game
+from game.structured_actions import PostInteraction, RouteInteraction
+from game.turn_state import TurnPhase
+from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
+from training.balanced_curriculum import MATURITY_PROFILES
+from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+
+ABILITIES = ("Actions", "Bank", "Book", "Privilege", "Keys")
+PROFILES = {p.name: p for p in MATURITY_PROFILES}
+CELLS = tuple(product((1, 2, 3), (3, 4, 5)))
+APPROACHES = ("place", "move", "displace")
+SHAPE_PAIRS = tuple(product(("square", "circle"), repeat=2))
+
+
+def track_index(player, ability):
+    if ability == "Actions":
+        return player.actions_index
+    if ability == "Keys":
+        return player.keys_index
+    if ability == "Bank":
+        return BANK_MAX_VALUES.index(player.bank)
+    if ability == "Book":
+        return BOOK_OF_KNOWLEDGE_MAX_VALUES.index(player.book)
+    if ability == "Privilege":
+        return PRIVILEGE_COLORS.index(player.privilege)
+    raise AssertionError(ability)
+
+
+def network_facts(game, player):
+    """Count offices in the largest connected component, not city controllers."""
+    counts = {
+        city: sum(o.controller is player for o in city.offices) for city in game.selected_map.cities
+    }
+    counts = {city: count for city, count in counts.items() if count}
+    seen, components = set(), []
+    for city in counts:
+        if city in seen:
+            continue
+        pending, component = [city], {city}
+        while pending:
+            current = pending.pop()
+            for route in current.routes:
+                for neighbor in route.cities:
+                    if neighbor in counts and neighbor not in component:
+                        component.add(neighbor)
+                        pending.append(neighbor)
+        seen.update(component)
+        components.append(component)
+    largest = max(components, key=lambda group: sum(counts[c] for c in group), default=set())
+    return (
+        sum(counts[c] for c in largest),
+        any(c.determine_controller() is not player for c in largest),
+        any(counts[c] >= 2 for c in largest),
+    )
+
+
+class UpgradeDemonstrationWitnessTests(unittest.TestCase):
+    def check_witness(
+        self, demo, map_num, players, stage, ability, approach, pair=None, network=None
+    ):
+        start = demo.start_game
+        self.assertEqual((start.map_num, len(start.players)), (map_num, players))
+        self.assertEqual((demo.stage, demo.ability, demo.approach), (stage, ability, approach))
+        self.assertFalse(start.game_end)
+        profile = PROFILES[stage]
+        self.assertLessEqual(profile.round_range[0], start.round_number)
+        self.assertLessEqual(start.round_number, profile.round_range[1])
+        if stage == "fresh":
+            self.assertEqual(start.turn_number, 1)
+            self.assertTrue(all(p.score == 0 for p in start.players))
+            self.assertTrue(
+                all(
+                    post.owner is None
+                    for route in start.selected_map.routes
+                    for post in route.posts
+                )
+            )
+            self.assertTrue(
+                all(
+                    office.controller is None
+                    for city in start.selected_map.cities
+                    for office in city.offices
+                )
+            )
+            self.assertTrue(all(track_index(p, a) == 0 for p in start.players for a in ABILITIES))
+        else:
+            lo, hi = profile.score_range
+            self.assertLessEqual(lo, max(p.score for p in start.players))
+            self.assertLessEqual(max(p.score for p in start.players), hi)
+        original = state_fingerprint(start)
+        game = deepcopy(start)
+        game.set_interactive_errors(False)
+        validate_game(game)
+        actor = game.players[demo.actor_index]
+        self.assertEqual(track_index(actor, ability), demo.track_before)
+        self.assertTrue(demo.action_trace)
+        self.assertEqual(
+            tuple(index for _, index, _ in demo.collector_actions), tuple(demo.action_trace)
+        )
+        self.assertEqual(
+            tuple(i for i, (_, _, teach) in enumerate(demo.collector_actions) if teach),
+            tuple(demo.learner_action_positions),
+        )
+        self.assertTrue(demo.learner_action_positions)
+        approaches, displacement_pairs = set(), set()
+        response_count = 0
+        facts = None
+        for step, (seat, index, teach) in enumerate(demo.collector_actions):
+            self.assertEqual(seat, game.active_player)
+            self.assertIn(index, legal_action_indices(game))
+            if teach:
+                self.assertEqual(seat, demo.actor_index)
+                self.assertIsNot(game.turn_phase, TurnPhase.DISPLACEMENT)
+            elif game.turn_phase is TurnPhase.DISPLACEMENT:
+                response_count += 1
+            action = DEFAULT_ACTION_CODEC.decode(index)
+            if (
+                teach
+                and game.turn_phase is TurnPhase.ACTIONS
+                and isinstance(action, PostInteraction)
+            ):
+                route, post = game.post_context(action.post_slot)
+                if post.owner is actor:
+                    approaches.add("move")
+                elif post.owner is None:
+                    if route is game.selected_map.routes[demo.route_slot]:
+                        approaches.add("place")
+                elif route is game.selected_map.routes[demo.route_slot]:
+                    approaches.add("displace")
+                    attacker = "square" if action.shape.value == "trader" else "circle"
+                    displacement_pairs.add((attacker, post.owner_piece_shape))
+            self.assertEqual(track_index(actor, ability), demo.track_before)
+            if step + 1 == len(demo.collector_actions) and ability == "Keys":
+                facts = network_facts(game, actor)
+                self.assertEqual(facts[0], network)
+                self.assertEqual(game.calculate_largest_network(actor), network)
+            game.apply_ai_action(index)
+            validate_game(game)
+            if step + 1 < len(demo.collector_actions):
+                self.assertEqual(track_index(actor, ability), demo.track_before)
+                self.assertFalse(game.game_end)
+        self.assertIsInstance(action, RouteInteraction)
+        self.assertEqual(action.route_slot, demo.route_slot)
+        self.assertTrue(teach)
+        self.assertEqual(track_index(actor, ability), demo.track_before + 1)
+        self.assertEqual(demo.track_after, demo.track_before + 1)
+        self.assertFalse(game.game_end)
+        self.assertFalse(game.game_end_pending_immediate_resolution)
+        self.assertIn(approach, approaches)
+        if approach == "displace":
+            self.assertGreater(response_count, 0)
+        if pair is not None:
+            self.assertIn(pair, displacement_pairs)
+        self.assertEqual(state_fingerprint(start), original)
+        return facts
+
+    def test_every_board_cell_and_maturity_replays_real_upgrade_on_legal_prefix(self):
+        for stage_index, stage in enumerate(PROFILES):
+            for cell_index, (map_num, players) in enumerate(CELLS):
+                ability = ABILITIES[(stage_index + cell_index) % len(ABILITIES)]
+                approach = APPROACHES[(stage_index + cell_index) % len(APPROACHES)]
+                pair = (
+                    SHAPE_PAIRS[(stage_index * 3 + cell_index) % 4]
+                    if approach == "displace"
+                    else None
+                )
+                options = (
+                    {} if pair is None else dict(attacker_shape=pair[0], defender_shape=pair[1])
+                )
+                network = 2 if ability == "Keys" else None
+                if network is not None:
+                    options["network_size"] = network
+                seed = 124 + 9 * stage_index + cell_index
+                with self.subTest(
+                    map=map_num,
+                    players=players,
+                    stage=stage,
+                    ability=ability,
+                    approach=approach,
+                    seed=seed,
+                ):
+                    demo = generate_upgrade_demonstration(
+                        map_num,
+                        players,
+                        seed,
+                        stage,
+                        ability,
+                        approach,
+                        maturity_profile=PROFILES[stage],
+                        **options,
+                    )
+                    self.check_witness(
+                        demo, map_num, players, stage, ability, approach, pair, network
+                    )
+
+    def test_every_legal_displacement_shape_pair_has_real_responder_and_upgrade(self):
+        for index, pair in enumerate(SHAPE_PAIRS):
+            with self.subTest(pair=pair):
+                demo = generate_upgrade_demonstration(
+                    1,
+                    3,
+                    310 + index,
+                    "mid",
+                    "Bank",
+                    "displace",
+                    maturity_profile=PROFILES["mid"],
+                    attacker_shape=pair[0],
+                    defender_shape=pair[1],
+                )
+                self.check_witness(demo, 1, 3, "mid", "Bank", "displace", pair)
+
+    def test_keys_network_uses_actual_offices_at_claim(self):
+        cases = (
+            (1, 3, 126, "fresh", "place", 2),
+            (2, 4, 127, "fresh", "move", 3),
+            (3, 5, 128, "fresh", "displace", 3),
+            (1, 3, 129, "early", "move", 3),
+            (2, 4, 130, "mid", "displace", 4),
+            (3, 5, 131, "late", "place", 7),
+            (3, 5, 131, "late", "place", 5),
+            (1, 3, 132, "end", "move", 6),
+        )
+        for map_num, players, seed, stage, approach, size in cases:
+            with self.subTest(size=size, stage=stage, map_num=map_num, approach=approach):
+                demo = generate_upgrade_demonstration(
+                    map_num,
+                    players,
+                    seed,
+                    stage,
+                    "Keys",
+                    approach,
+                    maturity_profile=PROFILES[stage],
+                    network_size=size,
+                )
+                facts = self.check_witness(
+                    demo, map_num, players, stage, "Keys", approach, network=size
+                )
+                if seed in (129, 132):
+                    self.assertTrue(facts[1], "Count offices in cities controlled by rivals")
+                if seed == 131:
+                    self.assertTrue(facts[2], "Count multiple own offices in one city")
+
+    def test_maritime_and_regional_upgrade_routes_are_real_legal_witnesses(self):
+        cases = (
+            (13, 104000436, "Actions", "place"),  # Carlisle–Chester, two Merchant posts
+            (7, 124, "Actions", "move"),  # Conway–Chester, Wales
+            (2, 8000148, "Bank", "displace"),  # Dunbar–Newcastle, Scotland
+        )
+        for slot, seed, ability, approach in cases:
+            with self.subTest(slot=slot, ability=ability, approach=approach):
+                demo = generate_upgrade_demonstration(
+                    3,
+                    5,
+                    seed,
+                    "mid",
+                    ability,
+                    approach,
+                    maturity_profile=PROFILES["mid"],
+                    route_slot=slot,
+                )
+                self.assertEqual(demo.route_slot, slot)
+                route = demo.start_game.selected_map.routes[slot]
+                if slot == 13:
+                    self.assertEqual(
+                        sum(post.required_shape == "circle" for post in route.posts), 2
+                    )
+                elif slot == 7:
+                    self.assertEqual(route.region, "Wales")
+                else:
+                    self.assertEqual(route.region, "Scotland")
+                self.check_witness(demo, 3, 5, "mid", ability, approach)
+
+    def test_same_seed_repeats_and_different_seeds_change_real_choices(self):
+        def create(seed):
+            return generate_upgrade_demonstration(
+                1, 5, seed, "fresh", "Actions", "place", maturity_profile=PROFILES["fresh"]
+            )
+
+        first, repeated = create(124), create(124)
+        self.assertEqual(
+            state_fingerprint(first.start_game), state_fingerprint(repeated.start_game)
+        )
+        self.assertEqual(first.collector_actions, repeated.collector_actions)
+        variants = (first,) + tuple(create(seed) for seed in (125, 126, 127, 128, 129))
+        self.assertGreater(len({d.actor_index for d in variants}), 1)
+        self.assertGreater(len({d.route_slot for d in variants}), 1)
+        self.assertGreater(len({d.collector_actions for d in variants}), 1)
