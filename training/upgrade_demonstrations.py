@@ -61,6 +61,10 @@ MAX_FRESH_ROUNDS = 10
 MAX_ATTEMPTS = 24
 
 
+class UpgradeDemonstrationUnavailable(StateGenerationError):
+    """All bounded board-generation attempts were exhausted."""
+
+
 @dataclass(frozen=True)
 class UpgradeDemonstration:
     start_game: object
@@ -302,7 +306,7 @@ def _income(game, legal, desired_shape, rng):
     return max(scored, key=lambda s: s[:3])[3]
 
 
-def _filler(game, legal, excluded, rng, desired_shape="square"):
+def _filler(game, legal, excluded, rng, desired_shape="square", preserve_merchant=False):
     """Do not acquire the demonstration route or trigger a gratuitous Move."""
     if game.turn_phase is TurnPhase.MOVE_PIECES and game.current_player.holding_pieces:
         player = game.current_player
@@ -346,7 +350,13 @@ def _filler(game, legal, excluded, rng, desired_shape="square"):
         if isinstance(a, PostInteraction)
         and a.post_slot not in excluded
         and not game.post_context(a.post_slot)[1].is_owned()
+        and (not preserve_merchant or a.shape is PieceShape.TRADER)
     ]
+    if preserve_merchant:
+        # Avoid spending a merchant or other compensation solely to bridge turns.
+        controls = [a for a in legal if isinstance(a, ControlInteraction)]
+        if controls:
+            return rng.choice(controls)
     if empty:
         return rng.choice(empty)
     claim = [
@@ -374,7 +384,7 @@ def _filler(game, legal, excluded, rng, desired_shape="square"):
     return None
 
 
-def _network_plan(game, actor, reserved, rng, network_size):
+def _network_plan(game, actor, reserved, rng, network_size, preserve_merchant=False):
     """Select a reachable ordinary office adjacent to an existing actor office."""
     p = game.players[actor]
     owned = {c for c in game.selected_map.cities if any(o.controller is p for o in c.offices)}
@@ -388,6 +398,7 @@ def _network_plan(game, actor, reserved, rng, network_size):
         and (
             (office := _next_open_office(city)) is not None
             and p.player_can_claim_office(office.printed_privilege or "WHITE")
+            and (not preserve_merchant or office.shape == "square")
             or city in owned
         )
     }
@@ -408,6 +419,7 @@ def _network_plan(game, actor, reserved, rng, network_size):
                     o.controller is p
                     or o.controller is None
                     and p.player_can_claim_office(o.printed_privilege or "WHITE")
+                    and (not preserve_merchant or o.shape == "square")
                     for o in n.offices
                 ),
             )
@@ -426,6 +438,8 @@ def _network_plan(game, actor, reserved, rng, network_size):
                 city.color == DARK_GREEN
                 or office is None
                 or not p.player_can_claim_office(office.printed_privilege or "WHITE")
+                or preserve_merchant
+                and office.shape != "square"
             ):
                 continue
             if not owned and reachable_size(city) < network_size:
@@ -438,6 +452,8 @@ def _network_plan(game, actor, reserved, rng, network_size):
                 continue
             # Ordinary neutral routes, simple shape-compatible office, no printed VP
             # requirement. Choose a route able to provide the office's actual shape.
+            if preserve_merchant and any(post.required_shape == "circle" for post in route.posts):
+                continue
             if not any(post.required_shape in (None, office.shape) for post in route.posts):
                 continue
             choices.append(
@@ -656,6 +672,7 @@ def _fresh(
     defender_shape,
     target_slot=None,
     network_size=None,
+    preserve_merchant=False,
 ):
     rng = Random(seed)
     game = GameConfiguration(
@@ -680,8 +697,15 @@ def _fresh(
     hole, shape, victim = holes[0]
     route = game.selected_map.routes[route_slot]
     target_slots = _slots(game, route_slot)
+    # A fresh Keys merchant displacement needs that merchant after building a network.
     needed = {
-        slot: _post_shape(game.post_context(slot)[1], rng) for slot in target_slots if slot != hole
+        slot: (
+            game.post_context(slot)[1].required_shape or "square"
+            if preserve_merchant
+            else _post_shape(game.post_context(slot)[1], rng)
+        )
+        for slot in target_slots
+        if slot != hole
     }
     reserved = set(target_slots)
     if approach == "displace":
@@ -752,7 +776,9 @@ def _fresh(
             and seat == actor
         ):
             if network_plan is None:
-                network_plan = _network_plan(game, actor, reserved, rng, network_size)
+                network_plan = _network_plan(
+                    game, actor, reserved, rng, network_size, preserve_merchant
+                )
                 if network_plan is None:
                     return None
             posts, office_claim, wanted = network_plan
@@ -772,7 +798,9 @@ def _fresh(
                 ]
                 desired_shape = missing[0] if missing else "square"
             if action is None:
-                action = _filler(game, legal, reserved | set(posts), rng, desired_shape)
+                action = _filler(
+                    game, legal, reserved | set(posts), rng, desired_shape, preserve_merchant
+                )
             if action is None:
                 return None
             try:
@@ -869,6 +897,7 @@ def _fresh(
                 reserved | protected | (set(network_plan[0]) if network_plan else set()),
                 rng,
                 desired_shape,
+                preserve_merchant and seat == actor,
             )
             # Necessary Income for the target actor is meaningful, unlike arbitrary filler.
             teach = (
@@ -1224,6 +1253,37 @@ def generate_upgrade_demonstration(
                 return result
         except StateGenerationError:
             continue
-    raise StateGenerationError(
+    # A Fresh Eastern Hanseatic Keys displacement with a merchant can exhaust
+    # that single piece while building the network. Preserve it only after
+    # the ordinary randomized attempts fail, retaining successful old seeds.
+    if (
+        map_num == 2
+        and stage == "fresh"
+        and ability == "Keys"
+        and approach == "displace"
+        and attacker_shape == "circle"
+        and network_size is not None
+    ):
+        for attempt in range(MAX_ATTEMPTS):
+            attempt_seed = seed + (MAX_ATTEMPTS + attempt) * 8 * 1_000_003
+            try:
+                result = _fresh(
+                    attempt_seed,
+                    map_num,
+                    player_count,
+                    stage,
+                    ability,
+                    approach,
+                    attacker_shape,
+                    defender_shape,
+                    route_slot,
+                    network_size,
+                    preserve_merchant=True,
+                )
+            except StateGenerationError:
+                continue
+            if result is not None:
+                return result
+    raise UpgradeDemonstrationUnavailable(
         f"No legal {stage} {approach} {ability} demonstration for map {map_num}/{player_count}"
     )

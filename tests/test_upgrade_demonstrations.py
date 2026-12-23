@@ -217,6 +217,23 @@ class UpgradeDemonstrationWitnessTests(unittest.TestCase):
                 )
                 self.check_witness(demo, 1, 3, "mid", "Bank", "displace", pair)
 
+    def test_fresh_map2_five_player_merchant_keys_rescues_exhausted_seed(self):
+        # Batch 2 lesson 139 exhausted all original attempts for this setup seed.
+        seed = 27_696_903_087_460_000
+        pair = ("circle", "circle")
+        demo = generate_upgrade_demonstration(
+            2,
+            5,
+            seed,
+            "fresh",
+            "Keys",
+            "displace",
+            attacker_shape=pair[0],
+            defender_shape=pair[1],
+            network_size=3,
+        )
+        self.check_witness(demo, 2, 5, "fresh", "Keys", "displace", pair, 3)
+
     def test_keys_network_uses_actual_offices_at_claim(self):
         cases = (
             (1, 3, 126, "fresh", "place", 2),
