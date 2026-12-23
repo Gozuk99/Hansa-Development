@@ -7,8 +7,10 @@ import ctypes
 import hashlib
 import json
 import sys
+import tempfile
+import traceback
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 
@@ -42,6 +44,78 @@ DEFAULT_CSV = DEFAULT_DIRECTORY / "results.csv"
 DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
 SLEEP_CUTOFF_HOUR = 13
 SLEEP_CUTOFF_MINUTE = 30
+
+
+class _TrainingRunLog:
+    """Best-effort durable progress, independent of the terminal."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.output = None
+        self.console_enabled = True
+
+    def _console(self, message):
+        if self.console_enabled:
+            try:
+                print(message, flush=True)
+            except (OSError, ValueError):
+                # The host can close its output stream while training is healthy.
+                self.console_enabled = False
+
+    def _close(self):
+        output, self.output = self.output, None
+        if output is not None:
+            try:
+                output.close()
+            except (OSError, ValueError):
+                pass
+
+    def _write(self, message):
+        if self.output is not None:
+            try:
+                self.output.write(message + "\n")
+                self.output.flush()
+            except (OSError, ValueError) as error:
+                self._close()
+                self._console(f"Could not save training run log: {error}")
+
+    def __call__(self, message):
+        self._write(message)
+        self._console(message)
+
+    def __enter__(self):
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+            self.output = tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix=f"run_{timestamp}_",
+                suffix=".log",
+                dir=self.directory,
+                delete=False,
+            )
+        except OSError as error:
+            self._console(f"Could not open training run log: {error}")
+        self(f"Training run started: {datetime.now(UTC).isoformat()}")
+        if self.output is not None:
+            self._console(f"Training log: {self.output.name}")
+        return self
+
+    def __exit__(self, error_type, error, tb):
+        try:
+            if error is None:
+                self._write(f"Training run exited normally: {datetime.now(UTC).isoformat()}")
+            else:
+                self._write(
+                    "Training run aborted:\n"
+                    + "".join(traceback.format_exception(error_type, error, tb))
+                )
+        except Exception:
+            # Failure reporting itself must not replace the underlying error.
+            pass
+        finally:
+            self._close()
 
 
 def evaluation_sleep_deadline(now=None):
@@ -529,6 +603,7 @@ def main(argv=None):
             _same_output(output, protected) for output in outputs for protected in protected_outputs
         ):
             raise SystemExit("A custom run cannot use a protected default training output.")
+    log_directory = temporary_directory.parent / "training_logs"
     opening_outputs = (
         args.checkpoint,
         args.playable_model,
@@ -538,6 +613,7 @@ def main(argv=None):
         failure_directory,
         backup_directory,
         evaluation_records,
+        log_directory,
     )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
@@ -683,60 +759,61 @@ def main(argv=None):
             ),
         )
 
-    config = _curriculum_config(args)
-    runner_type = (
-        UpgradeDemonstrationCurriculumRunner
-        if args.upgrade_demonstration
-        else FocusedCurriculumRunner
-        if args.focused_curriculum
-        else BalancedCurriculumRunner
-    )
-    runner = runner_type(
-        trainer,
-        config,
-        checkpoint_path=args.checkpoint,
-        playable_model_path=args.playable_model,
-        csv_path=args.csv,
-        temporary_directory=temporary_directory,
-        backup_directory=backup_directory,
-        failure_directory=failure_directory,
-        evaluation_suite_directory=args.evaluation_suite,
-        evaluation_record_directory=None if args.no_evaluation_records else evaluation_records,
-        progress_callback=print,
-        stop_after_evaluation_callback=stop_after_evaluation,
-    )
-    runner.shadow_filter_csv_path = shadow_log
-    runner.run()
-    if runner.stopped_after_evaluation:
-        print(
-            "Evaluation suite finished at or after the scheduled 1:30 PM local cutoff.\n"
-            "Training progress is saved; requesting full-system sleep."
-        )
-        sleep_computer()
-        return 0
-    print(
-        f"Training complete: {args.batch} batch(es), "
-        f"{args.batch * args.iterations} learning game(s), and "
-        f"evaluation suite after each batch.\n"
-        + (
-            f"Training mix: {args.iterations * 9 // 10} upgrade demonstrations, {args.iterations // 10} ordinary generated games.\n"
+    with _TrainingRunLog(log_directory) as report:
+        config = _curriculum_config(args)
+        runner_type = (
+            UpgradeDemonstrationCurriculumRunner
             if args.upgrade_demonstration
-            else "Training mix: 250 normal generated games, 250 on-demand focused games.\n"
+            else FocusedCurriculumRunner
             if args.focused_curriculum
-            else "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
+            else BalancedCurriculumRunner
         )
-        + "Zero-epsilon by maturity: "
-        + ", ".join(
-            f"{maturity} {fraction * 100:g}%"
-            for maturity, fraction in config.zero_epsilon_training_fractions
+        runner = runner_type(
+            trainer,
+            config,
+            checkpoint_path=args.checkpoint,
+            playable_model_path=args.playable_model,
+            csv_path=args.csv,
+            temporary_directory=temporary_directory,
+            backup_directory=backup_directory,
+            failure_directory=failure_directory,
+            evaluation_suite_directory=args.evaluation_suite,
+            evaluation_record_directory=None if args.no_evaluation_records else evaluation_records,
+            progress_callback=report,
+            stop_after_evaluation_callback=stop_after_evaluation,
         )
-        + ".\n"
-        f"Latest loss: {trainer.progress.last_loss}.\n"
-        f"Replacement-route deadlocks: {trainer.progress.replacement_route_deadlocks}.\n"
-        f"Playable model: {args.playable_model}.\n"
-        f"Results: {args.csv}"
-    )
-    return 0
+        runner.shadow_filter_csv_path = shadow_log
+        runner.run()
+        if runner.stopped_after_evaluation:
+            report(
+                "Evaluation suite finished at or after the scheduled 1:30 PM local cutoff.\n"
+                "Training progress is saved; requesting full-system sleep."
+            )
+            sleep_computer()
+            return 0
+        report(
+            f"Training complete: {args.batch} batch(es), "
+            f"{args.batch * args.iterations} learning game(s), and "
+            f"evaluation suite after each batch.\n"
+            + (
+                f"Target training mix: {args.iterations * 9 // 10} upgrade demonstrations, {args.iterations // 10} ordinary generated games.\n"
+                if args.upgrade_demonstration
+                else "Target training mix: 250 normal generated games, 250 on-demand focused games.\n"
+                if args.focused_curriculum
+                else "Target training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
+            )
+            + "Zero-epsilon by maturity: "
+            + ", ".join(
+                f"{maturity} {fraction * 100:g}%"
+                for maturity, fraction in config.zero_epsilon_training_fractions
+            )
+            + ".\n"
+            f"Latest loss: {trainer.progress.last_loss}.\n"
+            f"Replacement-route deadlocks: {trainer.progress.replacement_route_deadlocks}.\n"
+            f"Playable model: {args.playable_model}.\n"
+            f"Results: {args.csv}"
+        )
+        return 0
 
 
 if __name__ == "__main__":

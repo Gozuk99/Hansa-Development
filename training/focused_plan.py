@@ -12,6 +12,10 @@ FOCUSED_SEED_BASE = 1_000_000_000_000
 # The existing balanced generator may allow 10,000 attempts of +1,000,003.
 # Reserve that entire range for every normal/focused slot and outer retry.
 FOCUSED_SEED_WINDOW = 10_000_030_000
+# Recovery windows are separate from all supported original focused seeds and
+# the small seeds used by ordinary training/evaluation. Keep them signed-64-bit.
+FOCUSED_RECOVERY_SEED_BASE = 1 << 61
+FOCUSED_RECOVERY_SEED_LIMIT = 1 << 63
 
 
 @dataclass(frozen=True)
@@ -63,7 +67,31 @@ def focused_seed(generation_number, retry, retry_limit):
         or not 0 <= retry <= retry_limit
     ):
         raise ValueError("Invalid focused generation/retry cursor")
-    return FOCUSED_SEED_BASE + (generation_number * (retry_limit + 1) + retry) * FOCUSED_SEED_WINDOW
+    seed = FOCUSED_SEED_BASE + (generation_number * (retry_limit + 1) + retry) * FOCUSED_SEED_WINDOW
+    if seed + FOCUSED_SEED_WINDOW > FOCUSED_RECOVERY_SEED_BASE:
+        raise ValueError("Focused generation exceeded its original seed namespace")
+    return seed
+
+
+def focused_recovery_seed(generation_number, retry, retry_limit):
+    """Two extra independent seed-window groups without moving the lesson cursor."""
+    if (
+        type(generation_number) is not int
+        or generation_number < 0
+        or type(retry_limit) is not int
+        or retry_limit < 0
+        or type(retry) is not int
+        or not retry_limit < retry < 3 * (retry_limit + 1)
+    ):
+        raise ValueError("Invalid focused recovery cursor")
+    # Also validate that the original generation still fits its namespace.
+    focused_seed(generation_number, retry_limit, retry_limit)
+    group_size = retry_limit + 1
+    index = generation_number * 2 * group_size + retry - group_size
+    seed = FOCUSED_RECOVERY_SEED_BASE + index * FOCUSED_SEED_WINDOW
+    if seed + FOCUSED_SEED_WINDOW > FOCUSED_RECOVERY_SEED_LIMIT:
+        raise ValueError("Focused generation exceeded its recovery seed namespace")
+    return seed
 
 
 def focused_resume_origin(saved, generation_number, holdout_id, policy):

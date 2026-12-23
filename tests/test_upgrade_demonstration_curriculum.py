@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from tools import run_curriculum_training as cli
-from training.curriculum import CurriculumConfig, csv_fields
+from training.curriculum import CurriculumConfig, TrainingSetupIntegrityError, csv_fields
+from training.focused_plan import focused_recovery_seed, focused_seed
 
 from training.upgrade_demonstration_curriculum import (
     DEMONSTRATION_ABILITIES,
@@ -413,9 +414,7 @@ class UpgradeDemonstrationRetryTests(unittest.TestCase):
             generate.assert_called_once_with("stage", seed, "dir", fresh_only=True)
             self.assertIn("ordinary Fresh game instead (no demonstration)", messages[0])
             descriptor.map_num = 1
-            from training.targeted_state_generator import StateGenerationError
-
-            with self.assertRaisesRegex(StateGenerationError, "Emergency Fresh"):
+            with self.assertRaisesRegex(TrainingSetupIntegrityError, "Emergency Fresh"):
                 runner._ordinary_emergency_state("stage", "dir", self.slot, self.seed)
 
     def test_scheduled_generation_uses_emergency_only_on_final_exhaustion(self):
@@ -453,6 +452,102 @@ class UpgradeDemonstrationRetryTests(unittest.TestCase):
             with self.assertRaisesRegex(StateGenerationError, "integrity error"):
                 runner._generate_state("stage", first_seed + 5, "dir")
             fallback.assert_not_called()
+
+    def test_recovery_resamples_same_slot_then_uses_truthful_fresh_last_group(self):
+        runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
+        runner.config = SimpleNamespace(seed=124, retry_limit=5)
+        runner.training_generation_number = 461957
+        runner.game_number = 10
+        for slot in (self.slot, UpgradeDemonstrationSlot(99, False, 2, 5)):
+            runner._current_slot = lambda: slot
+            lesson = object()
+            fallback = object()
+            seed = 124 + 10 * 10_007
+            with (
+                patch.object(runner, "_generate_slot_state", return_value=lesson) as generate,
+                patch.object(runner, "_ordinary_emergency_state", return_value=fallback) as fresh,
+            ):
+                for retry in range(6, 12):
+                    expected = focused_recovery_seed(461957, retry, 5)
+                    self.assertEqual(
+                        runner._training_attempt_setup_seed(seed + retry, retry), expected
+                    )
+                    self.assertIs(
+                        runner._generate_recovery_state("stage", seed + retry, "dir", retry),
+                        lesson,
+                    )
+                    generate.assert_called_with(
+                        "stage", "dir", slot, expected, allow_fallback=retry == 11
+                    )
+                fresh.assert_not_called()
+                for retry in range(12, 18):
+                    expected = focused_recovery_seed(461957, retry, 5)
+                    self.assertIs(
+                        runner._generate_recovery_state("stage", seed + retry, "dir", retry),
+                        fallback,
+                    )
+                    fresh.assert_called_with(
+                        "stage",
+                        "dir",
+                        slot,
+                        expected,
+                        reason="scheduled board or gameplay attempts exhausted",
+                    )
+                self.assertEqual(generate.call_count, 6)
+                self.assertEqual(
+                    runner._training_attempt_setup_seed(seed, 0),
+                    focused_seed(461957, 0, 5),
+                )
+        with self.assertRaisesRegex(ValueError, "Recovery attempts"):
+            runner._generate_recovery_state("stage", seed, "dir", 0)
+
+    def test_ordinary_recovery_preserves_map_and_validates_seed(self):
+        runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
+        runner.demonstration_holdout_origins = set()
+        slot = UpgradeDemonstrationSlot(99, False, 2, 5)
+        descriptor = SimpleNamespace(
+            map_num=2,
+            player_count=5,
+            metadata_path=None,
+            seed=self.seed,
+        )
+        with patch(
+            "training.upgrade_demonstration_curriculum.BalancedCurriculumRunner._generate_state",
+            return_value=descriptor,
+        ) as generate:
+            self.assertIs(
+                runner._generate_slot_state("stage", "dir", slot, self.seed, allow_fallback=False),
+                descriptor,
+            )
+            generate.assert_called_once_with("stage", self.seed, "dir", fresh_only=False)
+            descriptor.map_num = 1
+            with self.assertRaisesRegex(TrainingSetupIntegrityError, "scheduled map/player"):
+                runner._generate_slot_state("stage", "dir", slot, self.seed, allow_fallback=False)
+            descriptor.map_num = 2
+            descriptor.seed = self.seed - 1
+            with self.assertRaisesRegex(TrainingSetupIntegrityError, "reserved setup seed"):
+                runner._generate_slot_state("stage", "dir", slot, self.seed, allow_fallback=False)
+
+    def test_failed_demo_generation_records_attempted_slot_not_previous_board(self):
+        from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
+
+        runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
+        runner._latest_descriptor = object()
+        with patch(
+            "training.upgrade_demonstration_curriculum._generate_scheduled_demonstration",
+            side_effect=UpgradeDemonstrationUnavailable("exhausted"),
+        ):
+            with self.assertRaises(UpgradeDemonstrationUnavailable):
+                runner._generate_slot_state(
+                    "stage", "dir", self.slot, self.seed, allow_fallback=False
+                )
+        self.assertEqual(runner._latest_descriptor.seed, self.seed)
+        self.assertEqual(
+            (runner._latest_descriptor.map_num, runner._latest_descriptor.player_count),
+            (2, 5),
+        )
+        self.assertEqual(runner._latest_descriptor.scenario, "fresh+upgrade_demo_keys_displace")
+        self.assertEqual(runner._latest_descriptor.path, Path("dir") / f"pending-{self.seed}.hansa")
 
 
 class UpgradeDemonstrationPartialRestartTests(unittest.TestCase):

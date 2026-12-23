@@ -31,6 +31,8 @@ from map_data.constants import (
     CITY_KEYS_MAX_VALUES,
 )
 from training.balanced_state_generator import (
+    BRITANNIA_END_TRAINING_SCORE_SPREAD,
+    DEFAULT_PROJECTED_SCORE_SPREAD,
     BalancedGenerationRequest,
     EndingCondition,
     StartingPosition,
@@ -1023,6 +1025,7 @@ def _generated(
     target_slot=None,
     network_size=None,
     dual_upgrade=False,
+    projected_score_spread=DEFAULT_PROJECTED_SCORE_SPREAD,
 ):
     rng = Random(seed)
     if network_size is not None:
@@ -1037,6 +1040,7 @@ def _generated(
                 player_count=player_count,
                 ending_condition=EndingCondition.NEAR_SCORE,
                 score_range=profile.score_range,
+                projected_score_spread=projected_score_spread,
                 development_range=profile.development_range,
                 bonus_markers_remaining=profile.bonus_markers_remaining,
                 completed_cities_below_limit=profile.completed_cities_below_limit,
@@ -1195,6 +1199,7 @@ def generate_upgrade_demonstration(
     route_slot=None,
     network_size=None,
     dual_upgrade=False,
+    projected_score_spread=DEFAULT_PROJECTED_SCORE_SPREAD,
 ):
     if map_num not in (1, 2, 3) or player_count not in (3, 4, 5):
         raise ValueError("Unsupported map or player count")
@@ -1210,6 +1215,16 @@ def generate_upgrade_demonstration(
         raise ValueError("Mid Keys network7 has no development budget for a third paid action")
     if stage == "early" and network_size is not None and network_size > 4:
         raise ValueError("Early Keys start cannot exceed its development profile")
+    if (
+        type(projected_score_spread) is not int
+        or projected_score_spread
+        not in (DEFAULT_PROJECTED_SCORE_SPREAD, BRITANNIA_END_TRAINING_SCORE_SPREAD)
+        or (
+            projected_score_spread != DEFAULT_PROJECTED_SCORE_SPREAD
+            and (map_num != 3 or stage != "end" or network_size is not None)
+        )
+    ):
+        raise ValueError("Wider projected-score spread requires a Britannia End generated lesson")
     if attacker_shape not in (None, *SHAPES) or defender_shape not in (None, *SHAPES):
         raise ValueError("Unsupported demonstration piece shape")
     if (
@@ -1248,6 +1263,7 @@ def generate_upgrade_demonstration(
                     route_slot,
                     network_size,
                     dual_upgrade,
+                    projected_score_spread,
                 )
             if result is not None:
                 return result

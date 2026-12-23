@@ -332,9 +332,9 @@ def summarize_failure(directory):
     with redirect_stdout(sys.stderr):
         directory = Path(directory)
         details = json.loads((directory / "diagnostics.json").read_text(encoding="utf-8"))
-        trace = json.loads((directory / "action_trace.json").read_text(encoding="utf-8"))
         if not isinstance(details, dict) or details.get("failure_kind") != "interaction_limit":
             raise ValueError("Choose an interaction-limit failure directory.")
+        trace = json.loads((directory / "action_trace.json").read_text(encoding="utf-8"))
         if (
             not isinstance(trace, list)
             or not trace

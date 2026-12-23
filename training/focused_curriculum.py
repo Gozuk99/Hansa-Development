@@ -16,11 +16,12 @@ from training.balanced_curriculum import (
     _PROFILE_BY_NAME,
     starting_bonus_marker_routes,
 )
-from training.curriculum import CurriculumRunError, StateDescriptor
+from training.curriculum import CurriculumRunError, StateDescriptor, TrainingSetupIntegrityError
 from training.focused_plan import (
     FOCUSED_BATCH_SIZE,
     FOCUSED_PROFILE,
     FOCUSED_SEED_WINDOW,
+    focused_recovery_seed,
     focused_resume_origin,
     focused_seed,
     focused_slot,
@@ -293,11 +294,13 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
             type(actual_seed) is not int
             or not setup_seed <= actual_seed < setup_seed + FOCUSED_SEED_WINDOW
         ):
-            raise StateGenerationError("Generator escaped its reserved setup seed window")
+            raise TrainingSetupIntegrityError("Generator escaped its reserved setup seed window")
 
     def _verify_origin(self, map_num, player_count, seed):
         if (map_num, player_count, seed) in self.focused_holdout_origins:
-            raise StateGenerationError("Generated starting position belongs to held-out evaluation")
+            raise TrainingSetupIntegrityError(
+                "Generated starting position belongs to held-out evaluation"
+            )
 
     def _generate_state(self, stage, seed, directory, *, map_num=None, player_count=None):
         # Evaluation is the untouched parent path, never the focused timetable.
@@ -305,26 +308,69 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
             return super()._generate_state(
                 stage, seed, directory, map_num=map_num, player_count=player_count
             )
+        retry = seed - (self.config.seed + self.game_number * 10_007)
+        setup_seed = self._training_attempt_setup_seed(seed, retry)
+        return self._generate_focused_training_state(
+            stage, setup_seed, directory, final_retry=retry == self.config.retry_limit
+        )
+
+    def _training_attempt_setup_seed(self, seed, retry_count):
+        if retry_count <= self.config.retry_limit:
+            return focused_seed(
+                self.training_generation_number, retry_count, self.config.retry_limit
+            )
+        return focused_recovery_seed(
+            self.training_generation_number, retry_count, self.config.retry_limit
+        )
+
+    def _generate_recovery_state(self, stage, seed, directory, retry_count):
+        setup_seed = self._training_attempt_setup_seed(seed, retry_count)
+        group_size = self.config.retry_limit + 1
+        return self._generate_focused_training_state(
+            stage,
+            setup_seed,
+            directory,
+            final_retry=(retry_count + 1) % group_size == 0,
+            fresh_only=retry_count >= 2 * group_size,
+        )
+
+    def _generate_focused_training_state(
+        self, stage, setup_seed, directory, *, final_retry, fresh_only=False
+    ):
         slot = self._current_focus_slot()
         self._pending_focused_key = None
         if (
             self.training_generation_number - self.focused_origin_generation
         ) % FOCUSED_BATCH_SIZE == 0:
             self._focused_board_keys.clear()
-        retry = seed - (self.config.seed + self.game_number * 10_007)
-        setup_seed = focused_seed(self.training_generation_number, retry, self.config.retry_limit)
-        if not slot.focused:
-            descriptor = super()._generate_state(stage, setup_seed, directory)
+        if not slot.focused or fresh_only:
+            descriptor = (
+                super()._generate_state(stage, setup_seed, directory, fresh_only=True)
+                if fresh_only
+                else super()._generate_state(stage, setup_seed, directory)
+            )
             actual_seed = descriptor.seed
             if descriptor.metadata_path is not None:
                 actual_seed = json.loads(descriptor.metadata_path.read_text())["attempt_seed"]
             self._verify_seed_window(setup_seed, actual_seed)
             self._verify_origin(descriptor.map_num, descriptor.player_count, actual_seed)
+            if fresh_only:
+                self._report(
+                    "Training Setup recovered: playing an ordinary Fresh game in the same cell"
+                )
             return descriptor
 
+        self._latest_descriptor = StateDescriptor(
+            directory / f"pending-{setup_seed}.hansa",
+            None,
+            slot.map_num,
+            slot.player_count,
+            setup_seed,
+            scenario=f"focus_{slot.family}",
+        )
         with redirect_stdout(StringIO()):
             start = _generate_verified_focused_start(
-                slot, setup_seed, self.trainer.config, final_retry=retry == self.config.retry_limit
+                slot, setup_seed, self.trainer.config, final_retry=final_retry
             )
         game = start.game
         self._verify_seed_window(setup_seed, game.seed)
