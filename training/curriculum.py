@@ -1768,7 +1768,9 @@ class CurriculumRunner:
 
         if total_games is None:
             total_games = self.config.training_games_per_batch
+        game_number_width = len(str(total_games))
         for game_index in range(total_games):
+            game_number_label = f"{game_index + 1:>{game_number_width}}/{total_games}"
             retry_reason = None
             training_exploration_mode = None
             for retry_count in range(self.config.retry_limit + 1):
@@ -1777,7 +1779,6 @@ class CurriculumRunner:
                     if retry_count == 0
                     else f" (retry {retry_count}: {retry_reason or 'unknown'})"
                 )
-                self._report(f"Training game {game_index + 1}/{total_games}{retry}...")
                 seed = self.config.seed + self.game_number * 10_007 + retry_count
                 generation_started = perf_counter()
                 try:
@@ -1785,10 +1786,13 @@ class CurriculumRunner:
                 except StateGenerationError as error:
                     unfinished += 1
                     retry_reason = f"generation constraints: {error}"
+                    self._report(f"Training Setup {game_number_label}{retry}: {retry_reason}")
                     continue
                 generation_seconds = perf_counter() - generation_started
                 maturity = (descriptor.scenario or stage.name).partition("+")[0]
                 exploration_maturity = _maturity_from_stage_name(maturity)
+                staged_game_label = f"{exploration_maturity.title():<5} {game_number_label}"
+                self._report(f"Training {staged_game_label}{retry}...")
                 if training_exploration_mode is None:
                     training_exploration_mode = self._training_exploration_mode(
                         exploration_maturity,
@@ -1844,7 +1848,7 @@ class CurriculumRunner:
                     unfinished += 1
                     retry_reason = result
                     self._report(
-                        f"Discarded unfinished training game {game_index + 1}/{total_games}: "
+                        f"Discarded unfinished training {staged_game_label}: "
                         f"{result}, {len(trajectory.action_trace)} interactions; not used for training"
                     )
                     continue
@@ -1892,7 +1896,7 @@ class CurriculumRunner:
                 )
                 learning = f"; learn {learning_seconds:.2f}s" if learning_seconds >= 1 else ""
                 self._report(
-                    f"Training game {game_index + 1}/{total_games}: {result}; "
+                    f"Training {staged_game_label}: {result}; "
                     f"{len(trajectory.action_trace)} interactions; "
                     f"{trajectory.spent_action_count} paid actions; "
                     f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
@@ -1932,7 +1936,7 @@ class CurriculumRunner:
             else:
                 save_completed_group()
                 raise CurriculumRunError(
-                    f"Training game {game_index + 1}/{total_games} did not complete after "
+                    f"Training {game_number_label} did not complete after "
                     f"{self.config.retry_limit + 1} attempts ({retry_reason}); "
                     "no unfinished game was used for training"
                 )

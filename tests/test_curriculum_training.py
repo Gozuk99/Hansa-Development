@@ -1835,6 +1835,34 @@ class CurriculumTrainingTests(unittest.TestCase):
                     runner._collect_evaluation(runner.config.stages[0], root)
                 self.assertEqual(trainer.collect_calls, 0)
 
+    def test_training_progress_shows_aligned_actual_board_maturity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = self.runner(root, training_games_per_batch=10, update_batch_size=10)
+            messages = []
+            runner.progress_callback = messages.append
+            original_generate = runner._generate_state
+            maturities = ("fresh", "early", "mid", "late", "end") * 2
+
+            def generate(stage, seed, directory, **kwargs):
+                descriptor = original_generate(stage, seed, directory, **kwargs)
+                if not kwargs:
+                    return replace(
+                        descriptor,
+                        scenario=f"{maturities[runner.game_number]}+upgrade_demo_actions_place",
+                    )
+                return descriptor
+
+            with mock.patch.object(runner, "_generate_state", side_effect=generate):
+                runner.run()
+
+            for index, maturity in enumerate(maturities, 1):
+                label = f"[Batch 1/1] Training {maturity.title():<5} {index:>2}/10"
+                self.assertIn(f"{label}...", messages)
+                self.assertTrue(
+                    any(message.startswith(f"{label}: normal;") for message in messages)
+                )
+
     def test_one_iteration_trains_evaluates_checkpoints_and_logs_csv(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1879,7 +1907,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertNotEqual(rows[0]["generation_seconds"], "")
             self.assertNotEqual(rows[0]["learning_seconds"], "")
             prefix = "[Batch 1/1] "
-            self.assertIn(f"{prefix}Training game 1/1...", messages)
+            self.assertIn(f"{prefix}Training End   1/1...", messages)
             self.assertIn(
                 f"{prefix}Starting stage 'mixed_end_game': 1 training games and 1 evaluation game(s)",
                 messages,
@@ -1892,7 +1920,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertTrue(
                 any(
-                    "Training game 1/1: normal; 1 interactions; 5 paid actions;" in message
+                    "Training End   1/1: normal; 1 interactions; 5 paid actions;" in message
                     for message in messages
                 )
             )
@@ -2320,7 +2348,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(runner.generated_seeds, [125, 10000])
             self.assertTrue(
                 any(
-                    "Training game 1/1 (retry 1: generation constraints:" in message
+                    "Training End   1/1 (retry 1: generation constraints:" in message
                     for message in messages
                 )
             )
