@@ -8,7 +8,7 @@ import hashlib
 import json
 import sys
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 
@@ -40,20 +40,24 @@ DEFAULT_CHECKPOINT = DEFAULT_DIRECTORY / "training_checkpoint.pth"
 DEFAULT_PLAYABLE_MODEL = ROOT / "hansa_nn_model.pth"
 DEFAULT_CSV = DEFAULT_DIRECTORY / "results.csv"
 DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
-SLEEP_WINDOW_START_HOUR = 11
-SLEEP_WINDOW_END_HOUR = 12
+SLEEP_CUTOFF_HOUR = 13
+SLEEP_CUTOFF_MINUTE = 30
 
 
-def evaluation_sleep_window_open(now=None):
-    """Return whether local wall time is within the scheduled sleep window."""
-    local_time = datetime.now().astimezone() if now is None else now
-    return SLEEP_WINDOW_START_HOUR <= local_time.hour < SLEEP_WINDOW_END_HOUR
+def evaluation_sleep_deadline(now=None):
+    """Return the next local cutoff, allowing an intentional evening restart."""
+    local_time = datetime.now() if now is None else now
+    deadline = local_time.replace(
+        hour=SLEEP_CUTOFF_HOUR, minute=SLEEP_CUTOFF_MINUTE, second=0, microsecond=0
+    )
+    return deadline + timedelta(days=1) if local_time > deadline else deadline
 
 
 def evaluation_sleep_callback(disabled):
     if disabled or sys.platform != "win32":
         return None
-    return evaluation_sleep_window_open
+    deadline = evaluation_sleep_deadline()
+    return lambda: datetime.now() >= deadline
 
 
 def sleep_computer():
@@ -206,8 +210,8 @@ def parse_args(argv=None):
         "--disable-evaluation-sleep",
         action="store_true",
         help=(
-            "On Windows, do not stop and put the computer to sleep when an evaluation suite finishes "
-            "between 11:00 AM and noon local time"
+            "On Windows, do not stop and put the computer to sleep after the first completed "
+            "evaluation at or after the next 1:30 PM local cutoff"
         ),
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
@@ -359,6 +363,7 @@ def _curriculum_config(args):
 
 
 def _mixed_experiment(args):
+    stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
     if args.csv is not None or args.playable_model is not None:
         raise ValueError(
             "Omit --csv and --playable-model; mixed training uses the copies beside its checkpoint"
@@ -393,7 +398,7 @@ def _mixed_experiment(args):
         completed_backup=args.mixed_backup,
         progress_callback=print,
         write_evaluation_records=not args.no_evaluation_records,
-        stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
+        stop_after_evaluation_callback=stop_after_evaluation,
     )
     if (
         runner.trainer.config.full_income_square_green_city
@@ -411,9 +416,7 @@ def _mixed_experiment(args):
             "the last verified completed backup and the same positions list."
         ) from error
     if runner.stopped_after_evaluation:
-        print(
-            "Evaluation finished during the scheduled sleep window. Experiment progress is saved."
-        )
+        print("Evaluation finished after the scheduled cutoff. Experiment progress is saved.")
         sleep_computer()
     else:
         print("Mixed training complete. The regular playable model was not changed.")
@@ -422,6 +425,7 @@ def _mixed_experiment(args):
 
 def main(argv=None):
     args = parse_args(argv)
+    stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
     if args.upgrade_demonstration and any(
         (
             args.focused_curriculum,
@@ -699,13 +703,13 @@ def main(argv=None):
         evaluation_suite_directory=args.evaluation_suite,
         evaluation_record_directory=None if args.no_evaluation_records else evaluation_records,
         progress_callback=print,
-        stop_after_evaluation_callback=evaluation_sleep_callback(args.disable_evaluation_sleep),
+        stop_after_evaluation_callback=stop_after_evaluation,
     )
     runner.shadow_filter_csv_path = shadow_log
     runner.run()
     if runner.stopped_after_evaluation:
         print(
-            "Evaluation suite finished during the 11:00 AM to noon local sleep window.\n"
+            "Evaluation suite finished at or after the scheduled 1:30 PM local cutoff.\n"
             "Training progress is saved; requesting full-system sleep."
         )
         sleep_computer()

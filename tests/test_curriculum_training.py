@@ -50,7 +50,7 @@ from training.targeted_state_generator import StateGenerationError
 from tests.action_helpers import evaluation_state
 from tools.run_curriculum_training import (
     evaluation_sleep_callback,
-    evaluation_sleep_window_open,
+    evaluation_sleep_deadline,
     main as run_curriculum_main,
     parse_args as parse_curriculum_args,
     sleep_computer,
@@ -546,17 +546,43 @@ class CurriculumTrainingTests(unittest.TestCase):
         self.assertTrue(
             parse_curriculum_args(["--disable-evaluation-sleep"]).disable_evaluation_sleep
         )
-        self.assertFalse(evaluation_sleep_window_open(datetime(2026, 1, 1, 10, 59, 59)))
-        self.assertTrue(evaluation_sleep_window_open(datetime(2026, 1, 1, 11, 0)))
-        self.assertTrue(evaluation_sleep_window_open(datetime(2026, 1, 1, 11, 59, 59)))
-        self.assertFalse(evaluation_sleep_window_open(datetime(2026, 1, 1, 12, 0)))
+        cutoff = datetime(2026, 1, 1, 13, 30)
+        self.assertEqual(evaluation_sleep_deadline(datetime(2026, 1, 1, 13, 29, 59)), cutoff)
+        self.assertEqual(evaluation_sleep_deadline(cutoff), cutoff)
+        self.assertEqual(
+            evaluation_sleep_deadline(datetime(2026, 1, 1, 13, 30, 1)),
+            datetime(2026, 1, 2, 13, 30),
+        )
 
     def test_sleep_callback_only_arms_on_windows_unless_disabled(self):
         with mock.patch("tools.run_curriculum_training.sys.platform", "linux"):
             self.assertIsNone(evaluation_sleep_callback(False))
         with mock.patch("tools.run_curriculum_training.sys.platform", "win32"):
             self.assertIsNone(evaluation_sleep_callback(True))
-            self.assertIs(evaluation_sleep_callback(False), evaluation_sleep_window_open)
+            with mock.patch("tools.run_curriculum_training.datetime") as clock:
+                clock.now.return_value = datetime(2026, 1, 1, 2, 0)
+                callback = evaluation_sleep_callback(False)
+                clock.now.return_value = datetime(2026, 1, 1, 13, 29, 59)
+                self.assertFalse(callback())
+                clock.now.return_value = datetime(2026, 1, 1, 13, 30)
+                self.assertTrue(callback())
+                clock.now.return_value = datetime(2026, 1, 1, 16, 0)
+                self.assertTrue(callback())
+                clock.now.return_value = datetime(2026, 1, 2, 1, 0)
+                self.assertTrue(callback())
+
+    def test_evening_restart_uses_next_day_cutoff(self):
+        with (
+            mock.patch("tools.run_curriculum_training.sys.platform", "win32"),
+            mock.patch("tools.run_curriculum_training.datetime") as clock,
+        ):
+            clock.now.return_value = datetime(2026, 1, 1, 22, 0)
+            callback = evaluation_sleep_callback(False)
+            self.assertFalse(callback())
+            clock.now.return_value = datetime(2026, 1, 2, 13, 29, 59)
+            self.assertFalse(callback())
+            clock.now.return_value = datetime(2026, 1, 2, 13, 30)
+            self.assertTrue(callback())
 
     @mock.patch("tools.run_curriculum_training.sys.platform", "win32")
     @mock.patch("tools.run_curriculum_training.ctypes.WinDLL", create=True)
