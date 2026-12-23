@@ -723,6 +723,7 @@ def verify_completed_backup(directory):
 class CurriculumRunner:
     _supports_mixed_plan = False
     _supports_focused_profile = False
+    _supports_verified_partial_restart = False
 
     def __init__(
         self,
@@ -762,7 +763,7 @@ class CurriculumRunner:
             raise ValueError("This checkpoint requires its original focused curriculum profile")
         if "mixed_plan_id" in saved and not self._supports_mixed_plan:
             raise ValueError("This checkpoint requires its original mixed training plan")
-        if saved.get("batch_complete") is False:
+        if saved.get("batch_complete") is False and not self._supports_verified_partial_restart:
             raise ValueError(
                 "Checkpoint contains an unfinished curriculum batch; restore a completed batch"
                 + self._recovery_hint(saved)
@@ -774,7 +775,14 @@ class CurriculumRunner:
                 self.csv_path.lstat()
             except FileNotFoundError:
                 if (
-                    saved.get("batch_complete") is True
+                    (
+                        saved.get("batch_complete") is True
+                        or (
+                            self._supports_verified_partial_restart
+                            and saved.get("batch_complete") is False
+                            and saved.get("upgrade_demonstration_partial_version") == 1
+                        )
+                    )
                     and isinstance(results_digest, str)
                     and len(results_digest) == 64
                     and all(char in "0123456789abcdef" for char in results_digest)
@@ -1662,6 +1670,7 @@ class CurriculumRunner:
                 writer.writeheader()
             writer.writerows(rows)
         self._start_new_results_csv = False
+        return write_header or replacement is not None
 
     def _shadow_filter_rows(self, trajectory, descriptor, stage, retry_count, game_number):
         records = getattr(trajectory, "shadow_filter_records", ())
@@ -1746,8 +1755,9 @@ class CurriculumRunner:
             if not pending_game_numbers:
                 return
             starting_new_results = self._start_new_results_csv
-            if starting_new_results:
-                # Claim the missing log before replacing any completed checkpoint or weights.
+            bind_partial_results = self._supports_verified_partial_restart
+            if starting_new_results or bind_partial_results:
+                # Claim a new log or bind the exact partial results before saving its checkpoint.
                 self._append_csv(pending_rows)
             self.trainer.save_checkpoint(
                 self.checkpoint_path,
@@ -1755,7 +1765,7 @@ class CurriculumRunner:
                 curriculum_state=self._curriculum_state(batch_complete=False),
             )
             self.trainer.model.save_model(self.playable_model_path)
-            if not starting_new_results:
+            if not starting_new_results and not bind_partial_results:
                 self._append_csv(pending_rows)
             self._append_shadow_filter_csv(pending_shadow_filter_rows)
             backup = self._create_rolling_backup()
@@ -2184,7 +2194,12 @@ class CurriculumRunner:
         saved = self.trainer.curriculum_state or {}
         if self._start_new_results_csv:
             self._report(
-                "Results CSV is missing; starting a new log from the completed checkpoint."
+                "Results CSV is missing; starting a new log from "
+                + (
+                    "verified partial training weights."
+                    if saved.get("batch_complete") is False
+                    else "the completed checkpoint."
+                )
             )
         elif saved.get("batch_complete") is True and "results_sha256" in saved:
             # A prior run may have stopped after writing its complete checkpoint

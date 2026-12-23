@@ -555,9 +555,17 @@ snapshot remains available if training or a newer backup is interrupted.
 Ordinary custom checkpoint paths use `<checkpoint filename>.run/backups/`.
 Mixed-position experiments use `backups/` beside the experiment checkpoint.
 
-An active checkpoint can be marked incomplete while the batch is in progress.
-It cannot resume partway through a batch. For the default run, with training
-stopped, copy `training_checkpoint.pth` to `training_output/curriculum/` and
+Upgrade-demonstration training saves completed games with the matching report
+checksum. After an interruption, rerun the same command to keep the saved
+weights and begin a new batch; the interrupted batch has no evaluation. If the
+results CSV is intentionally absent, a new report is created. An older unbound
+partial upgrade-demonstration checkpoint may be recovered only after moving the
+old CSV away and verifying the matching weights, previous completed backup, and
+recorded starting-state hashes. The original partial weights are preserved.
+
+Other incomplete checkpoints, or mismatched recovery files, still require a
+verified completed backup. For the default run, with training stopped, copy
+`training_checkpoint.pth` to `training_output/curriculum/` and
 `hansa_nn_model.pth` to the repository root from the same verified completed
 backup. To keep the old log, also restore that backup's matching `results.csv`
 to `training_output/curriculum/`. To start a fresh log instead, leave the live
