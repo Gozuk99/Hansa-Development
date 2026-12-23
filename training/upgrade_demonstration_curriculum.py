@@ -1,0 +1,395 @@
+"""Opt-in upgrade demonstration curriculum using the existing shared model."""
+
+import json
+from collections import defaultdict
+from contextlib import redirect_stdout
+from dataclasses import dataclass
+from io import StringIO
+from random import Random
+
+from game.persistence import save_game
+from training.balanced_curriculum import (
+    BalancedCurriculumRunner,
+    _PROFILE_BY_NAME,
+    starting_bonus_marker_routes,
+)
+from training.curriculum import CurriculumRunError, StateDescriptor, _validate_backup_artifacts
+from training.focused_plan import FOCUSED_SEED_WINDOW, focused_seed
+from training.practice_overlap import verified_holdout
+from training.targeted_state_generator import StateGenerationError, _development_total
+from training.training_balance import CONFIGURATIONS, configuration_at
+from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+DEMONSTRATION_PROFILE = "upgrade_demo_v1"
+DEMONSTRATION_STAGES = ("fresh", "early", "mid", "late", "end")
+DEMONSTRATION_ABILITIES = ("Actions", "Bank", "Book", "Privilege", "Keys")
+_STRATA = tuple(
+    (board, seats, stage, ability)
+    for board, seats in CONFIGURATIONS
+    for stage in DEMONSTRATION_STAGES
+    for ability in DEMONSTRATION_ABILITIES
+)
+DEMONSTRATION_CYCLE_SIZE = len(_STRATA)
+_APPROACHES = ("place", "move", "displace")
+_DISPLACE_SHAPES = tuple(
+    (attacker, defender) for attacker in ("square", "circle") for defender in ("square", "circle")
+)
+
+
+@dataclass(frozen=True)
+class UpgradeDemonstrationSlot:
+    index: int
+    demonstration: bool
+    map_num: int
+    player_count: int
+    stage: str | None = None
+    ability: str | None = None
+    approach: str | None = None
+    attacker_shape: str | None = None
+    defender_shape: str | None = None
+    network_size: int | None = None
+
+
+def upgrade_demonstration_slot(seed, completed_since_origin):
+    if type(completed_since_origin) is not int or completed_since_origin < 0:
+        raise ValueError("Upgrade demonstration cursor must be nonnegative")
+    block, offset = divmod(completed_since_origin, 10)
+    if offset == 9:
+        board, seats = configuration_at(seed, block)
+        return UpgradeDemonstrationSlot(block, False, board, seats)
+    index = block * 9 + offset
+    cycle, within = divmod(index, DEMONSTRATION_CYCLE_SIZE)
+    indices = list(range(DEMONSTRATION_CYCLE_SIZE))
+    Random(seed + 41_009 + cycle * 1_000_003).shuffle(indices)
+    stratum = indices[within]
+    board, seats, stage, ability = _STRATA[stratum]
+    approach = _APPROACHES[(stratum + cycle) % len(_APPROACHES)]
+    attacker, defender = None, None
+    if approach == "displace":
+        attacker, defender = _DISPLACE_SHAPES[(stratum // 3 + cycle // 3) % len(_DISPLACE_SHAPES)]
+    network_size = None
+    if ability == "Keys":
+        # A genuine fresh/early board has a small network; balance sizes 2 and 3.
+        cell, stage_index = divmod(
+            stratum // len(DEMONSTRATION_ABILITIES), len(DEMONSTRATION_STAGES)
+        )
+        if stage in ("fresh", "early"):
+            occurrence = cycle * 18 + cell * 2 + stage_index
+            size_block, size_offset = divmod(occurrence, 2)
+            sizes = [2, 3]
+            Random(seed + 83_011 + size_block * 1_000_003).shuffle(sizes)
+        else:
+            # Later stages use a 2–7 bell-shaped distribution, peaking at 4 and 5.
+            occurrence = cycle * 27 + cell * 3 + stage_index - 2
+            size_block, size_offset = divmod(occurrence, 20)
+            sizes = [2] + [3] * 3 + [4] * 6 + [5] * 6 + [6] * 3 + [7]
+            Random(seed + 93_011 + size_block * 1_000_003).shuffle(sizes)
+        network_size = sizes[size_offset]
+    return UpgradeDemonstrationSlot(
+        index, True, board, seats, stage, ability, approach, attacker, defender, network_size
+    )
+
+
+def demonstration_resume_origin(saved, generation_number, holdout_id, policy):
+    if type(generation_number) is not int or generation_number < 0:
+        raise ValueError("Upgrade demonstration generation cursor is invalid")
+    keys = {
+        "upgrade_demonstration_profile",
+        "upgrade_demonstration_origin_generation",
+        "upgrade_demonstration_holdout_id",
+        "upgrade_demonstration_policy",
+    }
+    present = keys & saved.keys()
+    if not present:
+        return generation_number
+    if present != keys:
+        raise ValueError("Upgrade demonstration checkpoint metadata is incomplete")
+    origin = saved["upgrade_demonstration_origin_generation"]
+    if (
+        type(origin) is not int
+        or not 0 <= origin <= generation_number
+        or (generation_number - origin) % 10
+    ):
+        raise ValueError(
+            "Upgrade demonstration checkpoint must resume at a complete curriculum batch"
+        )
+    if (
+        saved["upgrade_demonstration_profile"] != DEMONSTRATION_PROFILE
+        or saved["upgrade_demonstration_holdout_id"] != holdout_id
+        or saved["upgrade_demonstration_policy"] != policy
+    ):
+        raise ValueError("Upgrade demonstration schedule, policy or holdout changed")
+    return origin
+
+
+def _policy_identity(trainer_config, config):
+    return {
+        "full_income_square_green_city": trainer_config.full_income_square_green_city,
+        "disable_move_action": trainer_config.disable_move_action,
+        "move_general_stock_threshold": trainer_config.move_general_stock_threshold,
+        "curriculum_seed": config.seed,
+        "retry_limit": config.retry_limit,
+    }
+
+
+def summarize_upgrade_rankings(rows):
+    """Average meaningful choices per game, then per comparable board/lesson group."""
+    totals = defaultdict(list)
+    for row in rows:
+        if (
+            not row.get("upgrade_demonstration_rankings")
+            or not row.get("run", "").startswith("training_")
+            or "upgrade_demo_" not in (row.get("scenario") or "")
+        ):
+            continue
+        scenario = (row.get("scenario") or "").split("upgrade_demo_", 1)[-1]
+        ability = scenario.split("_", 1)[0]
+        stage = row["run"].removeprefix("training_").removesuffix("_zero_epsilon")
+        games = defaultdict(list)
+        for ranking in json.loads(row["upgrade_demonstration_rankings"]):
+            count = ranking["legal_group_count"]
+            rank = ranking["model_rank"]
+            if count <= 1:
+                continue  # Choosing the only action does not demonstrate learning.
+            metrics = (
+                100 * (count - rank) / (count - 1),
+                100 * (rank == 1),
+                100 * ranking["top_k_eligible"],
+            )
+            games[ranking["action_category"]].append(metrics)
+            if ranking.get("is_goal_claim"):
+                games["goal_claim"].append(metrics)
+        for category, scores in games.items():
+            key = f"{ability}|{category}|{row['map']}|{row['player_count']}|{stage}"
+            totals[key].append([sum(column) / len(column) for column in zip(*scores, strict=True)])
+    return {
+        key: [sum(column) / len(column) for column in zip(*games, strict=True)]
+        for key, games in totals.items()
+    }
+
+
+def upgrade_ranking_summary_lines(previous, current):
+    """Plain-language trends on matching groups, not changes in overall playing strength."""
+    categories = (
+        ("Place", "place"),
+        ("Displace", "displace"),
+        ("Start Move", "move"),
+        ("Move pickup", "move_pickup"),
+        ("Move placement", "move_placement"),
+        ("Claim", "claim"),
+    )
+    comparisons = [
+        (name, lambda key, cat=category: key.split("|")[1] == cat) for name, category in categories
+    ]
+    comparisons += [
+        (
+            f"{ability} upgrade Claim",
+            lambda key, ab=ability.lower(): key.split("|")[:2] == [ab, "goal_claim"],
+        )
+        for ability in DEMONSTRATION_ABILITIES
+    ]
+    for label, matches in comparisons:
+        keys = [key for key in current if matches(key) and (not previous or key in previous)]
+        if not keys:
+            continue
+
+        def means(summary):
+            return [sum(summary[key][i] for key in keys) / len(keys) for i in range(3)]
+
+        new = means(current)
+        if not previous:
+            yield f"{label}: baseline; ranks above {new[0]:.1f}% of alternatives; first choice {new[1]:.1f}%; Top-K {new[2]:.1f}%"
+            continue
+        old = means(previous)
+        delta = new[0] - old[0]
+        # Require a clear direction instead of labelling small or conflicting changes as gains.
+        result = "unchanged or mixed"
+        if delta >= 2 and new[1] >= old[1] - 2:
+            result = "improved"
+        elif delta <= -2 and new[1] <= old[1] + 2:
+            result = "worse"
+        yield (
+            f"{label}: {result}; ranks above {old[0]:.1f}% → {new[0]:.1f}% of alternatives; "
+            f"first choice {old[1]:.1f}% → {new[1]:.1f}%; Top-K {old[2]:.1f}% → {new[2]:.1f}% ({len(keys)} matched groups)"
+        )
+
+
+class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
+    """Continue completed weights with a 90/10 upgrade demonstration mix."""
+
+    _supports_focused_profile = True
+
+    def __init__(self, trainer, config, *args, **kwargs):
+        saved = trainer.curriculum_state or {}
+        if config.training_games_per_batch <= 0 or config.training_games_per_batch % 10:
+            raise ValueError(
+                "Upgrade demonstration requires a positive multiple of 10 training games per batch"
+            )
+        if (
+            config.opening_upgrade_bonus
+            or trainer.config.opening_placement_preference
+            or trainer.config.learn_avoidable_move_undos
+            or "mixed_plan_id" in saved
+        ):
+            raise ValueError(
+                "Keep upgrade demonstration separate from opening, undo and mixed experiments"
+            )
+        if saved.get("batch_complete") is not True or not saved.get("results_sha256"):
+            raise ValueError("Restore a verified completed batch before upgrade demonstration")
+        super().__init__(trainer, config, *args, **kwargs)
+        _validate_backup_artifacts(
+            self.checkpoint_path, self.playable_model_path, compare_playable=True
+        )
+        self.demonstration_holdout_origins, self.demonstration_holdout_id = verified_holdout(
+            (self.evaluation_suite_directory,), pin_assets=True
+        )
+        if saved.get("focused_holdout_id") not in (None, self.demonstration_holdout_id):
+            raise ValueError("Changing curriculum must not change held-out evaluation")
+        self.demonstration_rank_summary = saved.get("upgrade_demonstration_rank_summary", {})
+        self.demonstration_origin_generation = demonstration_resume_origin(
+            saved,
+            self.training_generation_number,
+            self.demonstration_holdout_id,
+            _policy_identity(trainer.config, config),
+        )
+
+    def _current_slot(self):
+        return upgrade_demonstration_slot(
+            self.config.seed, self.training_generation_number - self.demonstration_origin_generation
+        )
+
+    def _configuration_for_game(self):
+        slot = self._current_slot()
+        return slot.map_num, slot.player_count
+
+    def _maturity_for_game(self, generation_number=None):
+        if generation_number is None:
+            generation_number = self._current_slot().index
+        return super()._maturity_for_game(generation_number)
+
+    def _move_continuation_spec(self, maturity, generation_number=None):
+        if generation_number is None:
+            generation_number = self._current_slot().index
+        return super()._move_continuation_spec(maturity, generation_number)
+
+    def _curriculum_state(self, *, batch_complete=True):
+        return {
+            **super()._curriculum_state(batch_complete=batch_complete),
+            "upgrade_demonstration_profile": DEMONSTRATION_PROFILE,
+            "upgrade_demonstration_origin_generation": self.demonstration_origin_generation,
+            "upgrade_demonstration_holdout_id": self.demonstration_holdout_id,
+            "upgrade_demonstration_rank_summary": self.demonstration_rank_summary,
+            "upgrade_demonstration_policy": _policy_identity(self.trainer.config, self.config),
+        }
+
+    def _verify_origin(self, map_num, player_count, seed, setup_seed):
+        if type(seed) is not int or not setup_seed <= seed < setup_seed + FOCUSED_SEED_WINDOW:
+            raise StateGenerationError("Generator escaped its reserved setup seed window")
+        if (map_num, player_count, seed) in self.demonstration_holdout_origins:
+            raise StateGenerationError("Generated starting position belongs to held-out evaluation")
+
+    def _generate_state(
+        self, stage, seed, directory, *, map_num=None, player_count=None, fresh_only=False
+    ):
+        if map_num is not None or player_count is not None:
+            return super()._generate_state(
+                stage,
+                seed,
+                directory,
+                map_num=map_num,
+                player_count=player_count,
+                fresh_only=fresh_only,
+            )
+        slot = self._current_slot()
+        retry = seed - (self.config.seed + self.game_number * 10_007)
+        setup_seed = focused_seed(self.training_generation_number, retry, self.config.retry_limit)
+        if not slot.demonstration:
+            descriptor = super()._generate_state(
+                stage, setup_seed, directory, fresh_only=fresh_only
+            )
+            actual_seed = descriptor.seed
+            if descriptor.metadata_path is not None:
+                actual_seed = json.loads(descriptor.metadata_path.read_text())["attempt_seed"]
+            self._verify_origin(
+                descriptor.map_num, descriptor.player_count, actual_seed, setup_seed
+            )
+            return descriptor
+        with redirect_stdout(StringIO()):
+            demo = generate_upgrade_demonstration(
+                slot.map_num,
+                slot.player_count,
+                setup_seed,
+                slot.stage,
+                slot.ability,
+                slot.approach,
+                attacker_shape=slot.attacker_shape,
+                defender_shape=slot.defender_shape,
+                maturity_profile=_PROFILE_BY_NAME[slot.stage],
+                network_size=slot.network_size,
+            )
+        game = demo.start_game
+        if (game.map_num, len(game.players), demo.stage, demo.ability, demo.approach) != (
+            slot.map_num,
+            slot.player_count,
+            slot.stage,
+            slot.ability,
+            slot.approach,
+        ):
+            raise StateGenerationError("Upgrade demonstration does not match its scheduled lesson")
+        self._verify_origin(game.map_num, len(game.players), game.seed, setup_seed)
+        label = f"{slot.stage}+upgrade_demo_{slot.ability.lower()}_{slot.approach}"
+        if slot.approach == "displace":
+            label += f"_{slot.attacker_shape}_{slot.defender_shape}"
+        if slot.network_size is not None:
+            if demo.network_size != slot.network_size:
+                raise StateGenerationError(
+                    "Keys demonstration network size does not match its lesson"
+                )
+            label += f"_network{demo.network_size}"
+        path = save_game(game, directory / f"upgrade-demo-{game.seed}.hansa")
+        descriptor = StateDescriptor(
+            path,
+            None,
+            game.map_num,
+            len(game.players),
+            game.seed,
+            scenario=label,
+            starting_position=slot.stage,
+            starting_scores_by_seat=tuple(p.score for p in game.players),
+            starting_development_by_seat=tuple(_development_total(game, p) for p in game.players),
+            mission_cards_enabled=game.use_mission_cards,
+            emperors_favour_enabled=game.use_emperors_favour,
+            emperors_favour_tiles=tuple(game.tile_pool),
+            bonus_marker_supply_mode="standard",
+            bonus_marker_draw_supply=tuple(game.selected_map.bonus_marker_pool),
+            starting_bonus_marker_routes=starting_bonus_marker_routes(game),
+            upgrade_demonstration_actions=demo.collector_actions,
+            upgrade_demonstration_goal=(
+                demo.actor_index,
+                demo.ability,
+                demo.track_before,
+                demo.track_after,
+            ),
+        )
+        self._latest_descriptor = descriptor
+        return descriptor
+
+    def _collect_training(self, stage, directory, *, total_games=None):
+        rows, descriptors, unfinished = super()._collect_training(
+            stage, directory, total_games=total_games
+        )
+        summary = summarize_upgrade_rankings(rows)
+        self._report("Upgrade demonstration progress (taught choices before each game learns):")
+        for line in upgrade_ranking_summary_lines(self.demonstration_rank_summary, summary):
+            self._report(line)
+        self.demonstration_rank_summary = summary
+        return rows, descriptors, unfinished
+
+    def _collect_evaluation(self, stage, directory):
+        origins, identity = verified_holdout((self.evaluation_suite_directory,), pin_assets=True)
+        if (
+            origins != self.demonstration_holdout_origins
+            or identity != self.demonstration_holdout_id
+        ):
+            raise CurriculumRunError("Held-out evaluation changed during upgrade demonstration")
+        return super()._collect_evaluation(stage, directory)
