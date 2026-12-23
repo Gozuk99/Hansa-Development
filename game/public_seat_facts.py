@@ -33,3 +33,18 @@ def public_seat_facts(game):
             )
         )
     return tuple(facts)
+
+
+def public_facts_and_projected_scores(game):
+    """Reuse public scoring facts for reward totals without exposing Mission Cards."""
+    facts = public_seat_facts(game)
+    totals = tuple(
+        values[-1]
+        + (
+            game.get_mission_card_points(player)
+            if game.use_mission_cards and player.mission_card
+            else 0
+        )
+        for player, values in zip(game.players, facts, strict=True)
+    )
+    return facts, totals

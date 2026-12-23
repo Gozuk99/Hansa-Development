@@ -1,4 +1,3 @@
-from collections import deque
 from functools import cache
 
 from map_data.constants import DARK_GREEN
@@ -133,23 +132,17 @@ def gather_empty_adjacent_posts(
         raise InvalidActionError("Displacement has no originating route")
 
     visited_routes = {start_route}
-    queue = deque(get_adjacent_routes(start_route, start_route.region))
+    level = get_adjacent_routes(start_route, start_route.region)
 
-    while queue:
-        level_size = len(queue)
+    while level:
         empty_posts = []
-        next_level_routes = []
+        current_level = []
 
-        for _ in range(level_size):
-            current_route = queue.popleft()
+        for current_route in level:
             if current_route in visited_routes:
                 continue
             visited_routes.add(current_route)
-
-            adjacent_routes = get_adjacent_routes(current_route, start_route.region)
-            for route in adjacent_routes:
-                if route not in visited_routes and route not in next_level_routes:
-                    next_level_routes.append(route)
+            current_level.append(current_route)
 
             for post in current_route.posts:
                 if _post_accepts_any_shape(
@@ -160,7 +153,14 @@ def gather_empty_adjacent_posts(
         if empty_posts:
             return empty_posts
 
-        queue.extend(next_level_routes)
+        # Only expand deeper routes if this entire distance has no legal targets.
+        # All routes at the current distance are already visited, so omitting
+        # their duplicate queue entries preserves the remaining discovery order.
+        level = []
+        for current_route in current_level:
+            for route in get_adjacent_routes(current_route, start_route.region):
+                if route not in visited_routes and route not in level:
+                    level.append(route)
 
     return []
 

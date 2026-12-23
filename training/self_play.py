@@ -61,6 +61,7 @@ from game.game_info import GREEN_CITY_SKIP_INDEX
 from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
+from game.public_seat_facts import public_facts_and_projected_scores
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
@@ -4637,7 +4638,7 @@ class SelfPlayTrainer:
         output = redirect_stdout(io.StringIO()) if quiet else nullcontext()
         if detailed_profiling:
             scoring_started = perf_counter()
-        projected_before = game.projected_scores()
+        public_facts, projected_before = public_facts_and_projected_scores(game)
         if detailed_profiling:
             scoring_seconds += perf_counter() - scoring_started
 
@@ -4701,7 +4702,7 @@ class SelfPlayTrainer:
                 try:
                     if detailed_profiling:
                         observation_started = perf_counter()
-                    observation = self.encoder.build(game)
+                    observation = self.encoder.build(game, public_facts=public_facts)
                     if detailed_profiling:
                         observation_seconds += perf_counter() - observation_started
                         legality_started = perf_counter()
@@ -4732,6 +4733,7 @@ class SelfPlayTrainer:
                         validate_game(game)
                         if game.game_end:
                             break
+                        public_facts = None
                         continue
                     legal_indices = mask.nonzero(as_tuple=False).flatten()
                     if game.waiting_for_bm_swap_office or mask[SWAP_OFFICE_ACTIVATION_INDEX]:
@@ -5411,7 +5413,7 @@ class SelfPlayTrainer:
                         )
                 if detailed_profiling:
                     scoring_started = perf_counter()
-                projected_after = game.projected_scores()
+                public_facts, projected_after = public_facts_and_projected_scores(game)
                 if detailed_profiling:
                     scoring_seconds += perf_counter() - scoring_started
                     reward_started = perf_counter()
