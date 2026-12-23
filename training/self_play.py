@@ -2030,6 +2030,67 @@ def apply_local_training_targets(decisions):
     )
 
 
+def _upgrade_demonstration_alternatives(
+    game, semantic_groups, selected_position, goal_route_slot, *, goal_claim=False
+):
+    """Prefer a productive lesson without teaching conflicting upgrade preferences.
+
+    Several valid upgrade paths can share an identical board observation. Do not
+    rank those against one another, or invent a preference between donor pickups.
+    All supplied groups already come from the actual training policy mask.
+    """
+    phase = game.turn_phase
+    selected = _ACTIONS_BY_INDEX[semantic_groups[selected_position][0]]
+    others = tuple(
+        group for position, group in enumerate(semantic_groups) if position != selected_position
+    )
+    if goal_claim and phase is TurnPhase.ACTIONS and isinstance(selected, RouteInteraction):
+        # Other claims and optional free marker/tile choices may also be good.
+        return tuple(
+            group
+            for group in others
+            if isinstance(_ACTIONS_BY_INDEX[group[0]], (PostInteraction, IncomeInteraction))
+        )
+    if not isinstance(selected, PostInteraction):
+        return ()
+    route, post = game.post_context(selected.post_slot)
+    target = goal_route_slot is not None and game.selected_map.routes[goal_route_slot] is route
+    begins_move = phase is TurnPhase.ACTIONS and post.owner is game.current_player
+    # A genuine Move initiation may start on a donor route. A preparatory
+    # Placement elsewhere or a later pickup/restoration has no such comparison.
+    if phase is TurnPhase.ACTIONS:
+        if not target and not begins_move:
+            return ()
+    elif phase is TurnPhase.MOVE_PIECES:
+        if not target or post.owner is not None:
+            return ()
+    else:
+        return ()
+
+    def unrelated_placement(group):
+        action = _ACTIONS_BY_INDEX[group[0]]
+        if not isinstance(action, PostInteraction):
+            return False
+        candidate, vacancy = game.post_context(action.post_slot)
+        return bool(
+            candidate is not route
+            and (
+                goal_route_slot is None
+                or candidate is not game.selected_map.routes[goal_route_slot]
+            )
+            and vacancy.owner is None
+            and all(piece.owner is None for piece in candidate.posts)
+            and not any(city.upgrade_city_type for city in candidate.cities)
+            and candidate.bonus_marker is None
+            and not candidate.has_permanent_bm_type
+            and candidate.region is None
+            and not candidate.tribute_owners
+            and not candidate.block_marker_owners
+        )
+
+    return tuple(group for group in others if unrelated_placement(group))
+
+
 def _upgrade_demonstration_ranking(
     game, step, actor_index, tier, selection, group_index, *, goal_claim=False
 ):
@@ -4185,6 +4246,7 @@ class SelfPlayTrainer:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
         demonstration = tuple(upgrade_demonstration_actions)
+        demonstration_route_slot = None
         if bool(demonstration) != (upgrade_demonstration_goal is not None):
             raise ValueError("Upgrade demonstration needs its action prefix and goal together")
         if demonstration:
@@ -4208,6 +4270,12 @@ class SelfPlayTrainer:
                     "Each demonstration step needs an actor, action index and teach flag"
                 )
             learner, ability, track_before, track_after = upgrade_demonstration_goal
+            goal_index = demonstration[-1][1]
+            goal_action = (
+                _ACTIONS_BY_INDEX[goal_index] if 0 <= goal_index < len(_ACTIONS_BY_INDEX) else None
+            )
+            if isinstance(goal_action, RouteInteraction) and goal_action.interaction_slot >= 3:
+                demonstration_route_slot = goal_action.route_slot
             if (
                 type(learner) is not int
                 or not isinstance(ability, str)
@@ -4286,7 +4354,23 @@ class SelfPlayTrainer:
                 not 0 <= step[0] < len(game.players) for step in demonstration
             ):
                 raise ValueError("Upgrade demonstration has an invalid actor")
+            if demonstration_route_slot is None or demonstration_route_slot >= len(
+                game.selected_map.routes
+            ):
+                raise IncompleteGameError(
+                    "Upgrade demonstration must finish with a valid route claim"
+                )
             track_attribute = ability.lower()
+            endpoint, option = divmod(goal_action.interaction_slot - 3, 2)
+            goal_route = game.selected_map.routes[demonstration_route_slot]
+            if (
+                endpoint >= len(goal_route.cities)
+                or option >= len(goal_route.cities[endpoint].upgrade_city_type)
+                or goal_route.cities[endpoint].upgrade_city_type[option].lower() != track_attribute
+            ):
+                raise IncompleteGameError(
+                    "Upgrade demonstration must finish with the named upgrade claim"
+                )
             if _upgrade_demonstration_track(game.players[learner], track_attribute) != track_before:
                 raise IncompleteGameError(
                     "Upgrade demonstration start track did not match its proof"
@@ -4819,10 +4903,12 @@ class SelfPlayTrainer:
                             group_scores,
                         )
                         if demonstrated:
-                            demonstration_alternatives = tuple(
-                                other
-                                for position, other in enumerate(semantic_action_groups)
-                                if position != group_index
+                            demonstration_alternatives = _upgrade_demonstration_alternatives(
+                                game,
+                                semantic_action_groups,
+                                group_index,
+                                demonstration_route_slot,
+                                goal_claim=action_number == len(demonstration),
                             )
                             demonstration_ranking = _upgrade_demonstration_ranking(
                                 game,
