@@ -2740,6 +2740,37 @@ def pointless_final_placement_lesson_eligible(
     )
 
 
+def _predicted_pointless_final_placement_type(
+    origin_pieces,
+    placed_destination_posts,
+    post_routes,
+    post,
+    shape,
+    *,
+    snapshot=None,
+    post_route_indices=None,
+):
+    """Classify one predicted final placement without examining alternatives."""
+    if not origin_pieces:
+        return None
+    owner = origin_pieces[0][1]
+    candidate_destination_pieces = tuple(
+        (
+            destination_post,
+            owner if destination_post is post else destination_post.owner,
+            shape if destination_post is post else destination_post.owner_piece_shape,
+        )
+        for destination_post in (*placed_destination_posts, post)
+    )
+    return _pointless_movement_type_from_piece_states(
+        origin_pieces,
+        candidate_destination_pieces,
+        post_routes,
+        snapshot=snapshot,
+        post_route_indices=post_route_indices,
+    )
+
+
 def pointless_final_placement_action_groups(
     origin_pieces,
     placed_destination_posts,
@@ -2755,6 +2786,19 @@ def pointless_final_placement_action_groups(
     if not origin_pieces:
         return (), (), None
     owner = origin_pieces[0][1]
+    origin_posts = {post for post, _, _ in origin_pieces}
+    origin_routes = (
+        {post_routes.get(post) for post in origin_posts} if post_routes is not None else set()
+    )
+    has_snapshot = snapshot is not None and post_route_indices is not None
+    can_skip = post_routes is not None and None not in origin_routes
+    if can_skip and has_snapshot:
+        # Keep the full classifier for incomplete snapshot metadata.
+        try:
+            for post in origin_posts.union(placed_destination_posts):
+                snapshot[post_route_indices[post]][post_routes[post].posts.index(post)]
+        except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+            can_skip = False
     selected_group = ()
     selected_type = None
     nonpointless_groups = []
@@ -2770,20 +2814,35 @@ def pointless_final_placement_action_groups(
                 member_types = []
                 break
             shape = "circle" if action.shape is PieceShape.MERCHANT else "square"
-            candidate_destination_posts = tuple(placed_destination_posts) + (post,)
-            candidate_destination_pieces = tuple(
-                (
-                    destination_post,
-                    owner if destination_post is post else destination_post.owner,
-                    shape if destination_post is post else destination_post.owner_piece_shape,
-                )
-                for destination_post in candidate_destination_posts
-            )
+            # An unrelated route cannot exactly restore an origin or be an
+            # equivalent same-route rearrangement. The pre-Move snapshot can
+            # still prove restoration after interleaved/repeated pickups.
+            if (
+                can_skip
+                and post not in origin_posts
+                and (candidate_route := post_routes.get(post)) is not None
+                and candidate_route not in origin_routes
+            ):
+                if not has_snapshot:
+                    member_types.append(None)
+                    continue
+                try:
+                    candidate_before = snapshot[post_route_indices[post]][
+                        candidate_route.posts.index(post)
+                    ]
+                except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+                    pass
+                else:
+                    if candidate_before != (owner, shape):
+                        member_types.append(None)
+                        continue
             member_types.append(
-                _pointless_movement_type_from_piece_states(
+                _predicted_pointless_final_placement_type(
                     origin_pieces,
-                    candidate_destination_pieces,
+                    placed_destination_posts,
                     post_routes,
+                    post,
+                    shape,
                     snapshot=snapshot,
                     post_route_indices=post_route_indices,
                 )
@@ -5306,13 +5365,27 @@ class SelfPlayTrainer:
                             )
                         ]
                         move_destination_posts = []
-                    if pointless_final_placement_lesson_eligible(
-                        evaluation=evaluation,
-                        normal_move_in_progress=normal_move_in_progress,
-                        selected_empty_placement=move_placement_post is not None,
-                        held_piece_count=len(acting_player.holding_pieces),
-                        legal_pickup_post_slots=normal_move_legal_pickups_at_decision,
+                    if (
+                        pointless_final_placement_lesson_eligible(
+                            evaluation=evaluation,
+                            normal_move_in_progress=normal_move_in_progress,
+                            selected_empty_placement=move_placement_post is not None,
+                            held_piece_count=len(acting_player.holding_pieces),
+                            legal_pickup_post_slots=normal_move_legal_pickups_at_decision,
+                        )
+                        and _predicted_pointless_final_placement_type(
+                            move_origin_pieces,
+                            move_destination_posts,
+                            post_routes,
+                            move_placement_post,
+                            "circle" if action.shape is PieceShape.MERCHANT else "square",
+                            snapshot=snapshot,
+                            post_route_indices=post_route_indices,
+                        )
+                        is not None
                     ):
+                        # A non-restorative selection cannot contribute this
+                        # ranking lesson, regardless of its alternatives.
                         (
                             pointless_final_restorative_action_group,
                             pointless_final_nonpointless_action_groups,
