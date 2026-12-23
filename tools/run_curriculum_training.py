@@ -131,7 +131,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--upgrade-demonstration",
         action="store_true",
-        help="90% demonstrated upgrade games followed by normal AI play, 10% ordinary games; same checkpoint",
+        help="90 percent demonstrated upgrade games followed by normal AI play, 10 percent ordinary games; same checkpoint",
     )
     parser.add_argument(
         "--focused-backup",
