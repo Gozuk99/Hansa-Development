@@ -1,11 +1,13 @@
 """Opt-in upgrade demonstration curriculum using the existing shared model."""
 
+import hashlib
 import json
 from collections import defaultdict
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
 from io import StringIO
 from random import Random
+from pathlib import Path
 
 from game.persistence import save_game
 from training.balanced_curriculum import (
@@ -19,6 +21,7 @@ from training.curriculum import (
     _validate_backup_artifacts,
 )
 from training.focused_plan import FOCUSED_SEED_WINDOW, focused_seed
+from training.legacy_partial_recovery import validate_legacy_upgrade_partial
 from training.practice_overlap import verified_holdout
 from training.targeted_state_generator import StateGenerationError, _development_total
 from training.training_balance import CONFIGURATIONS, configuration_at
@@ -169,7 +172,9 @@ def _generate_scheduled_demonstration(slot, setup_seed, *, allow_fallback):
         return candidate, demo, seed
 
 
-def demonstration_resume_origin(saved, generation_number, holdout_id, policy):
+def demonstration_resume_origin(
+    saved, generation_number, holdout_id, policy, *, verified_legacy=False
+):
     if type(generation_number) is not int or generation_number < 0:
         raise ValueError("Upgrade demonstration generation cursor is invalid")
     keys = {
@@ -184,10 +189,21 @@ def demonstration_resume_origin(saved, generation_number, holdout_id, policy):
     if present != keys:
         raise ValueError("Upgrade demonstration checkpoint metadata is incomplete")
     origin = saved["upgrade_demonstration_origin_generation"]
+    offset = saved.get("upgrade_demonstration_resume_offset", 0)
     if (
         type(origin) is not int
         or not 0 <= origin <= generation_number
-        or (generation_number - origin) % 10
+        or type(offset) is not int
+        or not 0 <= offset < 10
+        or (
+            (generation_number - origin) % 10 != offset
+            and not verified_legacy
+            and not (
+                saved.get("batch_complete") is False
+                and saved.get("upgrade_demonstration_partial_version") == 1
+                and saved.get("results_sha256")
+            )
+        )
     ):
         raise ValueError(
             "Upgrade demonstration checkpoint must resume at a complete curriculum batch"
@@ -338,6 +354,7 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
     """Continue completed weights with a 90/10 upgrade demonstration mix."""
 
     _supports_focused_profile = True
+    _supports_verified_partial_restart = True
 
     def __init__(self, trainer, config, *args, **kwargs):
         saved = trainer.curriculum_state or {}
@@ -354,12 +371,84 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             raise ValueError(
                 "Keep upgrade demonstration separate from opening, undo and mixed experiments"
             )
-        if saved.get("batch_complete") is not True or not saved.get("results_sha256"):
+        partial = saved.get("batch_complete") is False
+        legacy = partial and "results_sha256" not in saved
+        legacy_evidence = None
+        if legacy:
+            holdout_directory = kwargs.get(
+                "evaluation_suite_directory", "training_data/generated/evaluation"
+            )
+            _, expected_holdout = verified_holdout((Path(holdout_directory),), pin_assets=True)
+            legacy_evidence = validate_legacy_upgrade_partial(
+                trainer,
+                config,
+                checkpoint_path=kwargs["checkpoint_path"],
+                playable_model_path=kwargs["playable_model_path"],
+                csv_path=kwargs["csv_path"],
+                backup_directory=kwargs.get("backup_directory", "training_output/backups"),
+                temporary_directory=kwargs.get(
+                    "temporary_directory", "training_output/curriculum/states"
+                ),
+                expected_holdout=expected_holdout,
+                expected_policy=_policy_identity(trainer.config, config),
+            )
+        if not legacy and (
+            not saved.get("results_sha256")
+            or (partial and saved.get("upgrade_demonstration_partial_version") != 1)
+            or (not partial and saved.get("batch_complete") is not True)
+        ):
             raise ValueError("Restore a verified completed batch before upgrade demonstration")
         super().__init__(trainer, config, *args, **kwargs)
-        _validate_backup_artifacts(
+        if legacy:
+            self._start_new_results_csv = True
+            self.report_game_number = self.game_number
+            self.report_batch_number = self.batch_number
+        self.legacy_partial_evidence = legacy_evidence or saved.get(
+            "upgrade_demonstration_legacy_recovery"
+        )
+        self._preserve_legacy_partial = legacy
+        if partial and not self.playable_model_path.is_file():
+            raise ValueError("Missing the partial checkpoint's playable model")
+        disk_state = _validate_backup_artifacts(
             self.checkpoint_path, self.playable_model_path, compare_playable=True
         )
+        if partial and not legacy:
+            report_game = saved.get("partial_report_game_number")
+            report_batch = saved.get("partial_report_batch_number")
+            if (
+                disk_state != saved
+                or saved.get("upgrade_demonstration_profile") != DEMONSTRATION_PROFILE
+                or type(report_game) is not int
+                or report_game <= 0
+                or type(report_batch) is not int
+                or report_batch <= 0
+                or (
+                    not self._start_new_results_csv
+                    and (
+                        report_game != self.report_game_number
+                        or report_batch != self.report_batch_number
+                    )
+                )
+            ):
+                raise ValueError(
+                    "Upgrade demonstration partial checkpoint does not match saved results"
+                )
+            if self._start_new_results_csv:
+                self.report_game_number = report_game
+                self.report_batch_number = report_batch
+        self._results_hasher = None
+        self._results_stat = None
+        if self.csv_path.is_file():
+            self._results_stat = self._file_identity(self.csv_path.stat())
+            self._results_hasher = hashlib.sha256()
+            with self.csv_path.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    self._results_hasher.update(block)
+            if (
+                self._results_stat != self._file_identity(self.csv_path.stat())
+                or self._results_hasher.hexdigest() != saved["results_sha256"]
+            ):
+                raise ValueError("Results CSV changed while opening upgrade demonstration")
         self.demonstration_holdout_origins, self.demonstration_holdout_id = verified_holdout(
             (self.evaluation_suite_directory,), pin_assets=True
         )
@@ -371,7 +460,21 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             self.training_generation_number,
             self.demonstration_holdout_id,
             _policy_identity(trainer.config, config),
+            verified_legacy=legacy,
         )
+        self.demonstration_resume_offset = (
+            self.training_generation_number - self.demonstration_origin_generation
+        ) % 10
+        if partial:
+            self._report(
+                f"Continuing from saved training weights; batch {self.report_batch_number} "
+                "was interrupted before evaluation. Starting a new batch."
+            )
+
+    def run(self):
+        if self._preserve_legacy_partial:
+            self._preserve_legacy_backup()
+        return super().run()
 
     def _current_slot(self):
         return upgrade_demonstration_slot(
@@ -394,14 +497,52 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
         return super()._move_continuation_spec(maturity, generation_number)
 
     def _curriculum_state(self, *, batch_complete=True):
-        return {
+        state = {
             **super()._curriculum_state(batch_complete=batch_complete),
             "upgrade_demonstration_profile": DEMONSTRATION_PROFILE,
             "upgrade_demonstration_origin_generation": self.demonstration_origin_generation,
             "upgrade_demonstration_holdout_id": self.demonstration_holdout_id,
             "upgrade_demonstration_rank_summary": self.demonstration_rank_summary,
             "upgrade_demonstration_policy": _policy_identity(self.trainer.config, self.config),
+            "upgrade_demonstration_resume_offset": self.demonstration_resume_offset,
         }
+        if self.legacy_partial_evidence is not None:
+            state["upgrade_demonstration_legacy_recovery"] = self.legacy_partial_evidence
+        if not batch_complete:
+            state.update(
+                upgrade_demonstration_partial_version=1,
+                partial_report_game_number=self.report_game_number,
+                partial_report_batch_number=self.report_batch_number,
+                results_sha256=self._results_hasher.hexdigest(),
+            )
+        return state
+
+    @staticmethod
+    def _file_identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def _append_csv(self, rows):
+        # Hash only new bytes at each ordinary training save; rehash on a schema
+        # migration. A changed/truncated log is never silently rebound.
+        before = self.csv_path.stat() if self.csv_path.exists() else None
+        if self._results_stat is not None and (
+            before is None or self._file_identity(before) != self._results_stat
+        ):
+            raise ValueError("Results CSV changed during upgrade demonstration")
+        replaced = super()._append_csv(rows)
+        offset = 0
+        if self._results_hasher is None or replaced:
+            self._results_hasher = hashlib.sha256()
+        else:
+            offset = before.st_size
+        after = self._file_identity(self.csv_path.stat())
+        with self.csv_path.open("rb") as source:
+            source.seek(offset)
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                self._results_hasher.update(block)
+        if self._file_identity(self.csv_path.stat()) != after:
+            raise ValueError("Results CSV changed while saving upgrade demonstration")
+        self._results_stat = after
 
     def _verify_origin(self, map_num, player_count, seed, setup_seed):
         if type(seed) is not int or not setup_seed <= seed < setup_seed + FOCUSED_SEED_WINDOW:
