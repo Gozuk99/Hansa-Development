@@ -242,6 +242,8 @@ class FocusedCurriculumRunner(BalancedCurriculumRunner):
         self.focused_holdout_origins, self.focused_holdout_id = verified_holdout(
             (self.evaluation_suite_directory,), pin_assets=True
         )
+        if saved.get("upgrade_demonstration_holdout_id") not in (None, self.focused_holdout_id):
+            raise ValueError("Changing curriculum must not change held-out evaluation")
         self.focused_origin_generation = focused_resume_origin(
             saved,
             self.training_generation_number,

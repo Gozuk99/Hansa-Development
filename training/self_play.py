@@ -52,6 +52,7 @@ from game.action_schema import (
     action_schema_metadata,
     city_pair_catalogue,
     green_city_catalogue,
+    special_prestige_endpoint,
     validate_action_schema_metadata,
 )
 from game.britannia_place_two import plan_britannia_place_two
@@ -69,7 +70,14 @@ from game.structured_actions import (
     RouteInteraction,
 )
 from game.turn_state import TurnPhase
-from map_data.constants import ACTIONS_MAX_VALUES, DARK_GREEN, PRIVILEGE_COLORS, UPGRADE_MAX_VALUES
+from map_data.constants import (
+    ACTIONS_MAX_VALUES,
+    BANK_MAX_VALUES,
+    BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    DARK_GREEN,
+    PRIVILEGE_COLORS,
+    UPGRADE_MAX_VALUES,
+)
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -401,6 +409,44 @@ class ActionSelection:
 
 
 @dataclass(frozen=True)
+class UpgradeClaimRanking:
+    """A competing legal upgrade Claim at a taught goal decision."""
+
+    ability: str
+    route: tuple[str, ...]
+    action_index: int
+    model_rank: int
+    q: float
+    q_gap_from_goal: float
+    ranked_above_goal: bool
+    top_k_eligible: bool
+    is_planned_secondary: bool = False
+
+
+@dataclass(frozen=True)
+class UpgradeDemonstrationRanking:
+    """Policy-level estimates captured before a scripted learner action."""
+
+    step: int
+    turn: int
+    actor: int
+    phase: str
+    action_category: str
+    action_index: int
+    tier: int
+    model_rank: int
+    legal_group_count: int
+    top_k: int | None
+    effective_top_k: int
+    top_k_eligible: bool
+    chosen_q: float
+    best_alternative_q: float | None
+    q_gap: float | None
+    is_goal_claim: bool = False
+    other_upgrade_claims: tuple[UpgradeClaimRanking, ...] = ()
+
+
+@dataclass(frozen=True)
 class TrainingDecision:
     observation: torch.Tensor
     legal_action_mask: torch.Tensor
@@ -436,6 +482,10 @@ class TrainingDecision:
     opening_placement_groups: tuple[tuple[int, ...], ...] = ()
     opening_income_indices: tuple[int, ...] = ()
     undo_initial_alternative_groups: tuple[tuple[int, ...], ...] = ()
+    upgrade_demonstration: bool = False
+    upgrade_demonstration_alternative_groups: tuple[tuple[int, ...], ...] = ()
+    scripted_filler: bool = False
+    upgrade_demonstration_ranking: UpgradeDemonstrationRanking | None = None
 
 
 @dataclass(frozen=True)
@@ -998,6 +1048,7 @@ class MoveSelectionTelemetry:
     role: str
     used_epsilon: bool
     model_rank: int
+    scripted: bool = False
 
 
 @dataclass(frozen=True)
@@ -1031,7 +1082,7 @@ def record_q_undo_workflow(
     valuable_origin=False,
 ):
     """Classify exact/semantic full undos without changing their reward treatment."""
-    if not penalty or not selections:
+    if not penalty or not selections or any(selection.scripted for selection in selections):
         return
     pickups = tuple(
         selection
@@ -1087,6 +1138,10 @@ class TrainingProgress:
     completed_games: int = 0
     training_updates: int = 0
     policy_training_updates: int = 0
+    upgrade_demonstration_updates: int = 0
+    last_upgrade_demonstration_target_decisions: int = 0
+    last_upgrade_demonstration_samples: int = 0
+    last_upgrade_demonstration_loss: float | None = None
     decisions: int = 0
     invalid_action_attempts: int = 0
     game_completion_failures: int = 0
@@ -1992,6 +2047,201 @@ def apply_local_training_targets(decisions):
     )
 
 
+def _upgrade_demonstration_alternatives(
+    game, semantic_groups, selected_position, goal_route_slot, *, goal_claim=False
+):
+    """Prefer a productive lesson without teaching conflicting upgrade preferences.
+
+    Several valid upgrade paths can share an identical board observation. Do not
+    rank those against one another, or invent a preference between donor pickups.
+    All supplied groups already come from the actual training policy mask.
+    """
+    phase = game.turn_phase
+    selected = _ACTIONS_BY_INDEX[semantic_groups[selected_position][0]]
+    others = tuple(
+        group for position, group in enumerate(semantic_groups) if position != selected_position
+    )
+    if goal_claim and phase is TurnPhase.ACTIONS and isinstance(selected, RouteInteraction):
+        # Other claims and optional free marker/tile choices may also be good.
+        return tuple(
+            group
+            for group in others
+            if isinstance(_ACTIONS_BY_INDEX[group[0]], (PostInteraction, IncomeInteraction))
+        )
+    if not isinstance(selected, PostInteraction):
+        return ()
+    route, post = game.post_context(selected.post_slot)
+    target = goal_route_slot is not None and game.selected_map.routes[goal_route_slot] is route
+    begins_move = phase is TurnPhase.ACTIONS and post.owner is game.current_player
+    # A genuine Move initiation may start on a donor route. A preparatory
+    # Placement elsewhere or a later pickup/restoration has no such comparison.
+    if phase is TurnPhase.ACTIONS:
+        if not target and not begins_move:
+            return ()
+    elif phase is TurnPhase.MOVE_PIECES:
+        if not target or post.owner is not None:
+            return ()
+    else:
+        return ()
+
+    def unrelated_placement(group):
+        action = _ACTIONS_BY_INDEX[group[0]]
+        if not isinstance(action, PostInteraction):
+            return False
+        candidate, vacancy = game.post_context(action.post_slot)
+        return bool(
+            candidate is not route
+            and (
+                goal_route_slot is None
+                or candidate is not game.selected_map.routes[goal_route_slot]
+            )
+            and vacancy.owner is None
+            and all(piece.owner is None for piece in candidate.posts)
+            and not any(city.upgrade_city_type for city in candidate.cities)
+            and candidate.bonus_marker is None
+            and not candidate.has_permanent_bm_type
+            and candidate.region is None
+            and not candidate.tribute_owners
+            and not candidate.block_marker_owners
+        )
+
+    return tuple(group for group in others if unrelated_placement(group))
+
+
+def _other_upgrade_claim_rankings(
+    game,
+    semantic_groups,
+    scores,
+    chosen_position,
+    chosen_rank,
+    effective_top_k,
+    secondary_action_index,
+):
+    """Read only legal upgrade outcomes; prestige's shared slots are not upgrades."""
+    chosen_q = scores[chosen_position]
+    result = []
+    for rank, position in enumerate(rank_group_positions(scores, len(scores)), 1):
+        if position == chosen_position:
+            continue
+        index = semantic_groups[position][0]
+        action = _ACTIONS_BY_INDEX[index]
+        if (
+            not isinstance(action, RouteInteraction)
+            or action.interaction_slot < ROUTE_OUTCOME_SLOT_START
+        ):
+            continue
+        route = game.selected_map.routes[action.route_slot]
+        if special_prestige_endpoint(route) is not None:
+            continue
+        endpoint, choice = divmod(action.interaction_slot - ROUTE_OUTCOME_SLOT_START, 2)
+        upgrades = route.cities[endpoint].upgrade_city_type
+        if choice >= len(upgrades) or upgrades[choice].lower() not in UPGRADE_MAX_VALUES:
+            continue
+        q = scores[position]
+        result.append(
+            UpgradeClaimRanking(
+                ability=upgrades[choice],
+                route=tuple(city.name for city in route.cities),
+                action_index=index,
+                model_rank=rank,
+                q=q,
+                q_gap_from_goal=q - chosen_q,
+                ranked_above_goal=rank < chosen_rank,
+                top_k_eligible=rank <= effective_top_k,
+                is_planned_secondary=index == secondary_action_index,
+            )
+        )
+    return tuple(result)
+
+
+def _upgrade_demonstration_ranking(
+    game,
+    step,
+    actor_index,
+    tier,
+    selection,
+    group_index,
+    *,
+    goal_claim=False,
+    semantic_groups=(),
+    secondary_action_index=None,
+):
+    """Report the same grouped Q values and legal ranks used by selection."""
+    action = _ACTIONS_BY_INDEX[selection.action_index]
+    phase = game.turn_phase
+    category = phase.value
+    if phase is TurnPhase.ACTIONS:
+        if isinstance(action, PostInteraction):
+            _, post = game.post_context(action.post_slot)
+            actor = game.players[actor_index]
+            category = (
+                "place" if post.owner is None else "move" if post.owner is actor else "displace"
+            )
+        elif isinstance(action, RouteInteraction):
+            category = "claim"
+        elif isinstance(action, IncomeInteraction):
+            category = "income"
+        else:
+            category = type(action).__name__
+    elif phase is TurnPhase.MOVE_PIECES and isinstance(action, PostInteraction):
+        _, post = game.post_context(action.post_slot)
+        category = "move_pickup" if post.owner is not None else "move_placement"
+
+    scores = selection.semantic_q_scores
+    if not all(math.isfinite(score) for score in scores):
+        raise TrainingRunError("Non-finite Q estimate during upgrade demonstration")
+    chosen_q = scores[group_index]
+    best_alternative_q = max(
+        (score for pos, score in enumerate(scores) if pos != group_index),
+        default=None,
+    )
+    legal_count = selection.legal_action_count
+    effective_top_k = min(tier.top_k or legal_count, legal_count)
+    return UpgradeDemonstrationRanking(
+        step=step,
+        turn=game.turn_number,
+        actor=actor_index + 1,
+        phase=phase.value,
+        action_category=category,
+        action_index=selection.action_index,
+        tier=tier.number,
+        model_rank=selection.model_rank,
+        legal_group_count=legal_count,
+        top_k=tier.top_k,
+        effective_top_k=effective_top_k,
+        top_k_eligible=selection.model_rank <= effective_top_k,
+        chosen_q=chosen_q,
+        best_alternative_q=best_alternative_q,
+        q_gap=None if best_alternative_q is None else chosen_q - best_alternative_q,
+        is_goal_claim=goal_claim and category == "claim",
+        other_upgrade_claims=(
+            _other_upgrade_claim_rankings(
+                game,
+                semantic_groups,
+                scores,
+                group_index,
+                selection.model_rank,
+                effective_top_k,
+                secondary_action_index,
+            )
+            if goal_claim and category == "claim" and semantic_groups
+            else ()
+        ),
+    )
+
+
+def _upgrade_demonstration_track(player, ability):
+    """Use actual track positions, including duplicate Actions and Keys values."""
+    if ability in ("actions", "keys"):
+        return getattr(player, f"{ability}_index")
+    values = {
+        "bank": BANK_MAX_VALUES,
+        "book": BOOK_OF_KNOWLEDGE_MAX_VALUES,
+        "privilege": PRIVILEGE_COLORS,
+    }[ability]
+    return values.index(getattr(player, ability))
+
+
 def _training_priority_value(decision):
     """Preserve reward/local-mistake priority after local additive adjustments."""
     if decision.local_training_target is not None:
@@ -2455,6 +2705,20 @@ def undo_initial_preference_loss(q_values, sample):
         alternative = semantic_group_logits(q_values, sample.undo_initial_alternative_groups).max()
     selected_q = semantic_group_logits(q_values, (selected,))[0]
     return functional.relu(selected_q - alternative + UNDO_INITIAL_PREFERENCE_MARGIN)
+
+
+def upgrade_demonstration_preference_loss(q_values, sample):
+    """Teach a demonstrated choice without inventing rewards or lowering alternatives."""
+    selected = sample.equivalent_action_indices or (sample.action_index,)
+    alternatives = sample.upgrade_demonstration_alternative_groups
+    if not alternatives:
+        return q_values.sum() * 0.0
+    if any(not group or set(selected).intersection(group) for group in alternatives):
+        raise TrainingRunError("Demonstration alternatives must exclude the taught action group")
+    with torch.no_grad():
+        reference = semantic_group_logits(q_values, alternatives).max()
+    selected_q = semantic_group_logits(q_values, (selected,))[0]
+    return functional.relu(reference - selected_q + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
 def pointless_final_placement_lesson_eligible(
@@ -4061,9 +4325,84 @@ class SelfPlayTrainer:
         explicit_bonus_end_turn=True,
         britannia_rules_version=1,
         green_city_tribute_rules_version=1,
+        upgrade_demonstration_actions=(),
+        upgrade_demonstration_goal=None,
+        upgrade_demonstration_secondary=None,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
+        demonstration = tuple(upgrade_demonstration_actions)
+        demonstration_route_slot = None
+        secondary_action_index = None
+        if upgrade_demonstration_secondary is not None and not demonstration:
+            raise ValueError("A secondary upgrade requires a demonstration")
+        if bool(demonstration) != (upgrade_demonstration_goal is not None):
+            raise ValueError("Upgrade demonstration needs its action prefix and goal together")
+        if demonstration:
+            if (
+                evaluation
+                or saved_practice
+                or map2_practice_first_action is not None
+                or opening_upgrade_bonus
+                or self.config.opening_placement_preference
+            ):
+                raise ValueError("Upgrade demonstrations require an ordinary training game")
+            if any(
+                not isinstance(step, (tuple, list))
+                or len(step) != 3
+                or type(step[0]) is not int
+                or type(step[1]) is not int
+                or type(step[2]) is not bool
+                for step in demonstration
+            ):
+                raise ValueError(
+                    "Each demonstration step needs an actor, action index and teach flag"
+                )
+            learner, ability, track_before, track_after = upgrade_demonstration_goal
+            goal_index = demonstration[-1][1]
+            goal_action = (
+                _ACTIONS_BY_INDEX[goal_index] if 0 <= goal_index < len(_ACTIONS_BY_INDEX) else None
+            )
+            if isinstance(goal_action, RouteInteraction) and goal_action.interaction_slot >= 3:
+                demonstration_route_slot = goal_action.route_slot
+            if upgrade_demonstration_secondary is not None:
+                secondary_ability, secondary_route_slot, secondary_action_index = (
+                    upgrade_demonstration_secondary
+                )
+                if (
+                    not isinstance(secondary_ability, str)
+                    or not isinstance(ability, str)
+                    or secondary_ability.lower() not in UPGRADE_MAX_VALUES
+                    or secondary_ability.lower() == ability.lower()
+                    or type(secondary_route_slot) is not int
+                    or secondary_route_slot == demonstration_route_slot
+                    or type(secondary_action_index) is not int
+                    or not 0 <= secondary_action_index < len(_ACTIONS_BY_INDEX)
+                ):
+                    raise ValueError(
+                        "Secondary demonstration requires a distinct upgrade and route"
+                    )
+                secondary_action = _ACTIONS_BY_INDEX[secondary_action_index]
+                if (
+                    not isinstance(secondary_action, RouteInteraction)
+                    or secondary_action.route_slot != secondary_route_slot
+                    or secondary_action.interaction_slot < ROUTE_OUTCOME_SLOT_START
+                ):
+                    raise ValueError(
+                        "Secondary demonstration action is not the intended upgrade claim"
+                    )
+            if (
+                type(learner) is not int
+                or not isinstance(ability, str)
+                or ability.lower() not in ("actions", "book", "bank", "keys", "privilege")
+                or type(track_before) is not int
+                or type(track_after) is not int
+                or track_before < 0
+                or track_after != track_before + 1
+                or not demonstration[-1][2]
+                or any(step[2] and step[0] != learner for step in demonstration)
+            ):
+                raise ValueError("Upgrade demonstration requires one learner and a track advance")
         if (
             type(opening_upgrade_bonus) is not int
             or not 0 <= opening_upgrade_bonus <= MAX_OPENING_UPGRADE_BONUS
@@ -4125,6 +4464,32 @@ class SelfPlayTrainer:
             )
 
         game = deepcopy(starting_state) if saved_practice else load_game(starting_state)
+        if demonstration:
+            if not 0 <= learner < len(game.players) or any(
+                not 0 <= step[0] < len(game.players) for step in demonstration
+            ):
+                raise ValueError("Upgrade demonstration has an invalid actor")
+            if demonstration_route_slot is None or demonstration_route_slot >= len(
+                game.selected_map.routes
+            ):
+                raise IncompleteGameError(
+                    "Upgrade demonstration must finish with a valid route claim"
+                )
+            track_attribute = ability.lower()
+            endpoint, option = divmod(goal_action.interaction_slot - 3, 2)
+            goal_route = game.selected_map.routes[demonstration_route_slot]
+            if (
+                endpoint >= len(goal_route.cities)
+                or option >= len(goal_route.cities[endpoint].upgrade_city_type)
+                or goal_route.cities[endpoint].upgrade_city_type[option].lower() != track_attribute
+            ):
+                raise IncompleteGameError(
+                    "Upgrade demonstration must finish with the named upgrade claim"
+                )
+            if _upgrade_demonstration_track(game.players[learner], track_attribute) != track_before:
+                raise IncompleteGameError(
+                    "Upgrade demonstration start track did not match its proof"
+                )
         # This is a new simulation from a position, not a replay of its history.
         configure_simulation_rules(
             game,
@@ -4325,6 +4690,14 @@ class SelfPlayTrainer:
                     pending_blocked_move_claim_routes = frozenset()
                 action_attempted = False
                 forced_opening = action_number == 1 and map2_practice_first_action is not None
+                scripted_step = (
+                    demonstration[action_number - 1]
+                    if action_number <= len(demonstration)
+                    else None
+                )
+                demonstrated = scripted_step is not None and scripted_step[2]
+                demonstration_alternatives = ()
+                demonstration_ranking = None
                 try:
                     if detailed_profiling:
                         observation_started = perf_counter()
@@ -4348,6 +4721,10 @@ class SelfPlayTrainer:
                     if use_income_green_policy and apply_full_income_square_green_city_policy(
                         game, mask
                     ):
+                        if scripted_step is not None:
+                            raise IncompleteGameError(
+                                "Upgrade demonstration cannot replace a scripted action with a green-city skip"
+                            )
                         # The desktop-recorded control index is a transition here, never a label.
                         action_trace.append(GREEN_CITY_SKIP_INDEX)
                         action_attempted = True
@@ -4616,14 +4993,69 @@ class SelfPlayTrainer:
                             exploration_categories,
                             scaffold_semantic_q_scores,
                         )
-                    if game.turn_phase is TurnPhase.ACTIONS:
+                    if scripted_step is not None:
+                        actor_index, forced_index, _teach = scripted_step
+                        if actor_index != observation.observer_index:
+                            raise IncompleteGameError(
+                                "Upgrade demonstration actor did not match its proof"
+                            )
+                        if forced_index not in legal_action_indices:
+                            raise IncompleteGameError(
+                                "Upgrade demonstration action is excluded by the policy mask"
+                            )
+                        group_index, group = next(
+                            (position, group)
+                            for position, group in enumerate(semantic_action_groups)
+                            if forced_index in group
+                        )
+                        group_scores = selection.semantic_q_scores
+                        selection = ActionSelection(
+                            forced_index,
+                            False,
+                            self._model_rank(group_scores, group_index),
+                            len(semantic_action_groups),
+                            group,
+                            group_scores,
+                        )
+                        if demonstrated:
+                            demonstration_alternatives = _upgrade_demonstration_alternatives(
+                                game,
+                                semantic_action_groups,
+                                group_index,
+                                demonstration_route_slot,
+                                goal_claim=action_number == len(demonstration),
+                            )
+                            demonstration_ranking = _upgrade_demonstration_ranking(
+                                game,
+                                action_number,
+                                actor_index,
+                                tier,
+                                selection,
+                                group_index,
+                                goal_claim=action_number == len(demonstration),
+                                semantic_groups=semantic_action_groups,
+                                secondary_action_index=secondary_action_index,
+                            )
+                            if (
+                                secondary_action_index is not None
+                                and action_number == len(demonstration)
+                                and not any(
+                                    claim.is_planned_secondary
+                                    and claim.ability.lower() == secondary_ability.lower()
+                                    for claim in demonstration_ranking.other_upgrade_claims
+                                )
+                            ):
+                                raise IncompleteGameError(
+                                    "Optional secondary upgrade is not legal at the taught goal"
+                                )
+                    if game.turn_phase is TurnPhase.ACTIONS and scripted_step is None:
                         record_shadow_policy_metrics(
                             shadow_policy_metrics,
                             selection.semantic_q_scores,
                             policy_logits,
                             semantic_action_groups,
                         )
-                    if collect_shadow_filter and not forced_opening:
+                    if collect_shadow_filter and not forced_opening and scripted_step is None:
                         shadow_filter_metrics.record(
                             len(decisions),
                             selection,
@@ -4755,6 +5187,7 @@ class SelfPlayTrainer:
                                 movement_role,
                                 selection.used_epsilon,
                                 selection.model_rank,
+                                scripted_step is not None,
                             )
                         )
                     movement_capacity = acting_player.book
@@ -4965,6 +5398,17 @@ class SelfPlayTrainer:
                     if failure_callback is not None:
                         failure_callback(game, tuple(action_trace), seat_tiers, error)
                     raise
+                if scripted_step is not None:
+                    expected_track = (
+                        track_after if action_number == len(demonstration) else track_before
+                    )
+                    if (
+                        _upgrade_demonstration_track(game.players[learner], track_attribute)
+                        != expected_track
+                    ):
+                        raise IncompleteGameError(
+                            "Upgrade demonstration did not reach the proved track at the final step"
+                        )
                 if detailed_profiling:
                     scoring_started = perf_counter()
                 projected_after = game.projected_scores()
@@ -5212,7 +5656,9 @@ class SelfPlayTrainer:
                             and normal_move_initial_pickup_post_slot
                             in previous_paid_move1.additional_pickup_post_slots
                         )
-                        if pointless_move_audit_enabled:
+                        if pointless_move_audit_enabled and not any(
+                            selection.scripted for selection in normal_move_selections
+                        ):
                             initiation_selection = (
                                 normal_move_selections[0]
                                 if normal_move_selections
@@ -5446,6 +5892,10 @@ class SelfPlayTrainer:
                             group for group in training_semantic_action_groups if len(group) > 1
                         ),
                         forced_map2_opening=forced_opening,
+                        upgrade_demonstration=demonstrated,
+                        upgrade_demonstration_alternative_groups=demonstration_alternatives,
+                        scripted_filler=scripted_step is not None and not demonstrated,
+                        upgrade_demonstration_ranking=demonstration_ranking,
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=not (
@@ -5562,6 +6012,10 @@ class SelfPlayTrainer:
                     use_emperors_favour=game.use_emperors_favour,
                 )
 
+        if len(action_trace) < len(demonstration):
+            raise IncompleteGameError("Game ended before its upgrade demonstration finished")
+        if demonstration and len(decisions) <= len(demonstration):
+            raise IncompleteGameError("Upgrade demonstration left no autonomous AI decision")
         finalize_all_move_turn(
             decisions,
             movement_metrics,
@@ -5613,7 +6067,11 @@ class SelfPlayTrainer:
         for winner_index in trajectory.winner_indices:
             self._increment(self.progress.tier_wins, trajectory.seat_tiers[winner_index])
         for decision in trajectory.decisions:
-            if decision.forced_map2_opening:
+            if (
+                decision.forced_map2_opening
+                or decision.upgrade_demonstration
+                or decision.scripted_filler
+            ):
                 continue  # This was not a tier-selected move.
             tier = decision.policy_tier
             self._increment(self.progress.tier_selected_rank_total, tier, decision.model_rank)
@@ -6257,6 +6715,44 @@ class SelfPlayTrainer:
         )
         return tuple(detached_losses.cpu().tolist())
 
+    def _optimize_upgrade_demonstration(self, samples):
+        """One bounded Q-only lesson; keep absolute game returns for the autonomous suffix."""
+        samples = tuple(samples)
+        if not samples:
+            return 0.0, False
+        if any(
+            not sample.upgrade_demonstration
+            or sample.scripted_filler
+            or not sample.upgrade_demonstration_alternative_groups
+            for sample in samples
+        ):
+            raise TrainingRunError(
+                "Demonstration optimizer requires taught choices with alternatives"
+            )
+        self.optimizer.zero_grad(set_to_none=True)
+        loss_value = 0.0
+        for start in range(0, len(samples), self.config.decision_batch_size):
+            chunk = samples[start : start + self.config.decision_batch_size]
+            observations = torch.stack([sample.observation for sample in chunk]).float().to(device)
+            q_values = self._model_outputs(observations).q_values
+            losses = [
+                upgrade_demonstration_preference_loss(values, sample)
+                for values, sample in zip(q_values, chunk, strict=True)
+            ]
+            contribution = UNDO_INITIAL_PREFERENCE_WEIGHT * torch.stack(losses).sum() / len(samples)
+            if not bool(torch.isfinite(contribution).item()):
+                self.optimizer.zero_grad(set_to_none=True)
+                raise TrainingRunError("Cannot optimize a non-finite upgrade demonstration loss")
+            contribution.backward()
+            loss_value += float(contribution.detach().item())
+        if loss_value == 0.0:
+            # Adam momentum must not update weights when there is no preference violation.
+            self.optimizer.zero_grad(set_to_none=True)
+            return loss_value, False
+        self._clip_q_gradients()
+        self.optimizer.step()
+        return loss_value, True
+
     def update_model(self, trajectories, *, curriculum_maturities=None) -> float:
         """Update from representative batches within each trajectory's configured cap."""
         trajectories = tuple(trajectories)
@@ -6270,6 +6766,21 @@ class SelfPlayTrainer:
             curriculum_maturities = tuple(curriculum_maturities)
             if len(curriculum_maturities) != len(trajectories):
                 raise TrainingRunError("Each trajectory must have one curriculum maturity")
+        learning_splits = []
+        for trajectory in trajectories:
+            autonomous, taught = [], []
+            for sample in trajectory.decisions:
+                demonstration = getattr(sample, "upgrade_demonstration", False)
+                filler = getattr(sample, "scripted_filler", False)
+                if demonstration and filler:
+                    raise TrainingRunError("A scripted filler decision cannot be a demonstration")
+                if demonstration:
+                    taught.append(sample)
+                elif not filler:
+                    autonomous.append(sample)
+            if not autonomous:
+                raise TrainingRunError("A demonstration game must include an AI-played suffix")
+            learning_splits.append((tuple(autonomous), tuple(taught)))
         self.model.train()
         q_losses = []
         policy_losses = []
@@ -6325,13 +6836,26 @@ class SelfPlayTrainer:
         pointless_final_exact_restoration_count = 0
         pointless_final_equivalent_rearrangement_count = 0
         coverage = []
-        for trajectory, curriculum_maturity in zip(trajectories, curriculum_maturities):
+        demonstration_target_count = demonstration_sample_count = 0
+        demonstration_loss_sum = 0.0
+        for trajectory, curriculum_maturity, (autonomous, taught) in zip(
+            trajectories, curriculum_maturities, learning_splits, strict=True
+        ):
+            demonstration_target_count += len(taught)
+            eligible = tuple(
+                sample for sample in taught if sample.upgrade_demonstration_alternative_groups
+            )
+            if eligible:
+                demo_loss, did_step = self._optimize_upgrade_demonstration(eligible)
+                self.progress.upgrade_demonstration_updates += int(did_step)
+                demonstration_sample_count += len(eligible)
+                demonstration_loss_sum += demo_loss * len(eligible)
             if curriculum_maturity == "early":
-                batches = self._early_training_batches(trajectory.decisions)
-                sampled_octiles = self._sampled_octiles(trajectory.decisions, batches)
+                batches = self._early_training_batches(autonomous)
+                sampled_octiles = self._sampled_octiles(trajectory.decisions, (*batches, eligible))
             else:
                 batches = self._training_batches(
-                    trajectory.decisions,
+                    autonomous,
                     max_training_decisions=self._trajectory_training_decision_cap(
                         curriculum_maturity
                     ),
@@ -6345,7 +6869,7 @@ class SelfPlayTrainer:
             coverage.append(
                 TrainingSampleCoverage(
                     total_decisions=len(trajectory.decisions),
-                    sampled_decisions=sum(map(len, batches)),
+                    sampled_decisions=sum(map(len, batches)) + len(eligible),
                     sampled_octiles=sampled_octiles,
                 )
             )
@@ -6490,6 +7014,13 @@ class SelfPlayTrainer:
                 if self._policy_parameters and self.config.policy_loss_weight:
                     self.progress.policy_training_updates += 1
         self.last_training_sample_coverage = tuple(coverage)
+        self.progress.last_upgrade_demonstration_target_decisions = demonstration_target_count
+        self.progress.last_upgrade_demonstration_samples = demonstration_sample_count
+        self.progress.last_upgrade_demonstration_loss = (
+            demonstration_loss_sum / demonstration_sample_count
+            if demonstration_sample_count
+            else None
+        )
         self.model.eval()
 
         value = sum(q_losses) / len(q_losses)

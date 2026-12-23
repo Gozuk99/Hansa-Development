@@ -23,10 +23,12 @@ from training.curriculum import (  # noqa: E402
     CurriculumConfig,
     CurriculumRunError,
     PromotionCriteria,
+    _validate_backup_artifacts,
     verify_completed_backup,
 )
 from training.focused_curriculum import FocusedCurriculumRunner  # noqa: E402
 from training.focused_plan import FOCUSED_BATCH_SIZE  # noqa: E402
+from training.upgrade_demonstration_curriculum import UpgradeDemonstrationCurriculumRunner  # noqa: E402
 from training.isolated_outputs import is_linked, require_isolated_outputs  # noqa: E402
 from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
@@ -125,6 +127,11 @@ def parse_args(argv=None):
             "Train on 250 normal and 250 freshly generated focused positions per batch "
             "(requires --iterations 500)"
         ),
+    )
+    parser.add_argument(
+        "--upgrade-demonstration",
+        action="store_true",
+        help="90 percent demonstrated upgrade games followed by normal AI play, 10 percent ordinary games; same checkpoint",
     )
     parser.add_argument(
         "--focused-backup",
@@ -415,6 +422,22 @@ def _mixed_experiment(args):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.upgrade_demonstration and any(
+        (
+            args.focused_curriculum,
+            args.focused_backup,
+            args.mixed_positions,
+            args.mixed_backup,
+            args.learn_avoidable_move_undos,
+            args.undo_backup,
+            args.learn_opening_placement,
+            args.opening_backup,
+            args.opening_upgrade_bonus,
+        )
+    ):
+        raise SystemExit(
+            "Keep upgrade demonstration separate from other curriculum or learning experiments."
+        )
     if args.mixed_positions is not None:
         try:
             return _mixed_experiment(args)
@@ -424,8 +447,16 @@ def main(argv=None):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
+    if args.upgrade_demonstration:
+        if not checkpoint.is_file():
+            raise SystemExit("Upgrade demonstration requires an existing completed checkpoint.")
+        if args.iterations <= 0 or args.iterations % 10:
+            raise SystemExit(
+                "Upgrade demonstration requires a positive multiple of 10 games per batch."
+            )
     if args.full_income_square_green_city and (
-        (default_run and not args.focused_curriculum) or args.learn_opening_placement
+        (default_run and not (args.focused_curriculum or args.upgrade_demonstration))
+        or args.learn_opening_placement
     ):
         raise SystemExit(
             "--full-income-square-green-city requires a separate run without opening-placement learning."
@@ -506,7 +537,7 @@ def main(argv=None):
     )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
-    if args.focused_curriculum:
+    if args.focused_curriculum or args.upgrade_demonstration:
         protected = (DEFAULT_EVALUATION_SUITE, args.evaluation_suite, PRACTICE_ROOT)
         if args.focused_backup is not None:
             protected += (args.focused_backup,)
@@ -515,13 +546,13 @@ def main(argv=None):
             or args.csv.resolve() != DEFAULT_CSV.resolve()
         ):
             raise SystemExit(
-                "Default focused training requires the default model and results paths."
+                "This curriculum requires the default model and results paths for the default run."
             )
         _require_opening_output_copies(
             opening_outputs, read_only_roots=protected, allow_backup_root=default_run
         )
         if not args.playable_model.is_file():
-            raise SystemExit("Focused curriculum requires the completed playable model.")
+            raise SystemExit("This curriculum requires the completed playable model.")
     if args.learn_opening_placement and not args.csv.is_file():
         raise SystemExit(
             f"Copy results.csv from the same completed batch to {args.csv}, "
@@ -546,7 +577,9 @@ def main(argv=None):
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
         focused_state = getattr(trainer, "curriculum_state", None) or {}
-        if "focused_profile" in focused_state and not args.focused_curriculum:
+        if "focused_profile" in focused_state and not (
+            args.focused_curriculum or args.upgrade_demonstration
+        ):
             raise SystemExit("This checkpoint requires --focused-curriculum.")
         if args.focused_curriculum:
             if (
@@ -556,7 +589,11 @@ def main(argv=None):
                 raise SystemExit(
                     "Keep focused curriculum separate from undo and opening experiments."
                 )
-            if "focused_profile" not in focused_state and args.focused_backup is None:
+            if "upgrade_demonstration_profile" in focused_state and args.focused_backup is None:
+                _validate_backup_artifacts(
+                    args.checkpoint, args.playable_model, compare_playable=True
+                )
+            elif "focused_profile" not in focused_state and args.focused_backup is None:
                 if not args.csv.is_file():
                     raise SystemExit(
                         "First-time focused training requires the completed results CSV."
@@ -605,7 +642,10 @@ def main(argv=None):
         income_green_policy = (
             args.full_income_square_green_city or trainer.config.full_income_square_green_city
         )
-        if income_green_policy and ((default_run and not args.focused_curriculum) or learn_opening):
+        if income_green_policy and (
+            (default_run and not (args.focused_curriculum or args.upgrade_demonstration))
+            or learn_opening
+        ):
             raise SystemExit("The Income and green-office policy requires its own separate run.")
         trainer.config = replace(
             trainer.config,
@@ -640,7 +680,13 @@ def main(argv=None):
         )
 
     config = _curriculum_config(args)
-    runner_type = FocusedCurriculumRunner if args.focused_curriculum else BalancedCurriculumRunner
+    runner_type = (
+        UpgradeDemonstrationCurriculumRunner
+        if args.upgrade_demonstration
+        else FocusedCurriculumRunner
+        if args.focused_curriculum
+        else BalancedCurriculumRunner
+    )
     runner = runner_type(
         trainer,
         config,
@@ -669,7 +715,9 @@ def main(argv=None):
         f"{args.batch * args.iterations} learning game(s), and "
         f"evaluation suite after each batch.\n"
         + (
-            "Training mix: 250 normal generated games, 250 on-demand focused games.\n"
+            f"Training mix: {args.iterations * 9 // 10} upgrade demonstrations, {args.iterations // 10} ordinary generated games.\n"
+            if args.upgrade_demonstration
+            else "Training mix: 250 normal generated games, 250 on-demand focused games.\n"
             if args.focused_curriculum
             else "Training mix: 50% fresh, 0% early, 15% mid, 20% late, 15% end.\n"
         )
