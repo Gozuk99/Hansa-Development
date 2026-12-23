@@ -187,10 +187,11 @@ recovery data, exports the playable model, and adds those games to the CSV. It
 saves the final recovery information and evaluation rows after the suite, but
 does not rewrite the unchanged playable model.
 
-On Windows, if an evaluation suite finishes between 11:00 AM (inclusive)
-and noon (exclusive) local time, the CLI saves the batch, stops training
-and requests sleep for the entire computer. Waking the computer does not
-start another batch. Pass `--disable-evaluation-sleep` to keep running.
+On Windows, the first completed evaluation at or after the next 1:30 PM
+local cutoff saves the batch, stops training, and requests computer sleep.
+A long batch can finish past the cutoff; it is never interrupted. Starting
+after 1:30 PM targets the following day's cutoff. Waking the computer does
+not start another batch. Pass `--disable-evaluation-sleep` to keep running.
 Other platforms do not schedule a stop or request sleep.
 
 The default generated training cycle shuffles 20 starts: 10 fresh (50%),
