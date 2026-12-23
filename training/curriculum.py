@@ -1770,7 +1770,7 @@ class CurriculumRunner:
             total_games = self.config.training_games_per_batch
         game_number_width = len(str(total_games))
         for game_index in range(total_games):
-            game_label = f"game {game_index + 1:>{game_number_width}}/{total_games}"
+            game_number_label = f"{game_index + 1:>{game_number_width}}/{total_games}"
             retry_reason = None
             training_exploration_mode = None
             for retry_count in range(self.config.retry_limit + 1):
@@ -1786,12 +1786,12 @@ class CurriculumRunner:
                 except StateGenerationError as error:
                     unfinished += 1
                     retry_reason = f"generation constraints: {error}"
-                    self._report(f"Training {game_label} [Setup]{retry}: {retry_reason}")
+                    self._report(f"Training Setup {game_number_label}{retry}: {retry_reason}")
                     continue
                 generation_seconds = perf_counter() - generation_started
                 maturity = (descriptor.scenario or stage.name).partition("+")[0]
                 exploration_maturity = _maturity_from_stage_name(maturity)
-                staged_game_label = f"{game_label} [{exploration_maturity.title():<5}]"
+                staged_game_label = f"{exploration_maturity.title():<5} {game_number_label}"
                 self._report(f"Training {staged_game_label}{retry}...")
                 if training_exploration_mode is None:
                     training_exploration_mode = self._training_exploration_mode(
@@ -1936,7 +1936,7 @@ class CurriculumRunner:
             else:
                 save_completed_group()
                 raise CurriculumRunError(
-                    f"Training {game_label} did not complete after "
+                    f"Training {game_number_label} did not complete after "
                     f"{self.config.retry_limit + 1} attempts ({retry_reason}); "
                     "no unfinished game was used for training"
                 )
