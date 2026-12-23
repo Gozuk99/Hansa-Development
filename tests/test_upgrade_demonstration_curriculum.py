@@ -1,11 +1,16 @@
 from collections import Counter, defaultdict
+import csv
+import hashlib
 from itertools import product
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from tools import run_curriculum_training as cli
+from training.curriculum import CurriculumConfig, csv_fields
 
 from training.upgrade_demonstration_curriculum import (
     DEMONSTRATION_ABILITIES,
@@ -448,3 +453,174 @@ class UpgradeDemonstrationRetryTests(unittest.TestCase):
             with self.assertRaisesRegex(StateGenerationError, "integrity error"):
                 runner._generate_state("stage", first_seed + 5, "dir")
             fallback.assert_not_called()
+
+
+class UpgradeDemonstrationPartialRestartTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        self.paths = {
+            "checkpoint_path": root / "checkpoint.pth",
+            "playable_model_path": root / "model.pth",
+            "csv_path": root / "results.csv",
+            "backup_directory": root / "backups",
+        }
+        self.config = CurriculumConfig(training_games_per_batch=500)
+        self.weights = object()
+        self.trainer = SimpleNamespace(
+            config=SimpleNamespace(
+                opening_placement_preference=False,
+                learn_avoidable_move_undos=False,
+                full_income_square_green_city=False,
+                disable_move_action=False,
+                move_general_stock_threshold=0,
+                detailed_profiling=False,
+            ),
+            curriculum_state={},
+            model=self.weights,
+        )
+        self.paths["checkpoint_path"].touch()
+        self.paths["playable_model_path"].touch()
+        self.with_artifacts = patch(
+            "training.upgrade_demonstration_curriculum._validate_backup_artifacts",
+            side_effect=lambda checkpoint, model, **_: (
+                self.trainer.curriculum_state
+                if model.is_file()
+                else self.fail("Missing playable model was not rejected")
+            ),
+        )
+        self.with_artifacts.start()
+        self.addCleanup(self.with_artifacts.stop)
+        holdout = patch(
+            "training.upgrade_demonstration_curriculum.verified_holdout",
+            return_value=(set(), "heldout"),
+        )
+        holdout.start()
+        self.addCleanup(holdout.stop)
+        with self.paths["csv_path"].open("w", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(output, fieldnames=csv_fields())
+            writer.writeheader()
+            writer.writerow({"game#": 500, "batch#": 1, "run": "evaluation"})
+        self.trainer.curriculum_state = {
+            "batch_complete": True,
+            "batch_number": 1,
+            "game_number": 500,
+            "training_generation_number": 500,
+            "results_sha256": hashlib.sha256(self.paths["csv_path"].read_bytes()).hexdigest(),
+        }
+
+    def runner(self):
+        return UpgradeDemonstrationCurriculumRunner(self.trainer, self.config, **self.paths)
+
+    def save_partial(self):
+        runner = self.runner()
+        runner.batch_number += 1
+        runner.report_batch_number += 1
+        for group in (6, 2):
+            rows = []
+            for _ in range(group):
+                runner._record_completed_training_game()
+                rows.append(
+                    {
+                        "game#": runner.report_game_number,
+                        "batch#": runner.report_batch_number,
+                        "run": "training_fresh",
+                    }
+                )
+            runner._append_csv(rows)
+            self.trainer.curriculum_state = runner._curriculum_state(batch_complete=False)
+            self.assertEqual(
+                self.trainer.curriculum_state["results_sha256"],
+                hashlib.sha256(self.paths["csv_path"].read_bytes()).hexdigest(),
+            )
+        return runner
+
+    def test_partial_restarts_next_batch_at_same_absolute_cursor_and_same_weights(self):
+        previous = self.save_partial()
+        restart = self.runner()
+        self.assertIs(restart.trainer.model, self.weights)
+        self.assertEqual(restart.training_generation_number, 508)
+        self.assertEqual(restart.demonstration_origin_generation, 500)
+        self.assertEqual(restart.report_batch_number, 2)
+        self.assertEqual(restart.report_game_number, 508)
+        self.assertEqual(restart._current_slot(), previous._current_slot())
+        self.assertEqual(restart.demonstration_resume_offset, 8)
+        slots = [upgrade_demonstration_slot(124, index) for index in range(8, 508)]
+        self.assertEqual(sum(slot.demonstration for slot in slots), 450)
+        restart.batch_number += 1
+        restart.report_batch_number += 1
+        for _ in range(500):
+            restart._record_completed_training_game()
+        finished = restart._curriculum_state()
+        self.assertEqual(finished["upgrade_demonstration_resume_offset"], 8)
+        self.assertEqual(
+            demonstration_resume_origin(
+                finished, 1008, "heldout", finished["upgrade_demonstration_policy"]
+            ),
+            500,
+        )
+
+    def test_unbound_and_mismatched_rejected_missing_csv_restarts(self):
+        self.save_partial()
+        original = self.trainer.curriculum_state.copy()
+        self.trainer.curriculum_state.pop("upgrade_demonstration_partial_version")
+        with self.assertRaisesRegex(ValueError, "Restore a verified"):
+            self.runner()
+        self.trainer.curriculum_state = original
+        self.paths["playable_model_path"].unlink()
+        with self.assertRaisesRegex(ValueError, "Missing the partial checkpoint"):
+            self.runner()
+        self.paths["playable_model_path"].touch()
+        with self.paths["csv_path"].open("a", encoding="utf-8") as output:
+            output.write("changed")
+        with self.assertRaisesRegex(ValueError, "results CSV do not match"):
+            self.runner()
+        self.paths["csv_path"].unlink()
+        restart = self.runner()
+        self.assertTrue(restart._start_new_results_csv)
+        self.assertEqual(restart.training_generation_number, 508)
+        self.assertEqual(restart.report_game_number, 508)
+        self.assertIs(restart.trainer.model, self.weights)
+
+    def test_external_log_change_before_next_save_is_rejected(self):
+        previous = self.save_partial()
+        with self.paths["csv_path"].open("a", encoding="utf-8") as output:
+            output.write("changed")
+        with self.assertRaisesRegex(ValueError, "changed during"):
+            previous._append_csv([])
+
+    def test_mismatched_partial_report_number_rejected(self):
+        self.save_partial()
+        self.trainer.curriculum_state["partial_report_game_number"] += 1
+        with self.assertRaisesRegex(ValueError, "does not match saved results"):
+            self.runner()
+
+    def test_legacy_missing_csv_requires_separate_validation_and_preserves_original(self):
+        self.save_partial()
+        saved = self.trainer.curriculum_state
+        saved.pop("results_sha256")
+        saved.pop("upgrade_demonstration_partial_version")
+        self.paths["csv_path"].unlink()
+        evidence = {"retained_training_games": 8, "new_report_only": True}
+        with patch(
+            "training.upgrade_demonstration_curriculum.validate_legacy_upgrade_partial",
+            return_value=evidence,
+        ) as verified:
+            migrated = self.runner()
+            verified.assert_called_once()
+        self.assertTrue(migrated._start_new_results_csv)
+        self.assertEqual(migrated.training_generation_number, 508)
+        self.assertEqual(migrated.report_batch_number, 2)
+        self.assertEqual(migrated.demonstration_resume_offset, 8)
+        self.assertIs(migrated.trainer.model, self.weights)
+        with patch(
+            "training.upgrade_demonstration_curriculum.BalancedCurriculumRunner.run",
+            return_value=None,
+        ):
+            migrated.run()
+        preserved = self.paths["backup_directory"] / "legacy_batch_0002"
+        self.assertTrue((preserved / "training_checkpoint.pth").is_file())
+        self.assertTrue((preserved / "hansa_nn_model.pth").is_file())
+        self.assertFalse(self.paths["csv_path"].exists())
+        self.assertFalse((preserved / "results.csv").exists())
