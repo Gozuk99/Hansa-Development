@@ -26,6 +26,7 @@ from training.self_play import (
     SelfPlayTrainer,
     TrainingConfig,
     TrainingRunError,
+    UpgradeClaimRanking,
     UpgradeDemonstrationRanking,
     _upgrade_demonstration_alternatives,
     _upgrade_demonstration_ranking,
@@ -140,8 +141,17 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
         super().setUpClass()
         cls.demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
 
-    def collect(self, *, actions=None, goal=None, evaluation=False, max_actions=2000):
-        demo = self.demo
+    def collect(
+        self,
+        *,
+        actions=None,
+        goal=None,
+        evaluation=False,
+        max_actions=2000,
+        demo=None,
+        first_autonomous=None,
+    ):
+        demo = self.demo if demo is None else demo
         game = deepcopy(demo.start_game)
         trainer = SelfPlayTrainer(
             model=TinyDualHead(),
@@ -160,7 +170,11 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
                 if semantic_q_scores is None
                 else tuple(semantic_q_scores)
             )
-            index = select_progress_action(game, legal, rng)
+            if first_autonomous is not None and len(autonomous) == len(demo.collector_actions):
+                self.assertIn(first_autonomous, legal)
+                index = first_autonomous
+            else:
+                index = select_progress_action(game, legal, rng)
             selected = next(pos for pos, group in enumerate(groups) if index in group)
             autonomous.append(index)
             rankings.append((groups, values_by_group, tier.top_k))
@@ -193,6 +207,11 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
                     (demo.actor_index, demo.ability, demo.track_before, demo.track_after)
                     if goal is None
                     else goal
+                ),
+                upgrade_demonstration_secondary=(
+                    (demo.secondary_ability, demo.secondary_route_slot, demo.secondary_action_index)
+                    if demo.secondary_action_index is not None
+                    else None
                 ),
             )
         update.assert_not_called()
@@ -257,6 +276,55 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
             )
         )
 
+    def test_dual_claim_ranking_keeps_second_upgrade_visible_but_autonomous(self):
+        demo = generate_upgrade_demonstration(
+            1, 3, 124, "mid", "Actions", "place", dual_upgrade=True
+        )
+        result, choices, rankings = self.collect(
+            demo=demo, first_autonomous=demo.secondary_action_index
+        )
+        length = len(demo.collector_actions)
+        self.assertTrue(result.completed, result.completion_reason)
+        self.assertEqual(result.action_trace[:length], demo.action_trace)
+        self.assertNotIn(demo.secondary_action_index, demo.action_trace)
+        self.assertEqual(result.action_trace[length], demo.secondary_action_index)
+        self.assertEqual(choices[length], demo.secondary_action_index)
+        teacher = result.decisions[length - 1]
+        ranking = teacher.upgrade_demonstration_ranking
+        self.assertTrue(ranking.is_goal_claim)
+        planned = [claim for claim in ranking.other_upgrade_claims if claim.is_planned_secondary]
+        self.assertEqual(len(planned), 1)
+        alternative = planned[0]
+        self.assertEqual(alternative.action_index, demo.secondary_action_index)
+        self.assertEqual(alternative.ability.lower(), demo.secondary_ability.lower())
+        self.assertEqual(
+            tuple(alternative.route),
+            tuple(
+                c.name
+                for c in demo.start_game.selected_map.routes[demo.secondary_route_slot].cities
+            ),
+        )
+        groups, scores, top_k = rankings[length - 1]
+        position = next(i for i, group in enumerate(groups) if demo.secondary_action_index in group)
+        secondary_q = scores[position]
+        secondary_rank = 1 + sum(s > secondary_q for s in scores)
+        secondary_rank += sum(s == secondary_q for s in scores[:position])
+        self.assertEqual(alternative.model_rank, secondary_rank)
+        self.assertAlmostEqual(alternative.q, secondary_q)
+        self.assertAlmostEqual(alternative.q_gap_from_goal, secondary_q - ranking.chosen_q)
+        self.assertEqual(alternative.ranked_above_goal, secondary_rank < ranking.model_rank)
+        self.assertEqual(
+            alternative.top_k_eligible, secondary_rank <= min(top_k or len(groups), len(groups))
+        )
+        self.assertNotIn(groups[position], teacher.upgrade_demonstration_alternative_groups)
+        next_decision = result.decisions[length]
+        self.assertEqual(next_decision.action_index, demo.secondary_action_index)
+        self.assertEqual(next_decision.acting_player_index, demo.actor_index)
+        self.assertEqual(next_decision.game_turn_number, teacher.game_turn_number)
+        self.assertFalse(next_decision.upgrade_demonstration)
+        self.assertFalse(next_decision.scripted_filler)
+        self.assertIsNone(next_decision.upgrade_demonstration_ranking)
+
     def test_teacher_cannot_enter_evaluation_or_play_wrong_actor_or_illegal_index(self):
         with self.assertRaisesRegex(ValueError, "ordinary training game"):
             self.collect(evaluation=True)
@@ -320,7 +388,10 @@ class UpgradeRankingCSVTests(unittest.TestCase):
             runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
             stage = runner.config.stages[0]
             row = runner._trajectory_row(trajectory, descriptor, stage, "training", 0, None, 1)
-            self.assertEqual(json.loads(row["upgrade_demonstration_rankings"]), [asdict(ranking)])
+            self.assertEqual(
+                json.loads(row["upgrade_demonstration_rankings"]),
+                json.loads(json.dumps([asdict(ranking)])),
+            )
             ordinary_descriptor = replace(
                 descriptor,
                 scenario="mid",
@@ -333,6 +404,87 @@ class UpgradeRankingCSVTests(unittest.TestCase):
             self.assertIsNone(row["upgrade_demonstration_rankings"])
             row = runner._trajectory_row(trajectory, descriptor, stage, "evaluation", 0, None, 1)
             self.assertIsNone(row["upgrade_demonstration_rankings"])
+
+    def test_dual_csv_records_only_the_eligible_next_same_turn_autonomous_choice(self):
+        secondary = UpgradeClaimRanking(
+            ability="Bank",
+            route=("A", "B"),
+            action_index=2,
+            model_rank=1,
+            q=4.0,
+            q_gap_from_goal=2.5,
+            ranked_above_goal=True,
+            top_k_eligible=True,
+            is_planned_secondary=True,
+        )
+        ranking = UpgradeDemonstrationRanking(
+            step=2,
+            turn=3,
+            actor=1,
+            phase="actions",
+            action_category="claim",
+            action_index=7,
+            tier=1,
+            model_rank=3,
+            legal_group_count=4,
+            top_k=2,
+            effective_top_k=2,
+            top_k_eligible=False,
+            chosen_q=1.5,
+            best_alternative_q=4.0,
+            q_gap=-2.5,
+            is_goal_claim=True,
+            other_upgrade_claims=(secondary,),
+        )
+        filler, taught, ordinary = tiny_training_decisions(3)
+        trajectory = curriculum_fixtures.completed_trajectory()
+        descriptor = StateDescriptor(
+            curriculum_fixtures.VALIDATION_STATE,
+            None,
+            1,
+            3,
+            124,
+            "mid+upgrade_demo_actions_place_dual_bank",
+            upgrade_demonstration_actions=((1, 0, False), (0, 7, True)),
+            upgrade_demonstration_goal=(0, "Actions", 0, 1),
+            upgrade_demonstration_secondary=("Bank", 1, 2),
+        )
+        with TemporaryDirectory() as folder:
+            runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
+            stage = runner.config.stages[0]
+            for action, actor, turn, legal, expected in (
+                (2, 0, 3, True, True),
+                (1, 0, 3, True, False),
+                (1, 0, 3, False, None),
+                (2, 0, 4, True, None),
+                (2, 1, 3, True, None),
+            ):
+                with self.subTest(action=action, actor=actor, turn=turn, legal=legal):
+                    mask = ordinary.legal_action_mask.clone()
+                    mask[2] = legal
+                    trajectory.decisions = (
+                        replace(filler, scripted_filler=True),
+                        replace(
+                            taught,
+                            upgrade_demonstration=True,
+                            upgrade_demonstration_ranking=ranking,
+                        ),
+                        replace(
+                            ordinary,
+                            action_index=action,
+                            acting_player_index=actor,
+                            game_turn_number=turn,
+                            legal_action_mask=mask,
+                        ),
+                    )
+                    row = runner._trajectory_row(
+                        trajectory, descriptor, stage, "training", 0, None, 1
+                    )
+                    (goal,) = json.loads(row["upgrade_demonstration_rankings"])
+                    self.assertIs(goal["planned_secondary_chosen_next"], expected)
+                    self.assertEqual(
+                        goal["other_upgrade_claims"], json.loads(json.dumps([asdict(secondary)]))
+                    )
 
 
 class UpgradeDemonstrationAlternativeTests(unittest.TestCase):

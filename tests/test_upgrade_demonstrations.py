@@ -293,3 +293,83 @@ class UpgradeDemonstrationWitnessTests(unittest.TestCase):
         self.assertGreater(len({d.actor_index for d in variants}), 1)
         self.assertGreater(len({d.route_slot for d in variants}), 1)
         self.assertGreater(len({d.collector_actions for d in variants}), 1)
+
+    def test_dual_upgrades_are_two_real_distinct_claims_and_only_primary_is_forced(self):
+        cases = (
+            (1, 3, 124, "mid", "Actions", "place", None),
+            (2, 4, 125, "late", "Bank", "move", None),
+            (3, 5, 126, "end", "Privilege", "displace", None),
+            (1, 4, 127, "late", "Keys", "place", 5),
+            (2, 5, 128, "mid", "Keys", "move", 5),
+            (3, 3, 129, "end", "Keys", "displace", 6),
+        )
+        for map_num, players, seed, stage, ability, approach, network in cases:
+            with self.subTest(
+                map_num=map_num,
+                players=players,
+                seed=seed,
+                stage=stage,
+                ability=ability,
+                approach=approach,
+            ):
+                options = {} if network is None else {"network_size": network}
+                demo = generate_upgrade_demonstration(
+                    map_num,
+                    players,
+                    seed,
+                    stage,
+                    ability,
+                    approach,
+                    maturity_profile=PROFILES[stage],
+                    dual_upgrade=True,
+                    **options,
+                )
+                self.check_witness(
+                    demo, map_num, players, stage, ability, approach, network=network
+                )
+                self.assertIn(demo.secondary_ability, ABILITIES)
+                self.assertNotEqual(demo.secondary_ability, demo.ability)
+                self.assertNotEqual(demo.secondary_route_slot, demo.route_slot)
+                self.assertNotIn(demo.secondary_action_index, demo.action_trace)
+                primary_index = demo.collector_actions[-1][1]
+                game = deepcopy(demo.start_game)
+                for _, index, _ in demo.collector_actions[:-1]:
+                    game.apply_ai_action(index)
+                self.assertEqual(game.current_player_index, demo.actor_index)
+                self.assertIs(game.turn_phase, TurnPhase.ACTIONS)
+                self.assertIn(primary_index, legal_action_indices(game))
+                self.assertIn(demo.secondary_action_index, legal_action_indices(game))
+                primary = DEFAULT_ACTION_CODEC.decode(primary_index)
+                secondary = DEFAULT_ACTION_CODEC.decode(demo.secondary_action_index)
+                self.assertIsInstance(primary, RouteInteraction)
+                self.assertIsInstance(secondary, RouteInteraction)
+                self.assertGreaterEqual(primary.interaction_slot, 3)
+                self.assertGreaterEqual(secondary.interaction_slot, 3)
+                self.assertEqual(
+                    (primary.route_slot, secondary.route_slot),
+                    (demo.route_slot, demo.secondary_route_slot),
+                )
+                actor = game.players[demo.actor_index]
+                primary_before = track_index(actor, ability)
+                secondary_before = track_index(actor, demo.secondary_ability)
+                # Both alternatives independently grant their actual track advances.
+                alternate = deepcopy(game)
+                alternate.apply_ai_action(demo.secondary_action_index)
+                validate_game(alternate)
+                other_actor = alternate.players[demo.actor_index]
+                self.assertEqual(
+                    track_index(other_actor, demo.secondary_ability), secondary_before + 1
+                )
+                self.assertEqual(track_index(other_actor, ability), primary_before)
+                # The teacher stops after primary; the prepared second choice is still legal.
+                game.apply_ai_action(primary_index)
+                validate_game(game)
+                self.assertEqual(track_index(actor, ability), primary_before + 1)
+                self.assertEqual(track_index(actor, demo.secondary_ability), secondary_before)
+                self.assertFalse(game.game_end)
+                self.assertEqual(game.current_player_index, demo.actor_index)
+                self.assertIs(game.turn_phase, TurnPhase.ACTIONS)
+                self.assertIn(demo.secondary_action_index, legal_action_indices(game))
+                game.apply_ai_action(demo.secondary_action_index)
+                validate_game(game)
+                self.assertEqual(track_index(actor, demo.secondary_ability), secondary_before + 1)

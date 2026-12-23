@@ -10,6 +10,7 @@ from training.upgrade_demonstration_curriculum import (
     DEMONSTRATION_PROFILE,
     DEMONSTRATION_STAGES,
     demonstration_resume_origin,
+    dual_upgrade_summary_lines,
     summarize_upgrade_rankings,
     upgrade_ranking_summary_lines,
     upgrade_demonstration_slot,
@@ -40,6 +41,17 @@ class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
         demo = [slot for slot in slots if slot.demonstration]
         ordinary = [slot for slot in slots if not slot.demonstration]
         self.assertEqual((len(demo), len(ordinary)), (450, 50))
+        dual = [slot for slot in demo if slot.dual_upgrade]
+        self.assertGreaterEqual(len(dual), 42)
+        self.assertLessEqual(len(dual), 45)
+        self.assertTrue(all(slot.stage in ("mid", "late", "end") for slot in dual))
+        self.assertTrue(all(not slot.dual_upgrade for slot in ordinary))
+        self.assertTrue(
+            all(
+                not (slot.stage == "mid" and slot.ability == "Keys" and slot.network_size == 7)
+                for slot in dual
+            )
+        )
         expected = set(product((1, 2, 3), (3, 4, 5), DEMONSTRATION_STAGES, DEMONSTRATION_ABILITIES))
         actual = Counter((s.map_num, s.player_count, s.stage, s.ability) for s in demo)
         self.assertEqual(actual, dict.fromkeys(expected, 2))
@@ -53,12 +65,15 @@ class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
 
     def test_all_approaches_and_four_displacement_pairs_rotate_in_every_stratum(self):
         approaches, shapes = defaultdict(set), defaultdict(set)
+        dual = Counter()
         for index in range(3000):  # 2700 demonstrations = twelve 225-cell cycles
             slot = upgrade_demonstration_slot(124, index)
             if not slot.demonstration:
                 continue
             key = (slot.map_num, slot.player_count, slot.stage, slot.ability)
             approaches[key].add(slot.approach)
+            if slot.dual_upgrade:
+                dual[key] += 1
             if slot.approach == "displace":
                 shapes[key].add((slot.attacker_shape, slot.defender_shape))
             else:
@@ -66,6 +81,15 @@ class UpgradeDemonstrationCurriculumTests(unittest.TestCase):
                 self.assertIsNone(slot.defender_shape)
         self.assertEqual(len(approaches), 225)
         self.assertEqual(len(shapes), 225)
+        expected_dual = set(
+            product((1, 2, 3), (3, 4, 5), ("mid", "late", "end"), DEMONSTRATION_ABILITIES)
+        )
+        self.assertTrue(set(dual) <= expected_dual)
+        for key in expected_dual:
+            if key[-2:] == ("mid", "Keys"):
+                self.assertLessEqual(dual[key], 2)
+            else:
+                self.assertEqual(dual[key], 2)
         self.assertTrue(all(v == {"place", "move", "displace"} for v in approaches.values()))
         expected = set(product(("square", "circle"), repeat=2))
         self.assertTrue(all(value == expected for value in shapes.values()))
@@ -211,3 +235,47 @@ class UpgradeRankingSummaryTests(unittest.TestCase):
         lines = "\n".join(upgrade_ranking_summary_lines({}, only_prerequisite))
         self.assertIn("Claim: baseline", lines)
         self.assertNotIn("Keys upgrade Claim", lines)
+
+
+class DualUpgradeSummaryTests(unittest.TestCase):
+    def test_pair_preference_and_actual_next_choice_have_separate_denominators(self):
+        def row(primary, secondary, gap, next_choice):
+            return {
+                "scenario": f"mid+upgrade_demo_{primary}_place_dual_{secondary}",
+                "upgrade_demonstration_rankings": json.dumps(
+                    [
+                        {"is_goal_claim": False, "other_upgrade_claims": []},
+                        {
+                            "is_goal_claim": True,
+                            "other_upgrade_claims": [
+                                {
+                                    "ability": "Privilege",
+                                    "q_gap_from_goal": 100.0,
+                                    "is_planned_secondary": False,
+                                },
+                                {
+                                    "ability": secondary.capitalize(),
+                                    "q_gap_from_goal": gap,
+                                    "is_planned_secondary": True,
+                                },
+                            ],
+                            "planned_secondary_chosen_next": next_choice,
+                        },
+                    ]
+                ),
+            }
+
+        rows = (
+            row("actions", "bank", 1.0, True),
+            row("bank", "actions", -2.0, False),
+            row("actions", "bank", 0.0, None),
+            row("bank", "actions", 2.0, None),
+            {"scenario": "mid", "upgrade_demonstration_rankings": None},
+        )
+        self.assertEqual(
+            list(dual_upgrade_summary_lines(rows)),
+            [
+                "Actions vs Bank: AI preferred Actions 1 times, Bank 2 times, tied 1; "
+                "took the other upgrade next on its own 1/2 eligible decisions"
+            ],
+        )
