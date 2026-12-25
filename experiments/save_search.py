@@ -58,15 +58,11 @@ class SearchResult:
 
     @property
     def explored(self):
-        return tuple(
-            candidate.action for candidate in self.candidates if candidate.visits
-        )
+        return tuple(candidate.action for candidate in self.candidates if candidate.visits)
 
     @property
     def unexplored(self):
-        return tuple(
-            candidate.action for candidate in self.candidates if not candidate.visits
-        )
+        return tuple(candidate.action for candidate in self.candidates if not candidate.visits)
 
 
 def _finite(value):
@@ -82,12 +78,8 @@ def _phase(game):
 
 
 def _legal(game, *, allow_replacement_deadlock=False):
-    legal = tuple(
-        index for index, enabled in enumerate(game.ai_action_mask()) if enabled
-    )
-    if not legal and not (
-        allow_replacement_deadlock and _phase(game) == "replace_bonus_markers"
-    ):
+    legal = tuple(index for index, enabled in enumerate(game.ai_action_mask()) if enabled)
+    if not legal and not (allow_replacement_deadlock and _phase(game) == "replace_bonus_markers"):
         raise ValueError("Nonterminal board has no legal actions")
     return legal
 
@@ -112,9 +104,7 @@ def _validate_snapshot(game):
         or getattr(configuration, "use_promo_markers", False)
         or getattr(configuration, "randomize_starting_bonus_marker_locations", False)
     ):
-        raise ValueError(
-            "SAVE prototype does not support private missions or nonstandard markers"
-        )
+        raise ValueError("SAVE prototype does not support private missions or nonstandard markers")
     board = getattr(game, "selected_map", None)
     if not hasattr(board, "STANDARD_BONUS_MARKER_SUPPLY"):
         return None
@@ -124,23 +114,15 @@ def _validate_snapshot(game):
     if getattr(game, "pending_bonus_markers", ()):
         raise ValueError("SAVE prototype does not support pending private marker draws")
     root = game.active_player
-    if any(
-        player.used_bonus_markers for i, player in enumerate(game.players) if i != root
-    ):
-        raise ValueError(
-            "SAVE prototype cannot infer hidden opponent used-marker types"
-        )
+    if any(player.used_bonus_markers for i, player in enumerate(game.players) if i != root):
+        raise ValueError("SAVE prototype cannot infer hidden opponent used-marker types")
     from map_data.constants import STARTING_BONUS_MARKER_TYPES
 
     remaining = Counter(board.STANDARD_BONUS_MARKER_SUPPLY)
     remaining.update(STARTING_BONUS_MARKER_TYPES)
-    visible = [
-        marker.type for player in game.players for marker in player.bonus_markers
-    ]
+    visible = [marker.type for player in game.players for marker in player.bonus_markers]
     visible.extend(marker.type for marker in game.players[root].used_bonus_markers)
-    visible.extend(
-        route.bonus_marker.type for route in board.routes if route.bonus_marker
-    )
+    visible.extend(route.bonus_marker.type for route in board.routes if route.bonus_marker)
     remaining.subtract(visible)
     pool = list(remaining.elements())
     if (
@@ -150,9 +132,7 @@ def _validate_snapshot(game):
         # Reject contradictions, but never return or sample these private counts.
         or Counter(pool) != Counter(board.bonus_marker_pool)
     ):
-        raise ValueError(
-            "SAVE prototype could not reconstruct standard public marker inventory"
-        )
+        raise ValueError("SAVE prototype could not reconstruct standard public marker inventory")
     return tuple(sorted(pool))
 
 
@@ -190,9 +170,7 @@ def _sample_action(scores, rng, groups=None):
         reverse=True,
     )
     # Include all alternatives, independent of scale and sign of raw Q.
-    group = rng.choices(
-        ordered, weights=[1 / math.sqrt(i + 1) for i in range(len(ordered))]
-    )[0]
+    group = rng.choices(ordered, weights=[1 / math.sqrt(i + 1) for i in range(len(ordered))])[0]
     return rng.choice(group)
 
 
@@ -256,9 +234,7 @@ def search(
 
     def decision(board, *, allow_replacement_deadlock=False):
         if _adapter is None:
-            return _Decision(
-                _legal(board, allow_replacement_deadlock=allow_replacement_deadlock)
-            )
+            return _Decision(_legal(board, allow_replacement_deadlock=allow_replacement_deadlock))
         result = _adapter.decision(board)
         if not result.legal and not (
             allow_replacement_deadlock and _phase(board) == "replace_bonus_markers"
@@ -269,9 +245,7 @@ def search(
     def evaluate_requests(requests):
         if _adapter is None:
             return [
-                _checked_scores(
-                    evaluate(board, board.active_player, state.legal), state.legal
-                )
+                _checked_scores(evaluate(board, board.active_player, state.legal), state.legal)
                 for board, state in requests
             ]
         rows = _adapter.evaluate(requests)
@@ -331,11 +305,7 @@ def search(
                 ]
                 eligible = tuple(group for group in eligible if group)
                 action = _sample_action(
-                    {
-                        candidate: priors[candidate]
-                        for group in eligible
-                        for candidate in group
-                    },
+                    {candidate: priors[candidate] for group in eligible for candidate in group},
                     rng,
                     eligible,
                 )
@@ -349,8 +319,7 @@ def search(
                 + exploration
                 * scale
                 * math.sqrt(
-                    math.log(sum(attempts.values()) + 1)
-                    / (attempts[candidate] + prior_weight)
+                    math.log(sum(attempts.values()) + 1) / (attempts[candidate] + prior_weight)
                 ),
             )
         return action
@@ -368,9 +337,7 @@ def search(
             # Preserve the callback's complete pre-action board contract; this
             # optional reward path still pays for a full copy per interaction.
             before = deepcopy(branch) if transition_reward is not None else None
-            reward_elapsed = max(
-                0, (branch.turn_number - start_turn) // len(game.players)
-            )
+            reward_elapsed = max(0, (branch.turn_number - start_turn) // len(game.players))
             if _adapter is None:
                 branch.apply_ai_action(next_action)
             else:
@@ -380,9 +347,7 @@ def search(
             nodes += 1
             elapsed = max(0, (branch.turn_number - start_turn) // len(game.players))
             if transition_reward is not None:
-                reward += gamma**reward_elapsed * _finite(
-                    transition_reward(before, branch, root)
-                )
+                reward += gamma**reward_elapsed * _finite(transition_reward(before, branch, root))
 
             if branch.game_end:
                 value = _finite(terminal_value(branch, root))
@@ -396,9 +361,7 @@ def search(
                     scores = yield branch, decision(branch), True
                     value = max(scores.values())
                 else:
-                    raise ValueError(
-                        "Non-root horizon requires a root-perspective leaf_value"
-                    )
+                    raise ValueError("Non-root horizon requires a root-perspective leaf_value")
                 return "complete", _finite(reward + gamma**elapsed * value)
             reason = interrupted()
             if reason:
@@ -406,11 +369,7 @@ def search(
             state = decision(branch, allow_replacement_deadlock=True)
             if not state.legal:
                 return "deadlock", None
-            groups = (
-                action_groups(branch, state.legal)
-                if action_groups is not None
-                else None
-            )
+            groups = action_groups(branch, state.legal) if action_groups is not None else None
             scores = yield branch, state, False
             next_action = _sample_action(scores, rollout_rng, groups)
 
@@ -436,9 +395,7 @@ def search(
             # Generic callbacks retain the original sequential RNG stream.
             # In the Hansa adapter, give every rollout its own stream so that
             # identical seeded decisions need not depend on batch width.
-            rollout_rng = (
-                random.Random(rng.getrandbits(64)) if _adapter is not None else rng
-            )
+            rollout_rng = random.Random(rng.getrandbits(64)) if _adapter is not None else rng
             branch = _clone(game, rollout_rng, public_pool)
             wave.append((action, rollout(action, branch, rollout_rng), None))
         while wave:
@@ -533,16 +490,10 @@ class _HansaBatchAdapter:
             # Match get_game_state's observer/phase semantics exactly without
             # running the same move-generation rules a second time.
             self.encoder._validate_observer(board, actor)
-            structured = (
-                state.structured if board.turn_phase is self.actions_phase else ()
-            )
+            structured = state.structured if board.turn_phase is self.actions_phase else ()
             features.append(self.encoder._encode(board, actor, structured).float())
         with torch.inference_mode():
-            batch = (
-                features[0].unsqueeze(0)
-                if len(features) == 1
-                else torch.stack(features)
-            )
+            batch = features[0].unsqueeze(0) if len(features) == 1 else torch.stack(features)
             values = self.model.forward_q(batch).detach().cpu().tolist()
         return [
             {index: row[index] for index in state.legal}
