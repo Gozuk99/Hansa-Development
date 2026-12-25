@@ -58,11 +58,15 @@ class SearchResult:
 
     @property
     def explored(self):
-        return tuple(candidate.action for candidate in self.candidates if candidate.visits)
+        return tuple(
+            candidate.action for candidate in self.candidates if candidate.visits
+        )
 
     @property
     def unexplored(self):
-        return tuple(candidate.action for candidate in self.candidates if not candidate.visits)
+        return tuple(
+            candidate.action for candidate in self.candidates if not candidate.visits
+        )
 
 
 def _finite(value):
@@ -78,17 +82,27 @@ def _phase(game):
 
 
 def _legal(game, *, allow_replacement_deadlock=False):
-    legal = tuple(index for index, enabled in enumerate(game.ai_action_mask()) if enabled)
-    if not legal and not (allow_replacement_deadlock and _phase(game) == "replace_bonus_markers"):
+    legal = tuple(
+        index for index, enabled in enumerate(game.ai_action_mask()) if enabled
+    )
+    if not legal and not (
+        allow_replacement_deadlock and _phase(game) == "replace_bonus_markers"
+    ):
         raise ValueError("Nonterminal board has no legal actions")
     return legal
 
 
-def _scores(game, evaluate, legal):
-    estimates = evaluate(game, game.active_player, legal)
+def _checked_scores(estimates, legal):
     if set(estimates) != set(legal):
         raise ValueError("Evaluator must provide exactly every legal action")
     return {action: _finite(estimates[action]) for action in legal}
+
+
+@dataclass(frozen=True)
+class _Decision:
+    legal: tuple[int, ...]
+    mask: object = None
+    structured: object = None
 
 
 def _validate_snapshot(game):
@@ -98,7 +112,9 @@ def _validate_snapshot(game):
         or getattr(configuration, "use_promo_markers", False)
         or getattr(configuration, "randomize_starting_bonus_marker_locations", False)
     ):
-        raise ValueError("SAVE prototype does not support private missions or nonstandard markers")
+        raise ValueError(
+            "SAVE prototype does not support private missions or nonstandard markers"
+        )
     board = getattr(game, "selected_map", None)
     if not hasattr(board, "STANDARD_BONUS_MARKER_SUPPLY"):
         return None
@@ -108,15 +124,23 @@ def _validate_snapshot(game):
     if getattr(game, "pending_bonus_markers", ()):
         raise ValueError("SAVE prototype does not support pending private marker draws")
     root = game.active_player
-    if any(player.used_bonus_markers for i, player in enumerate(game.players) if i != root):
-        raise ValueError("SAVE prototype cannot infer hidden opponent used-marker types")
+    if any(
+        player.used_bonus_markers for i, player in enumerate(game.players) if i != root
+    ):
+        raise ValueError(
+            "SAVE prototype cannot infer hidden opponent used-marker types"
+        )
     from map_data.constants import STARTING_BONUS_MARKER_TYPES
 
     remaining = Counter(board.STANDARD_BONUS_MARKER_SUPPLY)
     remaining.update(STARTING_BONUS_MARKER_TYPES)
-    visible = [marker.type for player in game.players for marker in player.bonus_markers]
+    visible = [
+        marker.type for player in game.players for marker in player.bonus_markers
+    ]
     visible.extend(marker.type for marker in game.players[root].used_bonus_markers)
-    visible.extend(route.bonus_marker.type for route in board.routes if route.bonus_marker)
+    visible.extend(
+        route.bonus_marker.type for route in board.routes if route.bonus_marker
+    )
     remaining.subtract(visible)
     pool = list(remaining.elements())
     if (
@@ -126,7 +150,9 @@ def _validate_snapshot(game):
         # Reject contradictions, but never return or sample these private counts.
         or Counter(pool) != Counter(board.bonus_marker_pool)
     ):
-        raise ValueError("SAVE prototype could not reconstruct standard public marker inventory")
+        raise ValueError(
+            "SAVE prototype could not reconstruct standard public marker inventory"
+        )
     return tuple(sorted(pool))
 
 
@@ -164,7 +190,9 @@ def _sample_action(scores, rng, groups=None):
         reverse=True,
     )
     # Include all alternatives, independent of scale and sign of raw Q.
-    group = rng.choices(ordered, weights=[1 / math.sqrt(i + 1) for i in range(len(ordered))])[0]
+    group = rng.choices(
+        ordered, weights=[1 / math.sqrt(i + 1) for i in range(len(ordered))]
+    )[0]
     return rng.choice(group)
 
 
@@ -184,6 +212,7 @@ def search(
     exploration=1.0,
     prior_weight=1.0,
     gamma=1.0,
+    _adapter=None,
 ):
     """Run bounded search without modifying the input board or any NN.
 
@@ -224,9 +253,37 @@ def search(
     if root != game.current_player_index or _phase(game) not in (None, "actions"):
         raise ValueError("Start search on the root player's own turn")
     start_turn = game.turn_number
+
+    def decision(board, *, allow_replacement_deadlock=False):
+        if _adapter is None:
+            return _Decision(
+                _legal(board, allow_replacement_deadlock=allow_replacement_deadlock)
+            )
+        result = _adapter.decision(board)
+        if not result.legal and not (
+            allow_replacement_deadlock and _phase(board) == "replace_bonus_markers"
+        ):
+            raise ValueError("Nonterminal board has no legal actions")
+        return result
+
+    def evaluate_requests(requests):
+        if _adapter is None:
+            return [
+                _checked_scores(
+                    evaluate(board, board.active_player, state.legal), state.legal
+                )
+                for board, state in requests
+            ]
+        rows = _adapter.evaluate(requests)
+        return [
+            _checked_scores(row, state.legal)
+            for row, (_, state) in zip(rows, requests, strict=True)
+        ]
+
     initial = _clone(game, rng, public_pool)
-    legal = _legal(initial)
-    priors = _scores(initial, evaluate, legal)
+    initial_state = decision(initial)
+    legal = initial_state.legal
+    priors = evaluate_requests([(initial, initial_state)])[0]
     root_groups = (
         tuple(action_groups(initial, legal))
         if action_groups is not None
@@ -254,11 +311,7 @@ def search(
             return "time"
         return None
 
-    for _ in range(simulations):
-        reason = interrupted()
-        if reason:
-            stop_reason = reason
-            break
+    def select_root_action():
         new = [action for action in legal if not attempts[action]]
         if new:
             # Anchor with the best prior, then sample broadly without replacement.
@@ -278,7 +331,11 @@ def search(
                 ]
                 eligible = tuple(group for group in eligible if group)
                 action = _sample_action(
-                    {candidate: priors[candidate] for group in eligible for candidate in group},
+                    {
+                        candidate: priors[candidate]
+                        for group in eligible
+                        for candidate in group
+                    },
                     rng,
                     eligible,
                 )
@@ -292,64 +349,152 @@ def search(
                 + exploration
                 * scale
                 * math.sqrt(
-                    math.log(sum(attempts.values()) + 1) / (attempts[candidate] + prior_weight)
+                    math.log(sum(attempts.values()) + 1)
+                    / (attempts[candidate] + prior_weight)
                 ),
             )
-        attempts[action] += 1
-        branch = _clone(game, rng, public_pool)
-        deadlock = False
+        return action
+
+    def rollout(action, branch, rollout_rng):
+        """Advance one independent clone until it needs another NN evaluation."""
+        nonlocal nodes
         reward = 0.0
         next_action = action
+        state = None
         while True:
             reason = interrupted()
             if reason:
-                stop_reason = reason
-                break
+                return reason, None
+            # Preserve the callback's complete pre-action board contract; this
+            # optional reward path still pays for a full copy per interaction.
             before = deepcopy(branch) if transition_reward is not None else None
-            reward_elapsed = max(0, (branch.turn_number - start_turn) // len(game.players))
-            branch.apply_ai_action(next_action)
+            reward_elapsed = max(
+                0, (branch.turn_number - start_turn) // len(game.players)
+            )
+            if _adapter is None:
+                branch.apply_ai_action(next_action)
+            else:
+                # The first action must be validated on this particular clone;
+                # later actions reuse the authoritative, still-current mask.
+                _adapter.apply(branch, next_action, state or decision(branch))
             nodes += 1
             elapsed = max(0, (branch.turn_number - start_turn) // len(game.players))
             if transition_reward is not None:
-                reward += gamma**reward_elapsed * _finite(transition_reward(before, branch, root))
+                reward += gamma**reward_elapsed * _finite(
+                    transition_reward(before, branch, root)
+                )
 
             if branch.game_end:
                 value = _finite(terminal_value(branch, root))
-                break
+                return "complete", _finite(reward + gamma**elapsed * value)
             if branch.turn_number >= start_turn + max_turns:
                 if leaf_value is not None:
                     value = _finite(leaf_value(branch, root))
                 elif branch.active_player == root:
-                    value = max(_scores(branch, evaluate, _legal(branch)).values())
+                    # This final value may complete a rollout exactly at its
+                    # interaction limit; it does not execute another action.
+                    scores = yield branch, decision(branch), True
+                    value = max(scores.values())
                 else:
-                    raise ValueError("Non-root horizon requires a root-perspective leaf_value")
-                break
+                    raise ValueError(
+                        "Non-root horizon requires a root-perspective leaf_value"
+                    )
+                return "complete", _finite(reward + gamma**elapsed * value)
             reason = interrupted()
             if reason:
-                stop_reason = reason
-                break
-            branch_legal = _legal(branch, allow_replacement_deadlock=True)
-            if not branch_legal:
-                deadlock = True
-                break
-            groups = action_groups(branch, branch_legal) if action_groups is not None else None
-            next_action = _sample_action(_scores(branch, evaluate, branch_legal), rng, groups)
+                return reason, None
+            state = decision(branch, allow_replacement_deadlock=True)
+            if not state.legal:
+                return "deadlock", None
+            groups = (
+                action_groups(branch, state.legal)
+                if action_groups is not None
+                else None
+            )
+            scores = yield branch, state, False
+            next_action = _sample_action(scores, rollout_rng, groups)
+
+    launched = 0
+    batch_size = _adapter.batch_size if _adapter is not None else 1
+    while launched < simulations:
+        reason = interrupted()
         if reason:
-            incomplete += 1
+            stop_reason = reason
             break
-        if deadlock:
-            failed += 1
-            continue
-        sample = _finite(reward + gamma**elapsed * value)
-        totals[action] = _finite(totals[action] + sample)
-        visits[action] += 1
-        completed += 1
+        wave = []
+        for _ in range(min(batch_size, simulations - launched, max_nodes - nodes)):
+            if interrupted():
+                break
+            # Parallel exploration only when root alternatives have not yet
+            # been attempted. Once covered, UCB remains sequential so that
+            # each choice can use every completed predecessor's estimate.
+            if wave and all(attempts.values()):
+                break
+            action = select_root_action()
+            attempts[action] += 1
+            launched += 1
+            # Generic callbacks retain the original sequential RNG stream.
+            # In the Hansa adapter, give every rollout its own stream so that
+            # identical seeded decisions need not depend on batch width.
+            rollout_rng = (
+                random.Random(rng.getrandbits(64)) if _adapter is not None else rng
+            )
+            branch = _clone(game, rollout_rng, public_pool)
+            wave.append((action, rollout(action, branch, rollout_rng), None))
+        while wave:
+            waiting = []
+            for action, steps, values in wave:
+                try:
+                    board, state, final = steps.send(values)
+                except StopIteration as done:
+                    status, sample = done.value
+                    if status == "complete":
+                        totals[action] = _finite(totals[action] + sample)
+                        visits[action] += 1
+                        completed += 1
+                    elif status == "deadlock":
+                        failed += 1
+                    else:
+                        incomplete += 1
+                        stop_reason = status
+                else:
+                    waiting.append((action, steps, board, state, final))
+            if not waiting:
+                break
+            wave = []
+            requests = []
+            for action, steps, board, state, final in waiting:
+                reason = interrupted()
+                if reason and not final:
+                    # Started but unfinished clones count as incomplete, even
+                    # if another clone exhausted the shared budget.
+                    steps.close()
+                    incomplete += 1
+                    stop_reason = reason
+                else:
+                    wave.append((action, steps))
+                    requests.append((board, state))
+            if requests:
+                wave = [
+                    (action, steps, values)
+                    for (action, steps), values in zip(
+                        wave, evaluate_requests(requests), strict=True
+                    )
+                ]
+            if stop_reason != "simulations" and not wave:
+                break
+        if stop_reason != "simulations":
+            break
 
     return SearchResult(
         root,
         tuple(
             ActionEstimate(
-                action, priors[action], estimate(action), visits[action], attempts[action]
+                action,
+                priors[action],
+                estimate(action),
+                visits[action],
+                attempts[action],
             )
             for action in legal
         ),
@@ -361,10 +506,68 @@ def search(
     )
 
 
+class _HansaBatchAdapter:
+    def __init__(self, torch, model, encoder, codec, actions_phase, batch_size):
+        self.torch = torch
+        self.model = model
+        self.encoder = encoder
+        self.codec = codec
+        self.actions_phase = actions_phase
+        self.batch_size = batch_size
+
+    def decision(self, board):
+        structured = board.get_legal_actions()
+        mask = self.codec.create_mask(structured)
+        legal = tuple(index for index, enabled in enumerate(mask) if enabled)
+        return _Decision(legal, mask, structured)
+
+    @staticmethod
+    def apply(board, action, state):
+        board._apply_prevalidated_ai_action(action, state.mask)
+
+    def evaluate(self, requests):
+        torch = self.torch
+        features = []
+        for board, state in requests:
+            actor = board.active_player
+            # Match get_game_state's observer/phase semantics exactly without
+            # running the same move-generation rules a second time.
+            self.encoder._validate_observer(board, actor)
+            structured = (
+                state.structured if board.turn_phase is self.actions_phase else ()
+            )
+            features.append(self.encoder._encode(board, actor, structured).float())
+        with torch.inference_mode():
+            batch = (
+                features[0].unsqueeze(0)
+                if len(features) == 1
+                else torch.stack(features)
+            )
+            values = self.model.forward_q(batch).detach().cpu().tolist()
+        return [
+            {index: row[index] for index in state.legal}
+            for row, (_, state) in zip(values, requests, strict=True)
+        ]
+
+
 def search_hansa(
-    game, model, *, terminal_value, leaf_value=None, transition_reward=None, **search_options
+    game,
+    model,
+    *,
+    terminal_value,
+    leaf_value=None,
+    transition_reward=None,
+    batch_size=16,
+    **search_options,
 ):
     """Use a caller-owned frozen HansaNN and the actual headless engine.
+
+    Batches evaluations across independent clones (not across interacting
+    players of one clone), retaining every legal candidate and the full turn
+    horizon. Set batch_size=1 for serial inference with the same per-rollout
+    RNG scheme. The generic search() keeps its original sequential behavior.
+    Floating-point kernels and finite wall-clock budgets can change results
+    between batch sizes. UCB revisits remain serial after initial coverage.
 
     Requires an already-eval-mode model. Does not load weights, change model
     mode, call backward(), save labels or write anything. To use the default
@@ -372,27 +575,34 @@ def search_hansa(
     model's Q values; the search won't substitute projected score or win odds.
     Standard marker inventory is supported only when publicly reconstructible;
     opponent hidden used markers, pending draws, missions and promos fail closed.
+    An optional transition_reward callback still receives full before/after
+    boards and incurs a full deep copy per interaction (not optimized here).
     """
     import torch
     from ai.observation_encoder import ObservationEncoder
+    from game.action_codec import DEFAULT_ACTION_CODEC
     from game.action_groups import unmasked_action_groups
+    from game.turn_state import TurnPhase
 
     if model.training:
         raise ValueError("Provide a frozen model already in evaluation mode")
-    encoder = ObservationEncoder()
-
-    def evaluate(board, actor, legal):
-        features = encoder.get_game_state(board, observer_index=actor).float()
-        with torch.inference_mode():
-            values = model.forward_q(features.unsqueeze(0)).squeeze(0).detach().cpu()
-        return {index: float(values[index]) for index in legal}
-
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    adapter = _HansaBatchAdapter(
+        torch,
+        model,
+        ObservationEncoder(),
+        DEFAULT_ACTION_CODEC,
+        TurnPhase.ACTIONS,
+        batch_size,
+    )
     return search(
         game,
-        evaluate,
+        None,
         terminal_value=terminal_value,
         leaf_value=leaf_value,
         transition_reward=transition_reward,
         action_groups=unmasked_action_groups,
+        _adapter=adapter,
         **search_options,
     )
