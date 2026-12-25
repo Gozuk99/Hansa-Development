@@ -178,11 +178,7 @@ class ModelSlotAlignmentTests(unittest.TestCase):
 
     def test_absolute_turn_round_inputs_are_ignored_only_in_layout_two(self):
         initial = torch.stack(
-            [
-                self.encoder.build(_game(m, n)).features
-                for m in (1, 2, 3)
-                for n in (3, 4, 5)
-            ]
+            [self.encoder.build(_game(m, n)).features for m in (1, 2, 3) for n in (3, 4, 5)]
         )
         initial = initial.float().to(device)
         changed = initial.clone()
