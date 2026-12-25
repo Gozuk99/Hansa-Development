@@ -98,7 +98,9 @@ class CurriculumCLIPathTests(unittest.TestCase):
                 patch("builtins.print"),
             ):
                 runner.return_value.stopped_after_evaluation = False
+                model.return_value.model_layout_version = 1
                 self.assertEqual(cli.main(["--checkpoint", str(checkpoint)]), 0)
+                self.assertEqual(model.return_value.model_layout_version, 2)
             model.assert_called_once_with(model_file=champion)
             self.assertEqual(champion.read_bytes(), b"immutable seed")
             paths = runner.call_args.kwargs

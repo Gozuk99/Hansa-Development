@@ -32,6 +32,7 @@ from ai.observation_schema import (
 )
 from ai.rank_weights import inverse_sqrt_rank_weights as inverse_sqrt_rank_weights
 from ai.rank_weights import normalized_rank_weights
+from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, activate_training_model_layout
 from game.action_legality import minimum_full_income_merchants
 from game.action_groups import (
     ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
@@ -7527,6 +7528,9 @@ class SelfPlayTrainer:
             "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
             "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
             "state_dict": self.model.state_dict(),
+            "model_layout_version": getattr(
+                self.model, "model_layout_version", LEGACY_MODEL_LAYOUT_VERSION
+            ),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "training_progress": training_progress,
             "training_config": asdict(self.config),
@@ -7620,6 +7624,7 @@ class SelfPlayTrainer:
         config = TrainingConfig(**config_values)
         trainer = cls(config=config)
         trainer.model._load_checkpoint_state(checkpoint, "Training checkpoint")
+        activate_training_model_layout(trainer.model)
         optimizer_state = checkpoint["optimizer_state_dict"]
         if migrated_observation_schema:
             optimizer_state = trainer._migrate_observation_optimizer_state(
