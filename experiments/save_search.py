@@ -97,7 +97,16 @@ class _Decision:
     structured: object = None
 
 
-def _validate_snapshot(game):
+@dataclass(frozen=True)
+class _MarkerKnowledge:
+    """Known used-marker sequences and the remaining unallocated multiset."""
+
+    unallocated: tuple[str, ...]
+    known_opponents: tuple[tuple[int, tuple[str, ...]], ...]
+    unknown_opponents: tuple[tuple[int, int], ...]
+
+
+def _validate_snapshot(game, observed_used_markers=None):
     configuration = getattr(game, "configuration", None)
     if (
         getattr(game, "use_mission_cards", False)
@@ -108,35 +117,57 @@ def _validate_snapshot(game):
     board = getattr(game, "selected_map", None)
     if not hasattr(board, "STANDARD_BONUS_MARKER_SUPPLY"):
         return None
-    # The actual draw order and opponent's face-down used markers are private.
-    # Only support positions where the remaining marker multiset follows from
-    # public inventory plus the root's own known markers; otherwise fail closed.
+    # The actual draw order is private. Used-marker types observed during play
+    # may be provided as complete, chronological sequences by zero-based seat.
+    # Without such a history, sample the unknown used slots together with the
+    # unseen draw pile instead of reading opponent types from the saved board.
     if getattr(game, "pending_bonus_markers", ()):
         raise ValueError("SAVE prototype does not support pending private marker draws")
-    root = game.active_player
-    if any(player.used_bonus_markers for i, player in enumerate(game.players) if i != root):
-        raise ValueError("SAVE prototype cannot infer hidden opponent used-marker types")
     from map_data.constants import STARTING_BONUS_MARKER_TYPES
+
+    root = game.active_player
+    history = {} if observed_used_markers is None else dict(observed_used_markers)
+    if any(type(seat) is not int or not 0 <= seat < len(game.players) for seat in history):
+        raise ValueError("Observed used-marker history contains an invalid seat")
+    root_used = tuple(marker.type for marker in game.players[root].used_bonus_markers)
+    if root in history and tuple(history[root]) != root_used:
+        raise ValueError("Observed root used-marker history is inconsistent")
 
     remaining = Counter(board.STANDARD_BONUS_MARKER_SUPPLY)
     remaining.update(STARTING_BONUS_MARKER_TYPES)
     visible = [marker.type for player in game.players for marker in player.bonus_markers]
-    visible.extend(marker.type for marker in game.players[root].used_bonus_markers)
+    visible.extend(root_used)
     visible.extend(route.bonus_marker.type for route in board.routes if route.bonus_marker)
+
+    known, unknown = [], []
+    for seat, player in enumerate(game.players):
+        if seat == root:
+            continue
+        count = len(player.used_bonus_markers)
+        if seat in history:
+            types = tuple(history[seat])
+            if len(types) != count:
+                raise ValueError("Observed opponent used-marker history has the wrong count")
+            known.append((seat, types))
+            visible.extend(types)
+        elif count:
+            unknown.append((seat, count))
+
     remaining.subtract(visible)
-    pool = list(remaining.elements())
+    unallocated = tuple(sorted(remaining.elements()))
+    unknown_count = sum(count for _, count in unknown)
     if (
         any(count < 0 for count in remaining.values())
-        or len(pool) != len(board.bonus_marker_pool)
-        # A raw Game can have a custom supply without configuration metadata.
-        # Reject contradictions, but never return or sample these private counts.
-        or Counter(pool) != Counter(board.bonus_marker_pool)
+        or len(unallocated) != len(board.bonus_marker_pool) + unknown_count
+        # When all used types are known, retain the existing consistency check
+        # for raw games with a custom supply. Never derive values from it.
+        or (not unknown and Counter(unallocated) != Counter(board.bonus_marker_pool))
     ):
         raise ValueError("SAVE prototype could not reconstruct standard public marker inventory")
-    return tuple(sorted(pool))
+    return _MarkerKnowledge(unallocated, tuple(known), tuple(unknown))
 
 
-def _clone(game, rng, public_pool):
+def _clone(game, rng, marker_knowledge):
     # Exclude the shared model, and never seed branches from the real RNG state.
     model = getattr(game, "ai_model", None)
     branch = deepcopy(game, {id(model): None} if model is not None else None)
@@ -151,9 +182,21 @@ def _clone(game, rng, public_pool):
         branch.rng = random.Random(rng.getrandbits(64))
         if hasattr(board, "rng"):
             board.rng = branch.rng
-    if public_pool is not None:
-        pool = list(public_pool)
+    if marker_knowledge is not None:
+        from map_data.map_attributes import BonusMarker
+
+        pool = list(marker_knowledge.unallocated)
         rng.shuffle(pool)
+        # Rewrite all opponent used markers whose types were supplied or
+        # sampled. The original hidden types never reach the evaluator.
+        for seat, types in marker_knowledge.known_opponents:
+            player = branch.players[seat]
+            player.used_bonus_markers[:] = [BonusMarker(kind, player) for kind in types]
+        for seat, count in marker_knowledge.unknown_opponents:
+            player = branch.players[seat]
+            types = pool[-count:]
+            del pool[-count:]
+            player.used_bonus_markers[:] = [BonusMarker(kind, player) for kind in types]
         board.bonus_marker_pool[:] = pool
     return branch
 
@@ -190,6 +233,7 @@ def search(
     exploration=1.0,
     prior_weight=1.0,
     gamma=1.0,
+    observed_used_markers=None,
     _adapter=None,
 ):
     """Run bounded search without modifying the input board or any NN.
@@ -202,10 +246,14 @@ def search(
     Nodes counts executed interactions, including incomplete simulations. Known
     nonterminal replacement-marker deadlocks are discarded and counted, never
     represented as rewards. Other exceptions propagate.
+    observed_used_markers optionally gives complete chronological public used-
+    marker sequences by zero-based player seat. Omitted opponent histories
+    are sampled jointly with the unknown draw pile; no saved private types
+    are used to make rollout choices.
     """
     if game.game_end:
         raise ValueError("Cannot search a finished game")
-    public_pool = _validate_snapshot(game)
+    marker_knowledge = _validate_snapshot(game, observed_used_markers)
     if (
         type(simulations) is not int
         or simulations < 1
@@ -254,7 +302,7 @@ def search(
             for row, (_, state) in zip(rows, requests, strict=True)
         ]
 
-    initial = _clone(game, rng, public_pool)
+    initial = _clone(game, rng, marker_knowledge)
     initial_state = decision(initial)
     legal = initial_state.legal
     priors = evaluate_requests([(initial, initial_state)])[0]
@@ -396,7 +444,7 @@ def search(
             # In the Hansa adapter, give every rollout its own stream so that
             # identical seeded decisions need not depend on batch width.
             rollout_rng = random.Random(rng.getrandbits(64)) if _adapter is not None else rng
-            branch = _clone(game, rollout_rng, public_pool)
+            branch = _clone(game, rollout_rng, marker_knowledge)
             wave.append((action, rollout(action, branch, rollout_rng), None))
         while wave:
             waiting = []
@@ -524,8 +572,9 @@ def search_hansa(
     mode, call backward(), save labels or write anything. To use the default
     horizon, provide a root-perspective leaf callback in the same units as the
     model's Q values; the search won't substitute projected score or win odds.
-    Standard marker inventory is supported only when publicly reconstructible;
-    opponent hidden used markers, pending draws, missions and promos fail closed.
+    For standard markers, observed_used_markers may supply publicly observed
+    histories; unknown used types and the draw pile are sampled jointly.
+    Pending draws, private missions and promos still fail closed.
     An optional transition_reward callback still receives full before/after
     boards and incurs a full deep copy per interaction (not optimized here).
     """
