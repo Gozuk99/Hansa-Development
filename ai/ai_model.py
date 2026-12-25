@@ -17,6 +17,12 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
+from ai.slot_alignment import (
+    LEGACY_MODEL_LAYOUT_VERSION,
+    MODEL_LAYOUT_VERSION,
+    BritanniaSlotAlignment,
+    model_layout_version,
+)
 from game.action_schema import (
     ACTION_SPACE_SIZE,
     action_schema_metadata,
@@ -54,6 +60,8 @@ class HansaNN(nn.Module):
             self.shared_layer3 = nn.Linear(1024, 1024).to(device)
             nn.init.eye_(self.shared_layer3.weight)
             nn.init.zeros_(self.shared_layer3.bias)
+        self.slot_alignment = BritanniaSlotAlignment().to(device)
+        self.model_layout_version = MODEL_LAYOUT_VERSION
         self.relu = nn.ReLU()
         self.migrated_observation_schema = False
         self.migrated_policy_head = False
@@ -74,18 +82,36 @@ class HansaNN(nn.Module):
         features = self.relu(self.layer2(features))
         return self.relu(self.shared_layer3(features))
 
+    def _aligned_observation(self, observation):
+        if observation.shape[-1] != OBSERVATION_SIZE:
+            raise ValueError(
+                f"HansaNN expected {OBSERVATION_SIZE} observation values, "
+                f"received {observation.shape[-1]}"
+            )
+        if self.model_layout_version == LEGACY_MODEL_LAYOUT_VERSION:
+            return observation, None
+        return self.slot_alignment.encode(observation.to(device))
+
+    def _native_scores(self, scores, affected):
+        if affected is None:
+            return scores
+        return self.slot_alignment.native_scores(scores, affected)
+
     def forward(self, observation):
+        observation, affected = self._aligned_observation(observation)
         features = self._shared_features(observation)
         return HansaNNOutput(
-            q_values=self.layer3(features),
-            policy_logits=self.policy_head(features.detach()),
+            q_values=self._native_scores(self.layer3(features), affected),
+            policy_logits=self._native_scores(self.policy_head(features.detach()), affected),
         )
 
     def forward_q(self, observation):
         """Run the shared representation and Q head without the shadow policy head."""
-        return self.layer3(self._shared_features(observation))
+        observation, affected = self._aligned_observation(observation)
+        return self._native_scores(self.layer3(self._shared_features(observation)), affected)
 
     def _load_checkpoint_state(self, checkpoint, artifact):
+        self.model_layout_version = model_layout_version(checkpoint, artifact)
         state_dict = checkpoint["state_dict"]
         legacy_layer1 = state_dict.get("layer1.weight")
         if legacy_layer1 is not None and legacy_layer1.shape[1] != checkpoint.get(
@@ -179,6 +205,7 @@ class HansaNN(nn.Module):
                     "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
                     "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
                     "state_dict": self.state_dict(),
+                    "model_layout_version": self.model_layout_version,
                     **action_schema_metadata(),
                     **observation_schema_metadata(),
                 },
