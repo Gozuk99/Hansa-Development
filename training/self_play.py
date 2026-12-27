@@ -104,7 +104,9 @@ MOVE_CLAIM_COMBO_REWARD = 250
 MOVE1_UTILIZATION_LOCAL_TARGET = -500
 CASE_A_FAMILY_RANK_WEIGHT = 1.00
 CASE_A_FAMILY_RANK_MARGIN = 1.0
-MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED = True
+# Keep historical scaffold machinery available for controlled comparisons only.
+# Ordinary training must experience the same voluntary continuation choices as evaluation.
+MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED = False
 MOVE_CONTINUATION_FAMILY_RANK_WEIGHT = CASE_A_FAMILY_RANK_WEIGHT
 MOVE_CONTINUATION_FAMILY_RANK_MARGIN = 1.0
 POINTLESS_ROUTE_CLAIM_PENALTY = -250
@@ -2492,9 +2494,9 @@ def apply_income_efficiency_penalty(
     return tuple(adjusted)
 
 
-def movement_efficiency_penalty(pieces_moved, movement_capacity):
-    """Penalize only clearly inefficient completed normal Move actions."""
-    if pieces_moved == 2 and movement_capacity >= 3:
+def movement_efficiency_penalty(pieces_moved, effective_movement_capacity):
+    """Apply the existing two-piece penalty relative to legal capacity."""
+    if pieces_moved == 2 and effective_movement_capacity >= 3:
         return -100.0
     return 0.0
 
@@ -2504,9 +2506,12 @@ def single_piece_move_utilization_target(
     *,
     immediate_q_undo,
     legal_pickups_at_start,
+    enabled=False,
 ):
-    """Choose which decision receives the one-piece Move hard target, if any."""
-    if pieces_moved != 1 or immediate_q_undo:
+    """Historical one-piece Move hard target, for controlled comparisons only."""
+    # A sole available pickup can serve a useful goal. Capacity alone is not
+    # evidence that its initiation deserves a hard negative replacement return.
+    if not enabled or pieces_moved != 1 or immediate_q_undo:
         return None
     if legal_pickups_at_start == 1:
         return "initial_pickup"
@@ -4973,30 +4978,33 @@ class SelfPlayTrainer:
                                 legal_action_indices,
                                 post_contexts=post_contexts,
                             )
-                            (
-                                case_a_pickup_action_groups,
-                                case_a_placement_action_groups,
-                            ) = case_a_move_action_families(
-                                normal_move_workflow_id,
-                                len(game.current_player.holding_pieces),
-                                bool(move_destination_posts) or unknown_loaded_move,
-                                normal_move_effective_capacity,
-                                exploration_categories,
-                            )
-                            (
-                                move_continuation_pickup_action_groups,
-                                move_continuation_placement_action_groups,
-                            ) = move_continuation_action_families(
-                                normal_move_workflow_id,
-                                len(game.current_player.holding_pieces),
-                                bool(move_destination_posts) or unknown_loaded_move,
-                                normal_move_effective_capacity,
-                                exploration_categories,
-                            )
-                            if move_continuation_pickup_action_groups:
-                                move_continuation_pickup_depth = len(
-                                    game.current_player.holding_pieces
+                            # The auxiliary labels encode the same unconditional pickup
+                            # preference as the scaffold. Do not teach them when it is off.
+                            if MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED and not evaluation:
+                                (
+                                    case_a_pickup_action_groups,
+                                    case_a_placement_action_groups,
+                                ) = case_a_move_action_families(
+                                    normal_move_workflow_id,
+                                    len(game.current_player.holding_pieces),
+                                    bool(move_destination_posts) or unknown_loaded_move,
+                                    normal_move_effective_capacity,
+                                    exploration_categories,
                                 )
+                                (
+                                    move_continuation_pickup_action_groups,
+                                    move_continuation_placement_action_groups,
+                                ) = move_continuation_action_families(
+                                    normal_move_workflow_id,
+                                    len(game.current_player.holding_pieces),
+                                    bool(move_destination_posts) or unknown_loaded_move,
+                                    normal_move_effective_capacity,
+                                    exploration_categories,
+                                )
+                                if move_continuation_pickup_action_groups:
+                                    move_continuation_pickup_depth = len(
+                                        game.current_player.holding_pieces
+                                    )
                             (
                                 scaffold_pickup_action_groups,
                                 scaffold_placement_action_groups,
@@ -5677,7 +5685,9 @@ class SelfPlayTrainer:
                         movement_local_adjustment = repeated_move_penalty + (
                             0.0
                             if pieces_moved == 1
-                            else movement_efficiency_penalty(pieces_moved, movement_capacity)
+                            else movement_efficiency_penalty(
+                                pieces_moved, normal_move_effective_capacity
+                            )
                         )
                 elif permanent_move_completed:
                     no_change_type = pointless_movement_type(

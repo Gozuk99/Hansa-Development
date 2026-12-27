@@ -199,8 +199,8 @@ def _hole_options(game, route_slot, approach, attacker_shape, defender_shape, rn
     return result
 
 
-def _move_witness(game, actor, donor, hole, claim, rng):
-    """Plan a full-capacity, ordinary Move from before the first pickup."""
+def _move_witness(game, actor, donor, hole, claim, _rng):
+    """Teach the actual relocation that completes this one-hole upgrade route."""
     player = game.players[actor]
     occupied = {
         a.post_slot
@@ -209,27 +209,18 @@ def _move_witness(game, actor, donor, hole, claim, rng):
     }
     if donor not in occupied:
         return None
-    capacity = min(player.book, len(occupied))
-    others = sorted(occupied - {donor})
-    for _ in range(12):
-        rng.shuffle(others)
-        origins = (donor, *others[: capacity - 1])
-        trial = deepcopy(game)
-        records = []
-        shapes = [trial.post_context(slot)[1].owner_piece_shape for slot in origins]
-        try:
-            # Only the donor-to-hole relocation advances the upgrade. The
-            # remaining pickups and restorations satisfy the training scaffold
-            # but do not teach strategic setup decisions.
-            for index, (slot, shape) in enumerate(zip(origins, shapes, strict=True)):
-                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
-            for index, (slot, shape) in enumerate(zip((hole, *origins[1:]), shapes, strict=True)):
-                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
-            _record(trial, claim, records, actor, True)
-        except (StateGenerationError, ValueError):
-            continue
-        return trial, records
-    return None
+    trial = deepcopy(game)
+    records = []
+    shape = trial.post_context(donor)[1].owner_piece_shape
+    try:
+        # There is no strategic need to pick up and later restore unrelated
+        # donor pieces. All three steps contribute directly to the upgrade.
+        _record(trial, _shape_action(donor, shape), records, actor, True)
+        _record(trial, _shape_action(hole, shape), records, actor, True)
+        _record(trial, claim, records, actor, True)
+    except (StateGenerationError, ValueError):
+        return None
+    return trial, records
 
 
 def _finish_witness(game, actor, approach, hole, shape, donor, claim, rng, extra_place=None):
