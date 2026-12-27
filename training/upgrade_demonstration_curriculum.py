@@ -169,6 +169,7 @@ def _generate_scheduled_demonstration(slot, setup_seed, *, allow_fallback):
                     maturity_profile=_PROFILE_BY_NAME[candidate.stage],
                     network_size=candidate.network_size,
                     dual_upgrade=candidate.dual_upgrade,
+                    extended_setup=True,
                     projected_score_spread=(
                         BRITANNIA_END_TRAINING_SCORE_SPREAD
                         if candidate.map_num == 3
