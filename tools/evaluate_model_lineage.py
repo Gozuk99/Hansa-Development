@@ -962,13 +962,27 @@ def _completed_head_to_head_states(
 
 
 def _standard_coverage_complete(details, entries):
-    expected = {(entry["name"], str(entry["seed"])) for entry in entries}
+    expected = {(entry["name"], str(entry["seed"])): entry for entry in entries}
     actual = {(row["evaluation_state"], str(row["state_seed"])) for row in details}
     return (
         bool(entries)
         and len(details) == len(entries) == len(expected)
-        and actual == expected
-        and all(_result_completed(row) for row in details)
+        and actual == expected.keys()
+        # Fresh evaluation records interaction limits as censored rows. They
+        # establish fixture coverage, not a completed game or win. Unrecorded
+        # or otherwise failed fixtures must still prevent a standard summary.
+        and all(
+            _result_completed(row)
+            or (
+                row.get("evaluation_set") == "fresh"
+                and expected[(row["evaluation_state"], str(row["state_seed"]))].get(
+                    "evaluation_set"
+                )
+                == "fresh"
+                and row.get("completion_reason") == "action_limit"
+            )
+            for row in details
+        )
     )
 
 
@@ -1083,7 +1097,8 @@ def run_lineage_evaluation(
                 failure_directory=failure_directory,
             )
         details = standard_game_details(artifact, rows, entries)
-        # Failed attempts that later recovered are fine; the final set must match.
+        # Failed attempts that later recovered are fine; every fixture must have
+        # a result. Retained Fresh timeouts count toward coverage, not wins.
         if not _standard_coverage_complete(details, entries):
             completed = sum(_result_completed(row) for row in details)
             diagnostics = (
@@ -1094,6 +1109,7 @@ def run_lineage_evaluation(
             raise RuntimeError(
                 f"Standard evaluation incomplete for {artifact.name}: "
                 f"{completed}/{len(entries)} completed fixture results, "
+                f"{len(details)}/{len(entries)} recorded rows, "
                 f"{failed_attempts} incomplete attempts; no summary was written for this model. "
                 f"Check the fixture coverage before resuming {run_directory}.{diagnostics}"
             )
