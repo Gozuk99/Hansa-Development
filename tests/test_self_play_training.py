@@ -3880,7 +3880,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         validate_game(game)
         return game
 
-    def test_paid_displacement_breaks_immediate_move_claim_and_keeps_actor_identity(self):
+    def test_paid_displacement_breaks_combo_but_preserves_retained_move_credit(self):
         game = self._displacement_reward_game()
         # Pick up two pieces, fill Kampen–Osnabruck, displace the next player's
         # Osnabruck–Bremen route, let that player place both pieces, then claim.
@@ -3902,9 +3902,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(result.spent_action_count, 3)
                 self.assertEqual(result.move_action_count, 1)
                 self.assertEqual(result.move_claim_conversions, 0)
-                self.assertFalse(
-                    any(item.receives_terminal_credit for item in result.decisions[:4])
-                )
+                self.assertTrue(all(item.receives_terminal_credit for item in result.decisions[:4]))
                 self.assertEqual(
                     [item.acting_player_index for item in result.decisions],
                     [0, 0, 0, 0, 0, 1, 1, 0],
@@ -3914,6 +3912,178 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(response.player_reward_deltas, (25.0, 0.0, 0.0))
                 self.assertEqual(response.reward_to_go, 0)
                 self.assertGreater(result.decisions[4].reward_to_go, 0)
+
+    def _retained_move_credit_game(self, *, extra_action=False, score=19):
+        game = Game(1, 3, seed=124, interactive_errors=False)
+        player = game.players[0]
+        player.perform_upgrade("privilege")
+        if extra_action:
+            player.perform_upgrade("actions")
+        player.start_turn()
+        for post in game.selected_map.routes[0].posts[:2]:
+            post.claim(player, "square")
+            player.general_stock_squares -= 1
+        office = game.selected_map.routes[2].cities[0].offices[0]
+        office.controller = player
+        office.owner_piece_shape = "square"
+        office.color = player.color
+        player.personal_supply_squares -= 1
+        player.score = score
+        validate_game(game)
+        return game
+
+    def test_retained_move_earns_existing_winner_credit_after_income_or_next_turn(self):
+        place = self._collect_scripted_reward_trace(
+            self._retained_move_credit_game(),
+            (7, 8, 3, 4, 5, 6, 258),
+            completed=True,
+            evaluation=False,
+        )
+        for same_turn, script, move_slice, expected in (
+            (True, (0, 1, 7, 8, 576, 258), slice(0, 4), 2600.0),
+            (False, (576, 0, 1, 7, 8, 3, 4, 5, 6, 258), slice(1, 5), 2574.0),
+        ):
+            with self.subTest(same_turn=same_turn):
+                result = self._collect_scripted_reward_trace(
+                    self._retained_move_credit_game(extra_action=same_turn),
+                    script,
+                    completed=True,
+                    evaluation=False,
+                )
+                self.assertEqual(result.final_scores, place.final_scores)
+                self.assertEqual(result.terminal_rewards, place.terminal_rewards)
+                self.assertEqual(result.move_claim_conversions, 0)
+                self.assertEqual(result.decisions[-1].immediate_reward, 150)
+                self.assertTrue(
+                    all(d.receives_terminal_credit for d in result.decisions[move_slice])
+                )
+                self.assertEqual(
+                    [d.reward_to_go for d in result.decisions[move_slice]], [expected] * 4
+                )
+        self.assertEqual(place.decisions[0].reward_to_go, 2574.0)
+
+    def test_retained_move_does_not_duplicate_immediate_combo_or_terminal_credit(self):
+        with mock.patch(
+            "training.self_play.grant_movement_workflow_terminal_credit",
+            wraps=grant_movement_workflow_terminal_credit,
+        ) as grant:
+            result = self._collect_scripted_reward_trace(
+                self._retained_move_credit_game(),
+                (0, 1, 7, 8, 258),
+                completed=True,
+                evaluation=False,
+            )
+        self.assertEqual(grant.call_count, 1)
+        self.assertEqual(result.move_claim_conversions, 1)
+        self.assertEqual(result.decisions[-1].immediate_reward, 400)
+        self.assertEqual(result.terminal_rewards, (2450.0, 0.0, 0.0))
+
+    def test_retained_move_credit_cannot_survive_abandonment_or_displacement(self):
+        for displaced, script, move_slice in (
+            (False, (0, 1, 7, 8, 7, 8, 0, 1, 576, 3, 4, 5, 6, 7, 8, 258), slice(0, 4)),
+            (True, (576, 0, 1, 7, 8, 7, 3, 4, 0, 5, 6, 7, 9, 10, 258), slice(1, 5)),
+        ):
+            with self.subTest(displaced=displaced):
+                result = self._collect_scripted_reward_trace(
+                    self._retained_move_credit_game(extra_action=not displaced),
+                    script,
+                    completed=True,
+                    evaluation=False,
+                )
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertEqual(result.move_claim_conversions, 0)
+                self.assertFalse(
+                    any(d.receives_terminal_credit for d in result.decisions[move_slice])
+                )
+
+    def test_delayed_useless_or_maxed_claim_does_not_restore_move_terminal_credit(self):
+        for maxed, target, claim, expected in (
+            (True, (0, 1, 2), 256, 0),
+            (False, (12, 13, 14), 260, -200),
+        ):
+            with self.subTest(maxed=maxed):
+                game = Game(1, 3, seed=124, interactive_errors=False)
+                player = game.players[0]
+                player.perform_upgrade("privilege")
+                player.perform_upgrade("book")
+                if maxed:
+                    while player.book != 5:
+                        player.perform_upgrade("book")
+                player.start_turn()
+                for route_index, post_index in ((1, 0), (1, 1), (1, 2), (2, 0), (2, 1)):
+                    game.selected_map.routes[route_index].posts[post_index].claim(player, "square")
+                    player.general_stock_squares -= 1
+                office = game.selected_map.routes[2].cities[0].offices[0]
+                office.controller = player
+                office.owner_piece_shape = "square"
+                office.color = player.color
+                player.personal_supply_squares -= 1
+                player.score = 19
+                validate_game(game)
+                # At Book 5 the training scaffold requires both remaining
+                # pickups; restore those two traders to the preexisting full
+                # scoring route, which must not qualify as newly completed.
+                move = (3, 4, 5, 7, 8) + target + (7, 8) if maxed else (3, 4, 5) + target
+                result = self._collect_scripted_reward_trace(
+                    game,
+                    (576,) + move + (9, 10, 11, 15, claim, 258),
+                    completed=True,
+                    evaluation=False,
+                )
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertFalse(
+                    any(d.receives_terminal_credit for d in result.decisions[1 : 1 + len(move)])
+                )
+                self.assertEqual(result.decisions[-2].immediate_reward, expected)
+                self.assertEqual(result.move_claim_conversions, 0)
+
+    def test_retained_move_cannot_award_terminal_bonus_to_loser(self):
+        game = self._retained_move_credit_game(score=0)
+        opponent = game.players[1]
+        for post in game.selected_map.routes[6].posts:
+            post.claim(opponent, "square")
+            opponent.general_stock_squares -= 1
+        office = game.selected_map.routes[6].cities[0].offices[0]
+        office.controller = opponent
+        office.owner_piece_shape = "square"
+        office.color = opponent.color
+        opponent.personal_supply_squares -= 1
+        opponent.score = 19
+        validate_game(game)
+        result = self._collect_scripted_reward_trace(
+            game,
+            (576, 0, 1, 7, 8, 3, 4, 5, 6, 258, 0, 262),
+            completed=True,
+            evaluation=False,
+        )
+        self.assertEqual(result.winner_indices, (1,))
+        self.assertEqual(result.terminal_rewards, (0.0, 2450.0, 0.0))
+        self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[1:5]))
+        self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [148.5] * 4)
+
+    def test_retained_move_credit_does_not_override_all_move_turn_hard_target(self):
+        game = self._retained_move_credit_game()
+        player = game.players[0]
+        for post in game.selected_map.routes[0].posts[:2]:
+            post.reset_post()
+            player.general_stock_squares += 1
+        for post in game.selected_map.routes[1].posts:
+            post.claim(player, "square")
+            player.general_stock_squares -= 1
+        validate_game(game)
+        result = self._collect_scripted_reward_trace(
+            game,
+            (3, 4, 7, 8, 5, 6, 18, 19, 9, 10, 11, 12, 258),
+            completed=True,
+            evaluation=False,
+        )
+        self.assertEqual(result.winner_indices, (0,))
+        self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[:4]))
+        self.assertFalse(any(d.receives_terminal_credit for d in result.decisions[4:8]))
+        self.assertEqual(
+            [d.reward_to_go for d in result.decisions[:8]], [ALL_MOVE_TURN_LOCAL_TARGET] * 8
+        )
+        self.assertEqual(result.move_claim_conversions, 0)
 
     def test_displacement_counts_only_after_final_response_even_on_turn_handoff(self):
         game = self._displacement_reward_game(last_action=True)
