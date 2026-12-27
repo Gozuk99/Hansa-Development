@@ -280,8 +280,8 @@ These are verified examples, not a guarantee for every seed.
 
 ### Positions the existing training rules allow
 
-These score-finish starts also work with the default self-play Move filter
-and scaffold. Use the given player count and Move capacity with
+These score-finish starts also work with the older self-play Move filter
+and full-pickup scaffold. Use the given player count and Move capacity with
 `max_attempts=1`:
 
 | Map | Seed | Players | Move capacity |
@@ -329,8 +329,19 @@ This local check uses four Base-map practice positions: two score finishes, one
 bonus-marker finish, and one full-city finish. In each, the player sees both a
 pickup and a placement when they still need another piece, and again when they
 already hold enough. The check asks how the model ranks those options with the
-ordinary legal moves available. It does not let the training scaffold hide the
-placements.
+ordinary legal moves available. It does not let the historical training scaffold
+hide the placements.
+
+Ordinary training now also keeps those legal pickup and placement choices
+visible. The unconditional auxiliary lesson that every further pickup is
+preferable to placing has been retired along with the default scaffold; its
+historical mask-state and continuation-ranking sample metrics are therefore
+zero/no samples (fractions blank), not evidence of deterioration. The old
+schema remains readable. Compare actual Move capacity used, completion and
+claim conversion, and both halves of these fixed readiness checks instead.
+A one-piece Move is no longer hard-targeted merely because only one pickup is
+available; the existing two-piece utilization penalty compares the number
+moved against effective legal capacity rather than nominal Book capacity.
 
 Use a trusted, frozen model file and its previously verified SHA-256:
 
