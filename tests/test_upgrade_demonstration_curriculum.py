@@ -306,6 +306,25 @@ class UpgradeDemonstrationRetryTests(unittest.TestCase):
         )
         self.seed = 1_000_000_000_000
 
+    def test_scheduled_developed_lesson_uses_real_longer_setup(self):
+        from game.action_codec import DEFAULT_ACTION_CODEC
+        from game.structured_actions import IncomeInteraction
+
+        slot = UpgradeDemonstrationSlot(
+            0, True, 1, 3, "end", "Actions", "displace", "circle", "square"
+        )
+        seed = 50124 + 20 * 100003
+        actual, demo, used_seed = _generate_scheduled_demonstration(
+            slot, seed, allow_fallback=False
+        )
+        self.assertEqual(actual, slot)
+        self.assertEqual(used_seed, seed)
+        first = DEFAULT_ACTION_CODEC.decode(demo.collector_actions[0][1])
+        self.assertIsInstance(first, IncomeInteraction)
+        self.assertTrue(demo.collector_actions[0][2])
+        self.assertTrue(demo.collector_actions[1][2])
+        self.assertEqual(demo.track_after, demo.track_before + 1)
+
     def test_exhausted_last_retry_can_replace_displacement_shape(self):
         from training.upgrade_demonstrations import UpgradeDemonstrationUnavailable
 

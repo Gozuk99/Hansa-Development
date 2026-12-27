@@ -1015,6 +1015,72 @@ def _verify_dual_claim(demo, trial, ability, secondary_action):
     )
 
 
+def _extended_setup_witness(start, actor, approach, hole, shape, donor, claim, route_slot, rng):
+    """Try a genuine extra paid setup without adding a generation retry.
+
+    A missing post means the original claim is no longer ready after one
+    setup. Income is taught only if the intended Place/Displace is unavailable
+    before Income and becomes legal after it. Stock is conserved in either
+    case, and the whole sequence is checked again by the engine.
+    """
+    if start.players[actor].actions_remaining < 3:
+        return None
+    variants = ["place"] if approach == "move" else ["income", "place"]
+    rng.shuffle(variants)
+    for variant in variants:
+        candidate = deepcopy(start)
+        player = candidate.players[actor]
+        if variant == "place":
+            # Do not invent a post or touch the donor or displacement victim.
+            # Return one already staged piece on the target route to supply.
+            slots = [
+                slot
+                for slot in _slots(candidate, route_slot)
+                if slot != hole and candidate.post_context(slot)[1].owner is player
+            ]
+            if not slots:
+                continue
+            slot = rng.choice(slots)
+            post = candidate.post_context(slot)[1]
+            piece_shape = post.owner_piece_shape
+            post.reset_post()
+            ps = f"personal_supply_{piece_shape}s"
+            setattr(player, ps, getattr(player, ps) + 1)
+            preparation = _shape_action(slot, piece_shape)
+        else:
+            # No shape can pay for a Place/Displace from empty supply.
+            # The board generator already owns these pieces; only change
+            # their split between personal and general supply.
+            for piece_shape in SHAPES:
+                ps, gs = f"personal_supply_{piece_shape}s", f"general_stock_{piece_shape}s"
+                setattr(player, gs, getattr(player, gs) + getattr(player, ps))
+                setattr(player, ps, 0)
+            legal = candidate.get_legal_actions()
+            if any(_shape_action(hole, piece_shape) in legal for piece_shape in SHAPES):
+                continue
+            preparation = _income(candidate, candidate.get_legal_actions(), shape, rng)
+            if preparation is None:
+                continue
+        try:
+            validate_loaded_game(candidate)
+            prepared = deepcopy(candidate)
+            records = []
+            _record(prepared, preparation, records, actor, True)
+            if (
+                variant == "income"
+                and _shape_action(hole, shape) not in prepared.get_legal_actions()
+            ):
+                continue
+            result = _finish_witness(prepared, actor, approach, hole, shape, donor, claim, rng)
+            if result is None:
+                continue
+            trial, suffix = result
+            return candidate, trial, records + suffix
+        except (ValueError, StateGenerationError):
+            continue
+    return None
+
+
 def _generated(
     seed,
     map_num,
@@ -1029,6 +1095,7 @@ def _generated(
     network_size=None,
     dual_upgrade=False,
     projected_score_spread=DEFAULT_PROJECTED_SCORE_SPREAD,
+    extended_setup=False,
 ):
     rng = Random(seed)
     if network_size is not None:
@@ -1182,6 +1249,37 @@ def _generated(
                     if dual_upgrade:
                         demo = _verify_dual_claim(demo, trial, secondary_ability, secondary_action)
                     if demo is not None:
+                        # Preserve the already-proved ordinary witness whenever
+                        # the optional longer sequence is unavailable. No new
+                        # attempts, seed changes, or ordinary-game fallback.
+                        if extended_setup and not dual_upgrade and extra_place is None:
+                            setup_rng = Random(seed + 31_337)
+                            if setup_rng.random() < 0.5:
+                                extended = _extended_setup_witness(
+                                    candidate,
+                                    actor,
+                                    approach,
+                                    hole,
+                                    shape,
+                                    donor,
+                                    claim,
+                                    route_slot,
+                                    setup_rng,
+                                )
+                                if extended is not None:
+                                    expanded = _finalize(
+                                        extended[0],
+                                        extended[1],
+                                        extended[2],
+                                        actor,
+                                        ability,
+                                        stage,
+                                        approach,
+                                        route_slot,
+                                        network_size,
+                                    )
+                                    if expanded is not None:
+                                        return expanded
                         return demo
                 except (ValueError, StateGenerationError):
                     continue
@@ -1203,6 +1301,7 @@ def generate_upgrade_demonstration(
     network_size=None,
     dual_upgrade=False,
     projected_score_spread=DEFAULT_PROJECTED_SCORE_SPREAD,
+    extended_setup=False,
 ):
     if map_num not in (1, 2, 3) or player_count not in (3, 4, 5):
         raise ValueError("Unsupported map or player count")
@@ -1267,6 +1366,7 @@ def generate_upgrade_demonstration(
                     network_size,
                     dual_upgrade,
                     projected_score_spread,
+                    extended_setup,
                 )
             if result is not None:
                 return result
