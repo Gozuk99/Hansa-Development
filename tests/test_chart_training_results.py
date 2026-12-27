@@ -188,6 +188,82 @@ class TrainingResultsChartTests(unittest.TestCase):
         for capacity in range(2, 6):
             self.assertAlmostEqual(summary[f"move{capacity}FullCapacityRate"], 9 / 19)
 
+    def test_paid_action_summary_requires_coverage_including_incomplete_games(self):
+        common = {
+            "run": "evaluation_fresh",
+            "map": 1,
+            "player_count": 3,
+            "evaluation_suite_size": 2,
+        }
+        rows = (
+            dict(
+                common,
+                **{"game#": 1, "batch#": 1},
+                completion_reason="20_points",
+                spent_action_count=30,
+                move_action_count=20,
+                pointless_normal_move_workflows=2,
+            ),
+            dict(
+                common,
+                **{"game#": 2, "batch#": 1},
+                completion_reason="action_limit",
+                move_action_count=800,
+                pointless_normal_move_workflows=80,
+            ),
+            dict(
+                common,
+                **{"game#": 3, "batch#": 3},
+                completion_reason="20_points",
+                spent_action_count=50,
+                move_action_count=40,
+                pointless_normal_move_workflows=4,
+                starting_turn=1,
+                ending_turn=10,
+                turn_count=10,
+            ),
+            dict(
+                common,
+                **{"game#": 4, "batch#": 3},
+                completion_reason="action_limit",
+                spent_action_count=100,
+                move_action_count=80,
+                pointless_normal_move_workflows=20,
+                starting_turn=1,
+                ending_turn=101,
+                turn_count=100,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(
+                    output, fieldnames=list(dict.fromkeys(key for row in rows for key in row))
+                )
+                writer.writeheader()
+                writer.writerows(rows)
+            _, _, counts = read_results(path, 100)
+        records = _evaluation_records(counts["fresh_evaluation_map_player_batches"])
+        summary = _latest_complete_evaluation_summary(records)
+        self.assertEqual(summary["gameCount"], 4)
+        self.assertIsNone(summary["averagePaidActions"])
+        self.assertAlmostEqual(summary["interactionLimitRate"], 0.5)
+        latest = _latest_complete_evaluation_summary(records, limit=1)
+        self.assertEqual(latest["averagePaidActions"], 75)
+        first, last = records
+        self.assertEqual((first["batch"], last["batch"]), (1, 3))
+        self.assertEqual(first["turnGames"], 0)
+        self.assertEqual((last["turnGames"], last["turnTotal"]), (1, 10))
+        self.assertEqual(last["movementTotals"]["pointless_normal_move_workflows"], 24)
+        self.assertEqual(last["movementTotals"]["move_action_count"], 120)
+        self.assertIn(
+            "Counts observed actions in all recorded games, including incomplete games.",
+            DASHBOARD_SCRIPT,
+        )
+        self.assertIn(
+            "All matching latest-batch evaluation games completed normally.", DASHBOARD_SCRIPT
+        )
+
     def test_generated_evaluation_version_stays_separate_after_csv_append(self):
         fields = (
             "game#",
@@ -421,7 +497,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("Random-win baseline", DASHBOARD_SCRIPT)
             self.assertIn('class="svg-x-grid"', DASHBOARD_SCRIPT)
             self.assertIn(
-                "All recorded evaluation games in this view completed normally", DASHBOARD_SCRIPT
+                "All matching latest-batch evaluation games completed normally", DASHBOARD_SCRIPT
             )
             self.assertIn("full suite:", DASHBOARD_SCRIPT)
             self.assertNotIn("Completion rate", chart)
