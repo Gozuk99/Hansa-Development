@@ -33,6 +33,7 @@ from tools.evaluate_model_lineage import (
     _head_to_head_detail,
     _lineage_run_config,
     _load_frozen_model,
+    _standard_coverage_complete,
     _write_csv,
     _attempt_failure_recorder,
     captured_failed_attempts,
@@ -940,6 +941,133 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     run_lineage_evaluation(evaluation_suite=suite, resume_directory=run_directory)
                 evaluate_standard.assert_called_once()
                 self.assertEqual(evaluate_standard.call_args.args[0], current)
+
+    def test_standard_coverage_only_accepts_matching_recorded_fresh_timeouts(self):
+        fresh = {"name": "state", "seed": 42, "evaluation_set": "fresh"}
+        row = {
+            "evaluation_state": "state",
+            "state_seed": "42",
+            "evaluation_set": "fresh",
+            "completion_reason": "action_limit",
+        }
+        self.assertTrue(_standard_coverage_complete((row,), (fresh,)))
+        self.assertFalse(_standard_coverage_complete((), (fresh,)))
+        self.assertFalse(_standard_coverage_complete((row, row), (fresh,)))
+        self.assertFalse(_standard_coverage_complete((dict(row, state_seed="43"),), (fresh,)))
+        self.assertFalse(
+            _standard_coverage_complete((dict(row, completion_reason="engine_dead_end"),), (fresh,))
+        )
+        self.assertFalse(
+            _standard_coverage_complete((row,), (dict(fresh, evaluation_set="mid_late_end"),))
+        )
+
+    def test_recorded_fresh_timeout_preserves_coverage_and_reaches_head_to_head(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suite = root / "evaluation"
+            (entry,) = _write_test_evaluation_suite(suite)
+            entry["evaluation_set"] = "fresh"
+            (suite / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+            current = ModelArtifact("current", root / "current.pth", "hash")
+            archive = ModelArtifact("v1", root / "v1.pth", "other-hash")
+            row = {
+                "run": "evaluation_fresh",
+                "state_seed": 42,
+                "action_seed": 42 + ACTION_SEED_OFFSET,
+                "map": 1,
+                "player_count": 3,
+                "tier_to_seat_assignments": "[1, 3, 5]",
+                "winner_tier": "[1]",
+                "winner_player": "[1]",
+                "final_player_scores": "[20, 10, 5]",
+                "completion_reason": "20_points",
+                "action_count": 100,
+                "retry_count": 0,
+            }
+            timeout = dict(
+                row,
+                winner_tier="[]",
+                winner_player="[]",
+                completion_reason="action_limit",
+                action_count=EVALUATION_ACTION_LIMIT,
+            )
+
+            def evaluate_pair(*_args, selection_mode, **_kwargs):
+                tier = 0 if selection_mode == T0_SELECTION_MODE else 5
+                trajectory = SimpleNamespace(
+                    completion_reason="20_points",
+                    action_trace=(1, 2),
+                    final_scores=(20, 10, 5),
+                    seat_tiers=(tier,) * 3,
+                )
+                censored = SimpleNamespace(
+                    completion_reason="action_limit",
+                    action_trace=(1, 2, 3),
+                    final_scores=(10, 15, 5),
+                    seat_tiers=(tier,) * 3,
+                )
+                pair = mirrored_seat_ownership(3, current.name, archive.name)
+                details = tuple(
+                    _head_to_head_detail(
+                        current,
+                        archive,
+                        entry,
+                        owners,
+                        42 + ACTION_SEED_OFFSET,
+                        0,
+                        selection_mode,
+                        trajectory=game,
+                        winner_players=(1,) if i == 0 else (),
+                        winner_models=(owners[0],) if i == 0 else (),
+                    )
+                    for i, (owners, game) in enumerate(
+                        zip(pair, (trajectory, censored), strict=True)
+                    )
+                )
+                _kwargs["completed_pair_callback"](details)
+                return details
+
+            with (
+                mock.patch(
+                    "tools.evaluate_model_lineage.discover_models",
+                    return_value=((archive, current), ()),
+                ),
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_standard_model",
+                    side_effect=[((row,), 0, 0.0), ((timeout,), 1, 0.0)],
+                ) as standard,
+                mock.patch(
+                    "tools.evaluate_model_lineage.evaluate_head_to_head_pair",
+                    side_effect=evaluate_pair,
+                ) as paired,
+            ):
+                run, _, _ = run_lineage_evaluation(
+                    evaluation_suite=suite, output_directory=root / "output"
+                )
+                self.assertEqual(paired.call_count, 2)
+                with (run / "model_summary.csv").open(encoding="utf-8") as source:
+                    summary = {item["model"]: item for item in csv.DictReader(source)}
+                self.assertEqual(summary["current"]["standard_evaluation_games"], "1")
+                self.assertEqual(summary["current"]["early_t1_wins"], "0")
+                self.assertEqual(summary["current"]["early_t1_win_rate"], "")
+                self.assertEqual(
+                    summary["current"]["average_actions"], str(float(EVALUATION_ACTION_LIMIT))
+                )
+                self.assertEqual(summary["current"]["timeouts"], "1")
+                with (run / "head_to_head.csv").open(encoding="utf-8") as source:
+                    comparisons = list(csv.DictReader(source))
+                self.assertEqual(len(comparisons), 2)
+                for comparison in comparisons:
+                    self.assertEqual(comparison["current_win_rate_per_controlled_seat"], "")
+                    self.assertEqual(comparison["current_average_final_score"], "")
+                    self.assertEqual(comparison["timeouts"], "1")
+                # Retained timeout is a recorded result, so resume must not replay
+                # standard fixtures or treat censored mirrors as completed wins.
+                standard.reset_mock()
+                paired.reset_mock()
+                run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                standard.assert_not_called()
+                paired.assert_not_called()
 
     def test_failed_head_to_head_games_without_scores_are_summarized(self):
         current = ModelArtifact("current", Path("current.pth"), "current-hash")
