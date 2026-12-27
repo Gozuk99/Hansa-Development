@@ -29,7 +29,7 @@ from training.self_play import (
     apply_all_move_turn_target,
     clear_move_route_focus_after_claim,
     consecutive_move_penalty,
-    move_route_focus_reward,
+    update_move_route_focus,
     pointless_movement_penalty,
     update_move_claim_combo,
 )
@@ -436,10 +436,14 @@ class ObservationEncoderTests(unittest.TestCase):
         base = encoder.ROUTE_REWARD_HISTORY_START + route_slot * 2
         self.assertEqual(available_observation.features[base + 1].item(), 0)
         self.assertEqual(consumed_observation.features[base + 1].item(), 1)
-        _, available_reward = move_route_focus_reward(frozenset(), {route_slot: 2})
-        _, consumed_reward = move_route_focus_reward(frozenset({route_slot}), {route_slot: 2})
-        self.assertEqual(available_reward, 10)
-        self.assertEqual(consumed_reward, 0)
+        self.assertEqual(
+            update_move_route_focus(frozenset(), {route_slot: 2}),
+            frozenset({route_slot}),
+        )
+        self.assertEqual(
+            update_move_route_focus(frozenset({route_slot}), {route_slot: 2}),
+            frozenset({route_slot}),
+        )
         self.assertEqual(
             clear_move_route_focus_after_claim(
                 frozenset({route_slot}),
