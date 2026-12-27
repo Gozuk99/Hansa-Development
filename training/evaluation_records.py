@@ -47,6 +47,7 @@ def save_evaluation_record(directory, start, trajectory, row):
         "map": row["map"],
         "player_count": row["player_count"],
         "suite_version": row["evaluation_suite_version"],
+        "model_layout_version": row.get("model_layout_version", 1),
         "state_seed": row["state_seed"],
         "action_seed": row["action_seed"],
         "retry_count": row["retry_count"],

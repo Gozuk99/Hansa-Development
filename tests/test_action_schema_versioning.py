@@ -23,6 +23,7 @@ from ai.observation_schema import (
     OBSERVATION_SIZE,
     observation_schema_metadata,
 )
+from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.game_runner import ReplayRecord, load_replay, save_replay
 from game.action_schema import (
@@ -184,6 +185,7 @@ class TestActionSchemaVersioning(unittest.TestCase):
 
     def test_version_three_observation_migration_zero_extends_paid_action_history(self):
         source = HansaNN()
+        source.model_layout_version = LEGACY_MODEL_LAYOUT_VERSION
         state = {key: value.detach().cpu().clone() for key, value in source.state_dict().items()}
         legacy_weight = state["layer1.weight"][:, :LEGACY_OBSERVATION_SIZE_V3].clone()
         state["layer1.weight"] = legacy_weight
@@ -233,6 +235,7 @@ class TestActionSchemaVersioning(unittest.TestCase):
 
     def test_version_four_observation_migration_zero_extends_route_reward_history(self):
         source = HansaNN()
+        source.model_layout_version = LEGACY_MODEL_LAYOUT_VERSION
         state = {key: value.detach().cpu().clone() for key, value in source.state_dict().items()}
         legacy_weight = state["layer1.weight"][:, :LEGACY_OBSERVATION_SIZE_V4].clone()
         state["layer1.weight"] = legacy_weight

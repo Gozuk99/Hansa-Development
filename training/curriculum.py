@@ -28,6 +28,7 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
+from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, model_layout_version
 from game.persistence import save_game
 from tools.evaluation_suite import (
     ACTION_SEED_OFFSET,
@@ -308,6 +309,7 @@ CSV_FIELDS = (
     "policy_trunk_gradient_scale",
     "evaluation_suite_size",
     "evaluation_suite_version",
+    "model_layout_version",
     "generation_seconds",
     "play_seconds",
     "learning_seconds",
@@ -674,6 +676,7 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         raise ValueError("Rolling backup contains an invalid training checkpoint format")
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
+    training_layout = model_layout_version(checkpoint, "Training checkpoint")
     curriculum_state = checkpoint.get("curriculum_state")
     if compare_playable:
         training_weights = checkpoint.get("state_dict")
@@ -689,6 +692,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         raise ValueError("Rolling backup contains an invalid model checkpoint format")
     if model.get("model_checkpoint_version") != MODEL_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
+    if model_layout_version(model, "Playable model") != training_layout:
+        raise ValueError("Completed backup has mismatched model layouts")
     if compare_playable:
         _verify_playable_weights(training_weights, training_observation, model)
     return curriculum_state
@@ -1627,6 +1632,11 @@ class CurriculumRunner:
             ),
             "evaluation_suite_size": evaluation_suite_size,
             "evaluation_suite_version": evaluation_suite_version,
+            "model_layout_version": getattr(
+                getattr(self.trainer, "model", None),
+                "model_layout_version",
+                LEGACY_MODEL_LAYOUT_VERSION,
+            ),
             "generation_seconds": _rounded_seconds(generation_seconds),
             "play_seconds": _rounded_seconds(trajectory.play_seconds),
             "learning_seconds": _rounded_seconds(learning_seconds),
@@ -1686,6 +1696,9 @@ class CurriculumRunner:
                         for existing in reader:
                             interpreted = interpret_results_row(existing)
                             migrated = {field: existing.get(field, "") for field in fields}
+                            migrated["model_layout_version"] = (
+                                existing.get("model_layout_version") or LEGACY_MODEL_LAYOUT_VERSION
+                            )
                             migrated["run"] = interpreted.run
                             migrated["scenario"] = interpreted.scenario
                             migrated["total_training_decisions"] = (

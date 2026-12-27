@@ -676,3 +676,27 @@ by seat.
 
 For the optional paired opening-upgrade comparison and read-only preference
 checks, see [Training experiments](../docs/TRAINING_EXPERIMENTS.md#compare-an-opening-upgrade-experiment).
+
+### Britannia model-side slot alignment
+
+Model layout 2 ignores absolute turn and round counters on every map (the
+engine and recorded observations still retain them). It also aligns common
+Britannia three-player city, route and post slots
+with the larger board. The exclusive Carlisle–Newcastle route uses otherwise
+unused slots. Ordinary action indices, masks, saved boards, replay traces and
+training targets remain engine-native; scores are converted back to that
+order by the model. Dynamic city-pair (office swap) actions remain native
+because inserting an Additional Trading Post changes the pair catalogue.
+City office contents, route restrictions and marker types still represent
+the actual board, not those of the larger variant.
+
+This changes neither the 4,869 observation values nor 768 output scores.
+Older standalone models retain layout 1 for historical inference. Starting training from an older playable seed or resuming an older training
+checkpoint selects layout 2, retaining every learned
+parameter and Adam optimizer slot. Predictions can initially change on all maps due to the counter suppression;
+three-player Britannia also sees the slot change; further learning is necessary, and the change does not
+guarantee stronger play. The model layout is recorded in new checkpoint,
+playable model, training CSV and evaluation record metadata. Historical
+rows without a layout use layout 1; the fixed evaluation boards are unchanged.
+Use a layout-aware runtime for new layout-2 checkpoints, not an older checkout
+that predates this metadata.

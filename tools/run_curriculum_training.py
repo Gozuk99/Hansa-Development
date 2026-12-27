@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai.ai_model import HansaNN  # noqa: E402
+from ai.slot_alignment import activate_training_model_layout  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
     DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS,
@@ -749,8 +750,10 @@ def main(argv=None):
             and DEFAULT_PLAYABLE_MODEL.is_file()
         ):
             model_seed = DEFAULT_PLAYABLE_MODEL
+        seed_model = HansaNN(model_file=model_seed)
+        activate_training_model_layout(seed_model)
         trainer = SelfPlayTrainer(
-            model=HansaNN(model_file=model_seed),
+            model=seed_model,
             config=TrainingConfig(
                 seed=args.seed,
                 full_income_square_green_city=args.full_income_square_green_city,

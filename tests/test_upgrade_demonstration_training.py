@@ -30,6 +30,9 @@ from training.self_play import (
     UpgradeDemonstrationRanking,
     _upgrade_demonstration_alternatives,
     _upgrade_demonstration_ranking,
+    assign_reward_to_go,
+    assign_training_targets,
+    upgrade_demonstration_return_loss,
     training_action_mask,
     upgrade_demonstration_preference_loss,
 )
@@ -42,9 +45,10 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
             sample,
             action_index=0,
             equivalent_action_indices=(0, 2),
-            reward_to_go=-500.0,
-            local_training_target=-500.0,
+            reward_to_go=455.0,
+            local_training_target=None,
             upgrade_demonstration=True,
+            upgrade_demonstration_return=455.0,
             upgrade_demonstration_alternative_groups=alternatives,
         )
 
@@ -55,7 +59,11 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
         return SelfPlayTrainer(model=model, config=TrainingConfig(seed=124))
 
     def test_preference_teaches_selected_aliases_without_downrating_unplayed_alternative(self):
-        sample = self.demo(tiny_training_decisions(1)[0])
+        sample = replace(
+            self.demo(tiny_training_decisions(1)[0]),
+            reward_to_go=-500.0,
+            local_training_target=-500.0,
+        )
         q = torch.tensor([0.0, 2.0, 0.0], requires_grad=True)
         loss = upgrade_demonstration_preference_loss(q, sample)
         self.assertAlmostEqual(loss.item(), 3.0)
@@ -92,18 +100,19 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
             trainer.update_model((episode,), curriculum_maturities=("mid",))
         teach.assert_called_once()
         (eligible,) = teach.call_args.args
-        self.assertEqual(len(eligible), 1)
+        self.assertEqual(len(eligible), 2)
         self.assertIs(eligible[0], first)
+        self.assertIs(eligible[1], no_alternative)
         trained = [sample for call in ordinary.call_args_list for sample in call.args[0]]
         self.assertCountEqual(map(id, trained), (id(normal1), id(normal2)))
         self.assertEqual(trainer.progress.last_upgrade_demonstration_target_decisions, 2)
         self.assertEqual(trainer.progress.last_upgrade_demonstration_samples, 1)
         self.assertEqual(trainer.progress.upgrade_demonstration_updates, 1)
-        self.assertEqual(first.reward_to_go, -500.0)
+        self.assertEqual(first.reward_to_go, 455.0)
 
     def test_satisfied_preference_does_not_step_optimizer_with_momentum(self):
         trainer = self.trainer()
-        sample = self.demo(tiny_training_decisions(1)[0])
+        sample = replace(self.demo(tiny_training_decisions(1)[0]), upgrade_demonstration_return=5.0)
         _, first_step = trainer._optimize_upgrade_demonstration((sample,))
         self.assertTrue(first_step)
         with torch.no_grad():
@@ -116,6 +125,95 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
         self.assertFalse(did_step)
         self.assertEqual(loss, 0.0)
         self.assertTrue(all(torch.equal(a, b) for a, b in zip(before, trainer.model.parameters())))
+
+    def test_actual_return_fits_all_aliases_once_in_ordinary_q_units(self):
+        sample = self.demo(tiny_training_decisions(1)[0], alternatives=())
+        q = torch.tensor([0.0, 900.0, 0.0], requires_grad=True)
+        loss = upgrade_demonstration_return_loss(q, sample)
+        self.assertAlmostEqual(loss.item(), 454.5)
+        loss.backward()
+        self.assertTrue(torch.equal(q.grad, torch.tensor([-0.5, 0.0, -0.5])))
+        single = replace(sample, equivalent_action_indices=(0,))
+        self.assertEqual(upgrade_demonstration_return_loss(q, single).item(), loss.item())
+        negative = replace(sample, upgrade_demonstration_return=-100.0)
+        q = torch.zeros(3, requires_grad=True)
+        upgrade_demonstration_return_loss(q, negative).backward()
+        self.assertTrue(torch.equal(q.grad, torch.tensor([0.5, 0.0, 0.5])))
+
+    def test_sequence_return_uses_same_reward_stream_as_ordinary_play(self):
+        decisions = tuple(
+            replace(
+                self.demo(sample, alternatives=()),
+                acting_player_index=0,
+                player_reward_deltas=(reward,),
+                immediate_reward=reward,
+                game_turn_number=1,
+                receives_terminal_credit=True,
+            )
+            for sample, reward in zip(tiny_training_decisions(3), (0.0, 0.0, 450.0), strict=True)
+        )
+        rewards = assign_reward_to_go(decisions, (0.0,), gamma=0.99)
+        self.assertEqual([d.reward_to_go for d in rewards], [450.0, 450.0, 450.0])
+        self.assertEqual(
+            [d.reward_to_go for d in rewards],
+            [
+                d.reward_to_go
+                for d in assign_reward_to_go(
+                    [replace(d, upgrade_demonstration=False) for d in decisions],
+                    (0.0,),
+                    gamma=0.99,
+                )
+            ],
+        )
+        self.assertEqual(sum(d.immediate_reward for d in rewards), 450.0)
+
+    def test_signed_rewards_and_intervening_opponent_delta_discount_by_own_turn(self):
+        first, opponent, claim = tiny_training_decisions(3)
+        decisions = (
+            replace(
+                self.demo(first),
+                acting_player_index=0,
+                player_reward_deltas=(-100.0, 0.0, 0.0),
+                game_turn_number=1,
+            ),
+            replace(
+                opponent,
+                acting_player_index=1,
+                player_reward_deltas=(-25.0, 0.0, 0.0),
+                game_turn_number=2,
+            ),
+            replace(
+                self.demo(claim),
+                acting_player_index=0,
+                player_reward_deltas=(450.0, 0.0, 0.0),
+                game_turn_number=4,
+            ),
+        )
+        returns = assign_reward_to_go(decisions, (0.0, 0.0, 0.0), gamma=0.99)
+        self.assertAlmostEqual(returns[0].reward_to_go, -100.0 - 25.0 + 0.99 * 450.0)
+        self.assertEqual(returns[1].reward_to_go, 0.0)
+        self.assertEqual(returns[2].reward_to_go, 450.0)
+
+    def test_teacher_does_not_override_existing_hard_movement_target(self):
+        taught, skipped, ordinary = tiny_training_decisions(3)
+        taught = self.demo(taught)
+        skipped = replace(
+            self.demo(skipped),
+            local_training_target=-500.0,
+            reward_to_go=-500.0,
+            upgrade_demonstration_return=None,
+        )
+        trainer = self.trainer()
+        episode = mock.Mock(completed=True, decisions=(taught, skipped, ordinary))
+        with mock.patch.object(
+            trainer,
+            "_optimize_upgrade_demonstration",
+            wraps=trainer._optimize_upgrade_demonstration,
+        ) as teach:
+            trainer.update_model((episode,), curriculum_maturities=("mid",))
+        teach.assert_called_once_with((taught,))
+        self.assertEqual(trainer.progress.last_upgrade_demonstration_hard_target_skips, 1)
+        self.assertEqual(skipped.reward_to_go, -500.0)
 
     def test_incomplete_or_demo_only_episode_cannot_update_any_weights(self):
         first, normal = tiny_training_decisions(2)
@@ -226,15 +324,25 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
         self.assertGreater(len(result.action_trace), length)
         suffix_length = len(result.action_trace) - length
         self.assertEqual(result.action_trace[length:], tuple(choices[-suffix_length:]))
+        ordinary_returns = assign_training_targets(
+            result.decisions, result.terminal_rewards, gamma=0.99
+        )
         for step, (decision, (actor, index, teach)) in enumerate(zip(result.decisions, prefix)):
             self.assertEqual((decision.acting_player_index, decision.action_index), (actor, index))
             self.assertIs(decision.upgrade_demonstration, teach)
             self.assertIs(decision.scripted_filler, not teach)
             ranking = decision.upgrade_demonstration_ranking
             if not teach:
+                self.assertIsNone(decision.upgrade_demonstration_return)
                 self.assertFalse(decision.upgrade_demonstration_alternative_groups)
                 self.assertIsNone(ranking)
                 continue
+            if decision.local_training_target is not None:
+                self.assertIsNone(decision.upgrade_demonstration_return)
+            else:
+                self.assertAlmostEqual(
+                    decision.upgrade_demonstration_return, ordinary_returns[step].reward_to_go
+                )
             self.assertIsNotNone(ranking)
             groups, values, top_k = rankings[step]
             group_position = next(i for i, group in enumerate(groups) if index in group)
@@ -271,8 +379,48 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
             all(
                 not d.upgrade_demonstration
                 and not d.scripted_filler
+                and d.upgrade_demonstration_return is None
                 and d.upgrade_demonstration_ranking is None
                 for d in result.decisions[length:]
+            )
+        )
+
+    def test_move_witness_teaches_only_donor_goal_drop_and_claim(self):
+        demo = generate_upgrade_demonstration(1, 3, 124, "mid", "Actions", "move")
+        game = deepcopy(demo.start_game)
+        taught, pickups, drops = [], [], []
+        for actor, index, teach in demo.collector_actions:
+            action = DEFAULT_ACTION_CODEC.decode(index)
+            if isinstance(action, PostInteraction):
+                _, post = game.post_context(action.post_slot)
+                records = pickups if post.owner is game.players[actor] else drops
+                records.append((action.post_slot, teach))
+            if teach:
+                taught.append(action)
+            game.apply_ai_action(index)
+        self.assertGreater(len(pickups), 1)
+        self.assertEqual(len(pickups), len(drops))
+        self.assertTrue(pickups[0][1])
+        self.assertTrue(drops[0][1])
+        self.assertEqual(pickups[1:], drops[1:])
+        self.assertTrue(all(not teach for _, teach in pickups[1:]))
+        self.assertEqual(len(taught), 3)
+        self.assertIsInstance(taught[-1], RouteInteraction)
+
+    def test_displacement_responses_receive_no_teacher_return(self):
+        demo = generate_upgrade_demonstration(1, 3, 124, "mid", "Actions", "displace")
+        result, _, _ = self.collect(demo=demo)
+        self.assertTrue(result.completed, result.completion_reason)
+        prefix = result.decisions[: len(demo.collector_actions)]
+        responders = [d for d in prefix if d.acting_player_index != demo.actor_index]
+        self.assertTrue(responders)
+        self.assertTrue(all(d.scripted_filler for d in responders))
+        self.assertTrue(all(d.upgrade_demonstration_return is None for d in responders))
+        self.assertTrue(
+            any(
+                d.upgrade_demonstration_return is not None
+                for d in prefix
+                if d.acting_player_index == demo.actor_index
             )
         )
 
