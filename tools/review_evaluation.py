@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from itertools import groupby
 import json
 from pathlib import Path
+from statistics import median
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,7 @@ from game.game_runner import (  # noqa: E402
 from game.action_codec import DEFAULT_ACTION_CODEC  # noqa: E402
 from game.action_schema import ROUTE_OFFICE_SLOT_START, ROUTE_OUTCOME_SLOT_START  # noqa: E402
 from game.game_actions import InvalidActionError  # noqa: E402
+from game.invariants import GameInvariantError  # noqa: E402
 from game.persistence import load_game  # noqa: E402
 from game.score_details import score_details  # noqa: E402
 from game.structured_actions import (  # noqa: E402
@@ -31,6 +33,7 @@ from game.structured_actions import (  # noqa: E402
     RouteInteraction,
 )
 from game.turn_state import TurnPhase  # noqa: E402
+from map_data.constants import UPGRADE_MAX_VALUES  # noqa: E402
 from notation.export_base import _public_outcome  # noqa: E402
 from notation.review import suggestions  # noqa: E402
 from tools.generate_move_claim_early import board_fingerprint  # noqa: E402
@@ -234,7 +237,9 @@ def _progress_events(before, after, claimed):
         "office_established": before["offices"] < after["offices"],
         "ability_advanced": before["abilities"] != after["abilities"],
         "marker_inventory_changed": before["markers"] != after["markers"],
-        "route_occupancy_increased": bool(after["occupancy"] - before["occupancy"]),
+        # Repositioning existing pieces is not an increase in total board presence.
+        "route_occupancy_increased": sum(after["occupancy"].values())
+        > sum(before["occupancy"].values()),
         "route_claimed": claimed,
         "end_condition_advanced": (
             max(after["prestige"]) > max(before["prestige"])
@@ -242,6 +247,102 @@ def _progress_events(before, after, claimed):
             or before["pool"] > after["pool"]
         ),
     }
+
+
+def _direct_benefit_claim(game, action):
+    """Conservative immediate benefit, not a claim's expected strategic value.
+
+    The caller must already have verified legality in the ordinary ACTIONS phase.
+    A legal office, upgrade or special prestige outcome is a direct benefit. The
+    route body also earns a benefit if it gives the actor points, a regular
+    marker, or a non-maxed automatic privilege upgrade. Other permanent effects,
+    recycling pieces and denying opponents may be useful but are not classified
+    as guaranteed direct benefits here.
+    """
+    if not isinstance(action, RouteInteraction):
+        return False
+    route = game.selected_map.routes[action.route_slot]
+    return (
+        action.interaction_slot != 0
+        or route.bonus_marker is not None
+        or any(city.determine_controller() is game.current_player for city in route.cities)
+        or (
+            route.permanent_bonus_marker is not None
+            and route.permanent_bonus_marker.type == "+1Priv"
+            and game.current_player.privilege != UPGRADE_MAX_VALUES["privilege"]
+        )
+    )
+
+
+def _choice_kind(game, action, direct):
+    if isinstance(action, RouteInteraction):
+        return "direct_benefit_claim" if direct else "other_claim"
+    if isinstance(action, IncomeInteraction):
+        return "income"
+    if isinstance(action, PostInteraction):
+        _, post = game.post_context(action.post_slot)
+        if post.owner is game.current_player:
+            return "move"
+        return "place" if post.owner is None else "displace"
+    return "other"
+
+
+class _ClaimOpportunities:
+    """Count legal opportunities once per decision, not once per legal post or reward."""
+
+    def __init__(self):
+        self.any_claim = Counter()
+        self.direct = Counter()
+        self.conditional_permanent = Counter()
+        self.actions = Counter()
+        self.choices_any = {}
+        self.choices_direct = {}
+
+    def observe(self, game, index):
+        if (
+            game.turn_phase is not TurnPhase.ACTIONS
+            or game.active_player != game.current_player_index
+        ):
+            return
+        seat = game.active_player + 1
+        self.actions[seat] += 1
+        # This same actor-specific legal catalogue builds the engine's action
+        # mask; do not substitute a training scaffold or count individual slots.
+        legal_claims = [
+            action for action in game.get_legal_actions() if isinstance(action, RouteInteraction)
+        ]
+        if not legal_claims:
+            return
+        self.any_claim[seat] += 1
+        direct_claims = {claim for claim in legal_claims if _direct_benefit_claim(game, claim)}
+        if any(
+            claim not in direct_claims
+            and game.selected_map.routes[claim.route_slot].permanent_bonus_marker is not None
+            for claim in legal_claims
+        ):
+            self.conditional_permanent[seat] += 1
+        chosen = DEFAULT_ACTION_CODEC.decode(index)
+        kind = _choice_kind(game, chosen, chosen in direct_claims)
+        self.choices_any.setdefault(seat, Counter())[kind] += 1
+        if direct_claims:
+            self.direct[seat] += 1
+            self.choices_direct.setdefault(seat, Counter())[kind] += 1
+
+    def summary(self, seats):
+        return [
+            {
+                "seat": seat,
+                "ordinary_action_decisions": self.actions[seat],
+                "legal_claim_available": self.any_claim[seat],
+                "direct_benefit_claim_available": self.direct[seat],
+                "other_permanent_claim_available": self.conditional_permanent[seat],
+                "choices_when_claim_available": dict(self.choices_any.get(seat, {})),
+                "choices_when_direct_benefit_claim_available": dict(
+                    self.choices_direct.get(seat, {})
+                ),
+            }
+            for seat in range(1, seats + 1)
+        ]
 
 
 class _ReplayProgress:
@@ -258,8 +359,45 @@ class _ReplayProgress:
         self.longest = 0
         self.layouts = {}
         self.repeated_layouts = 0
+        self.claimless_run = 0
+        self.longest_claimless = 0
+        self.claimless_turns = 0
+        self.claimless_layouts = {}
+        self.claimless_last_layout = {}
+        self.claimless_layout_recurrences = 0
+        self.claimless_nonconsecutive_recurrences = 0
+        self.actions_at_start = None
+        self.actions_at_previous_decision = None
+        self.previous_turn = None
+        self.first_actions_upgrade = {}
+        self.opportunities = _ClaimOpportunities()
+
+    def _observe_actions_upgrades(self, game):
+        current = tuple(player.actions_index for player in game.players)
+        if self.actions_at_start is None:
+            self.actions_at_start = current
+        if self.actions_at_previous_decision is not None:
+            for seat, (before, after) in enumerate(
+                zip(self.actions_at_previous_decision, current), 1
+            ):
+                if after > before and seat not in self.first_actions_upgrade:
+                    turn, round_number = self.previous_turn
+                    self.first_actions_upgrade[seat] = {
+                        "turn": turn,
+                        "round": round_number,
+                        "from_track_index": before,
+                        "to_track_index": after,
+                    }
+        self.actions_at_previous_decision = current
+
+    def finish(self, game):
+        # Include upgrades from the final replayed interaction, even if terminal.
+        self._observe_actions_upgrades(game)
 
     def observe(self, game, index):
+        self._observe_actions_upgrades(game)
+        self.previous_turn = game.turn_number, game.round_number
+        self.opportunities.observe(game, index)
         turn = game.turn_number, game.current_player_index
         if turn != self.turn:
             snapshot = _progress_snapshot(game)
@@ -273,11 +411,30 @@ class _ReplayProgress:
                     self.without_progress += 1
                     self.run += 1
                     self.longest = max(self.longest, self.run)
+                if self.claimed:
+                    self.claimless_run = 0
+                else:
+                    self.claimless_turns += 1
+                    self.claimless_run += 1
+                    self.longest_claimless = max(self.longest_claimless, self.claimless_run)
+                # Do not count returning layouts as new progress, nor compare
+                # layouts across claims, scores, upgrades or other progress.
+                if any(events.values()):
+                    self.claimless_layouts.clear()
+                    self.claimless_last_layout.clear()
             if self.turn is not None:
                 layout = board_fingerprint(game)
                 seat = game.current_player_index
                 self.repeated_layouts += self.layouts.get(seat) == layout
                 self.layouts[seat] = layout
+                seen = self.claimless_layouts.setdefault(seat, set())
+                if layout in seen:
+                    self.claimless_layout_recurrences += 1
+                    self.claimless_nonconsecutive_recurrences += (
+                        self.claimless_last_layout.get(seat) != layout
+                    )
+                seen.add(layout)
+                self.claimless_last_layout[seat] = layout
                 self.past_first = True
             self.turn = turn
             self.start = snapshot
@@ -292,9 +449,36 @@ class _ReplayProgress:
             "fully_observed_turns_without_progress": self.without_progress,
             "longest_run_without_progress": self.longest,
             "repeated_route_layouts_on_next_same_seat_turn": self.repeated_layouts,
+            "fully_observed_claimless_turns": self.claimless_turns,
+            "longest_claimless_run_player_turns": self.longest_claimless,
+            "same_seat_layout_recurrences_without_progress": self.claimless_layout_recurrences,
+            "nonconsecutive_same_seat_layout_recurrences_without_progress": (
+                self.claimless_nonconsecutive_recurrences
+            ),
+            "actions_upgrade_by_seat": [
+                {
+                    "seat": seat,
+                    "starting_track_index": index,
+                    "first_observed_upgrade": self.first_actions_upgrade.get(seat),
+                }
+                for seat, index in enumerate(self.actions_at_start or (), 1)
+            ],
+            "claim_opportunities_by_seat": self.opportunities.summary(
+                len(self.actions_at_start or ())
+            ),
             "progress_interpretation": (
-                "Net changes in interior observed turns and recorded claims, not a stall judgment. "
-                "Income or repositioning may still be useful. A repeated layout is not a repeated state."
+                "Interior player turns only. Net board presence increases, claims and other "
+                "observed changes are progress indicators, not a stall judgment. Income or "
+                "repositioning may still be useful. A repeated route layout is not a repeated "
+                "complete game state. A missing first observed upgrade does not imply no prior "
+                "upgrade on a saved board."
+            ),
+            "claim_opportunity_interpretation": (
+                "Ordinary ACTIONS decisions with rule-legal claims, not forced response "
+                "interactions. Direct benefit means legal office/upgrade/prestige, own-city "
+                "point, regular marker or non-maxed automatic privilege. Other claims can "
+                "recycle pieces or enable conditional permanent effects. Choosing another "
+                "action is not necessarily a mistake."
             ),
         }
 
@@ -319,11 +503,139 @@ def summarize(path):
     with redirect_stdout(sys.stderr):
         record, game = load_evaluation_record(path, restore_ai_model=False)
         _replay_loaded_evaluation(record, game, emit=None, before_interaction=observe)
+        progress.finish(game)
     return {
+        "map": game.map_num,
+        "player_count": len(game.players),
+        "batch": record.get("batch"),
+        "run": record.get("run"),
+        "scenario": record.get("scenario"),
+        "seat_tiers": record.get("seat_tiers"),
+        "suite_version": record.get("suite_version"),
+        "model_layout_version": record.get("model_layout_version"),
         "completion_reason": record["completion_reason"],
+        "censored": record["completion_reason"] == "action_limit",
         "interactions": len(interactions),
         **_turn_summary(interactions),
         **progress.summary(),
+    }
+
+
+def summarize_archive(directory):
+    """Aggregate replay diagnostics by batch, suite, run, map, seats and completion.
+
+    Never combine censored games with completed game-length measurements. Invalid
+    records are reported separately, not interpreted as losses or short games.
+    """
+    groups = {}
+    unsupported = []
+    fields = (
+        "batch",
+        "suite_version",
+        "model_layout_version",
+        "run",
+        "map",
+        "player_count",
+        "censored",
+    )
+    paths = sorted(
+        set(directory.glob("batch-*/game-*.json.gz")) | set(directory.glob("game-*.json.gz"))
+    )
+    if not paths:
+        raise ValueError("No evaluation records found in the selected archive directory")
+    for path in paths:
+        try:
+            row = summarize(path)
+            key = tuple(row[field] for field in fields)
+            groups.setdefault(key, []).append(row)
+        except (
+            EOFError,
+            OSError,
+            ValueError,
+            InvalidActionError,
+            GameInvariantError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as error:
+            unsupported.append(
+                {
+                    "record": str(path.relative_to(directory)),
+                    "reason": f"{type(error).__name__}: {error}",
+                }
+            )
+    result = []
+    for key, rows in groups.items():
+        claims = Counter()
+        choices = Counter()
+        any_claim_choices = Counter()
+        upgrades = {}
+        for row in rows:
+            for seat in row["claim_opportunities_by_seat"]:
+                for field in (
+                    "ordinary_action_decisions",
+                    "legal_claim_available",
+                    "direct_benefit_claim_available",
+                    "other_permanent_claim_available",
+                ):
+                    claims[field] += seat[field]
+                choices.update(seat["choices_when_direct_benefit_claim_available"])
+                any_claim_choices.update(seat["choices_when_claim_available"])
+            for seat in row["actions_upgrade_by_seat"]:
+                track = upgrades.setdefault(
+                    seat["starting_track_index"], {"seats": 0, "first_upgrade_rounds": []}
+                )
+                track["seats"] += 1
+                timing = seat["first_observed_upgrade"]
+                if timing is not None:
+                    track["first_upgrade_rounds"].append(timing["round"])
+        result.append(
+            {
+                **dict(zip(fields, key)),
+                "records": len(rows),
+                "median_observed_player_turns": median(
+                    row["turns_with_interactions"] for row in rows
+                ),
+                "max_claimless_run_player_turns": max(
+                    row["longest_claimless_run_player_turns"] for row in rows
+                ),
+                "max_run_without_progress_player_turns": max(
+                    row["longest_run_without_progress"] for row in rows
+                ),
+                "same_seat_layout_recurrences_without_progress": sum(
+                    row["same_seat_layout_recurrences_without_progress"] for row in rows
+                ),
+                "nonconsecutive_same_seat_layout_recurrences_without_progress": sum(
+                    row["nonconsecutive_same_seat_layout_recurrences_without_progress"]
+                    for row in rows
+                ),
+                "claim_opportunities": dict(claims),
+                "choices_when_claim_available": dict(any_claim_choices),
+                "choices_when_direct_benefit_claim_available": dict(choices),
+                "actions_upgrades_by_starting_track_index": [
+                    {
+                        "starting_track_index": index,
+                        "seats": track["seats"],
+                        "seats_with_observed_upgrade": len(track["first_upgrade_rounds"]),
+                        "median_first_observed_upgrade_round": (
+                            median(track["first_upgrade_rounds"])
+                            if track["first_upgrade_rounds"]
+                            else None
+                        ),
+                    }
+                    for index, track in sorted(upgrades.items())
+                ],
+            }
+        )
+    return {
+        "groups": result,
+        "unsupported_records": unsupported,
+        "interpretation": (
+            "Separate completed and censored cohorts. Censored observed lengths are lower "
+            "bounds, not finished turn counts. Saved-state games can begin mid-game; "
+            "run and suite remain separate. All seats and scenarios within each run are "
+            "combined, not Tier 1 alone. Opportunity does not imply optimal choice."
+        ),
     }
 
 
@@ -397,6 +709,7 @@ def summarize_failure(directory):
             "winner_seats": [],
         }
         replay_record(record, game, emit=None, before_interaction=observe)
+        progress.finish(game)
         if (
             _public_outcome(game) != _public_outcome(latest)
             or game.rng.getstate() != latest.rng.getstate()
@@ -410,6 +723,7 @@ def summarize_failure(directory):
 
     return {
         "failure_kind": "interaction_limit",
+        "censored": True,
         "map": game.map_num,
         "player_count": len(game.players),
         "interactions": len(interactions),
@@ -504,7 +818,10 @@ def main(argv=None):
     parser.add_argument(
         "--summary",
         action="store_true",
-        help="Count observed turn progress and exact repeats instead of every interaction",
+        help=(
+            "Count observed turn progress, claim opportunities and layout repeats; "
+            "an archive directory groups records by batch/map/player count"
+        ),
     )
     parser.add_argument(
         "--claim-summary",
@@ -539,7 +856,8 @@ def main(argv=None):
     if args.summary:
         if args.step is not None or args.top:
             parser.error("--summary cannot be combined with --step or --top")
-        print(json.dumps(summarize(args.record), indent=2))
+        result = summarize_archive(args.record) if args.record.is_dir() else summarize(args.record)
+        print(json.dumps(result, indent=2))
         return
     game = review(args.record, step=args.step)
     if args.top and not game.game_end:
