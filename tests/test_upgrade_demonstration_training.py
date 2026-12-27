@@ -398,12 +398,11 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
             if teach:
                 taught.append(action)
             game.apply_ai_action(index)
-        self.assertGreater(len(pickups), 1)
-        self.assertEqual(len(pickups), len(drops))
+        self.assertEqual(len(pickups), 1)
+        self.assertEqual(len(drops), 1)
         self.assertTrue(pickups[0][1])
         self.assertTrue(drops[0][1])
-        self.assertEqual(pickups[1:], drops[1:])
-        self.assertTrue(all(not teach for _, teach in pickups[1:]))
+        self.assertNotEqual(pickups[0][0], drops[0][0])
         self.assertEqual(len(taught), 3)
         self.assertIsInstance(taught[-1], RouteInteraction)
 

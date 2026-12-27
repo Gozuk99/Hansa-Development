@@ -55,6 +55,7 @@ from training.self_play import (
     REPEATED_MOVE_LOCAL_TARGET,
     MOVE1_UTILIZATION_LOCAL_TARGET,
     MOVE_CLAIM_COMBO_REWARD,
+    MOVE_BLOCK_REWARD,
     Move1CompletionTelemetry,
     MoveSelectionTelemetry,
     MovementBehaviorMetrics,
@@ -741,6 +742,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(result.sample_count, 1)
         self.assertAlmostEqual(result.loss.item(), 5.0)
 
+    @mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True)
     def test_training_move_scaffold_masks_every_eligible_effective_capacity_depth(self):
         categories = (((1,), (2, 3)), ((4,), (5, 6)))
         base_mask = torch.zeros(8, dtype=torch.bool)
@@ -785,6 +787,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         self.assertIn(selection.action_index, (1, 2, 3))
 
+    @mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True)
     def test_move_scaffold_stops_at_effective_capacity_even_below_nominal_book(self):
         categories = (((1,), (2, 3)), ((4,), (5, 6)))
 
@@ -811,6 +814,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             ((), ()),
         )
 
+    @mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True)
     def test_move_scaffold_requires_eligible_preplacement_boundary(self):
         categories = (((1,), (2, 3)), ((4,), (5, 6)))
         ineligible_boundaries = (
@@ -829,6 +833,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     ((), ()),
                 )
 
+    @mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True)
     def test_fixed_evaluation_has_no_move_pickup_scaffold(self):
         categories = (((1,), (2, 3)), ((4,), (5, 6)))
 
@@ -846,6 +851,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     ((), ()),
                 )
 
+    @mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True)
     def test_continuation_scaffold_preserves_pre_scaffold_ranking_families(self):
         pickup_groups = ((0,), (1, 2))
         placement_groups = ((3,), (4, 5))
@@ -2175,11 +2181,19 @@ class SelfPlayTrainingTests(unittest.TestCase):
             )
         )
 
-    def test_single_piece_move_with_only_one_legal_piece_targets_pickup(self):
+    def test_only_one_legal_piece_has_no_hard_target_by_default(self):
+        self.assertIsNone(
+            single_piece_move_utilization_target(
+                1, immediate_q_undo=False, legal_pickups_at_start=1
+            )
+        )
+
+    def test_historical_single_piece_move_with_only_one_legal_piece_targets_pickup(self):
         role = single_piece_move_utilization_target(
             1,
             immediate_q_undo=False,
             legal_pickups_at_start=1,
+            enabled=True,
         )
         decisions = [
             training_decision(1, 0, (300,), 300, movement_workflow_id=7),
@@ -3450,6 +3464,137 @@ class SelfPlayTrainingTests(unittest.TestCase):
             self.assertEqual(result.terminal_rewards, (0.0,) * len(game.players))
         self.assertEqual(trainer.progress.training_updates, 0)
         return result
+
+    def test_move_choice_can_follow_best_legal_group_in_short_or_full_witness(self):
+        for slots, preferred in (
+            ((0, 1, 3, 7, 8), 2),  # place the held piece and preserve the other route
+            ((0, 3, 7), 7),  # pick a second piece to fill both missing posts
+        ):
+            with self.subTest(preferred=preferred):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                for slot in slots:
+                    game.post_context(slot)[1].claim(player, "square")
+                    player.general_stock_squares -= 1
+                validate_game(game)
+                game.apply_ai_action(3)
+                validate_game(game)
+                mask = torch.tensor(game.ai_action_mask(), dtype=torch.bool)
+                categories = move_workflow_exploration_categories(game, mask.nonzero().flatten())
+                group = next(
+                    group for category in categories for group in category if preferred in group
+                )
+                scores = torch.zeros(ACTION_SPACE_SIZE)
+                scores[list(group)] = 100
+                scaffold = training_move_scaffold_action_families(
+                    7, 1, False, 2, categories, evaluation=False
+                )
+                self.assertEqual(scaffold, ((), ()))
+                actual_mask = move1_scaffold_action_mask(mask, *scaffold)
+                self.assertTrue(torch.equal(actual_mask, mask))
+                trainer = self.trainer(seed=124)
+                choice = trainer._select_workflow_action(
+                    scores, actual_mask.nonzero().flatten(), PolicyTier(1, 1, 0.0), categories
+                )
+                self.assertIn(choice.action_index, group)
+                self.assertEqual(choice.model_rank, 1)
+                with mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", True):
+                    historical = training_move_scaffold_action_families(
+                        7, 1, False, 2, categories, evaluation=False
+                    )
+                historical_mask = move1_scaffold_action_mask(mask, *historical)
+                self.assertEqual(bool(historical_mask[preferred]), preferred == 7)
+
+    def test_ordinary_training_allows_short_and_full_productive_move(self):
+        # A short Move from Emden–Osnabruck fills Groningen–Emden without
+        # dismantling an already complete route; the second setup needs both
+        # pickups to fill the same upgrade route.
+        for slots, script, moved in (
+            ((0, 1, 3, 7, 8), (3, 2, 376), 1),
+            ((0, 3, 7), (3, 7, 1, 2, 376), 2),
+        ):
+            with self.subTest(moved=moved):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                player.score = 19
+                office = game.selected_map.routes[0].cities[0].offices[0]
+                office.controller = player
+                office.owner_piece_shape = "square"
+                player.general_stock_squares -= 1
+                for slot in slots:
+                    game.post_context(slot)[1].claim(player, "square")
+                    player.general_stock_squares -= 1
+                validate_game(game)
+
+                replay = deepcopy(game)
+                for index in script[:-1]:
+                    self.assertTrue(replay.ai_action_mask()[index])
+                    replay.apply_ai_action(index)
+                    validate_game(replay)
+                self.assertTrue(
+                    replay.selected_map.routes[0].is_controlled_by(replay.current_player)
+                )
+                if moved == 1:
+                    self.assertTrue(
+                        replay.selected_map.routes[2].is_controlled_by(replay.current_player)
+                    )
+                replay.apply_ai_action(script[-1])
+                validate_game(replay)
+                self.assertTrue(replay.game_end)
+                self.assertEqual(replay.players[0].book, 3)
+
+                trajectory = self._collect_scripted_reward_trace(
+                    game, script, completed=True, evaluation=False
+                )
+                self.assertEqual(trajectory.normal_move_pieces_moved_total, moved)
+                self.assertEqual(trajectory.move_claim_conversions, 1)
+                self.assertEqual(trajectory.move1_scaffold_mask_states, 0)
+                self.assertTrue(
+                    all(not d.case_a_pickup_action_groups for d in trajectory.decisions)
+                )
+                self.assertTrue(
+                    all(not d.move_continuation_pickup_action_groups for d in trajectory.decisions)
+                )
+                self.assertTrue(all(d.local_training_target is None for d in trajectory.decisions))
+
+    def test_two_piece_move_uses_legal_capacity_not_nominal_book(self):
+        for slots, expected_adjustment in (((0, 3), 0), ((0, 3, 4), -100)):
+            with self.subTest(slots=slots):
+                game = create_headless_game(1, 3, seed=124)
+                game.set_interactive_errors(False)
+                player = game.current_player
+                player.perform_upgrade("Book")
+                self.assertEqual(player.book, 3)
+                for slot in slots:
+                    game.post_context(slot)[1].claim(player, "square")
+                    player.general_stock_squares -= 1
+                validate_game(game)
+                trajectory = self._collect_scripted_reward_trace(game, (0, 3, 7, 8))
+                self.assertEqual(trajectory.normal_move_effective_capacity_total, len(slots))
+                self.assertEqual(trajectory.normal_move_pieces_moved_total, 2)
+                self.assertTrue(
+                    all(
+                        d.local_training_adjustment == expected_adjustment
+                        for d in trajectory.decisions
+                    )
+                )
+
+    def test_only_available_piece_can_block_without_capacity_hard_target(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player, opponent = game.players[:2]
+        game.post_context(0)[1].claim(player, "square")
+        game.post_context(7)[1].claim(opponent, "square")
+        player.general_stock_squares -= 1
+        opponent.general_stock_squares -= 1
+        validate_game(game)
+        trajectory = self._collect_scripted_reward_trace(game, (0, 8))
+        self.assertEqual(trajectory.full_effective_capacity_moves, 1)
+        self.assertEqual(trajectory.move1_utilization_penalties_applied, 0)
+        self.assertEqual(trajectory.decisions[-1].immediate_reward, MOVE_BLOCK_REWARD)
+        self.assertTrue(all(d.local_training_target is None for d in trajectory.decisions))
 
     def test_free_green_city_game_end_is_not_an_extra_paid_action(self):
         for player_count in (3, 4, 5):
