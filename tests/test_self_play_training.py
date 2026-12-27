@@ -3787,7 +3787,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     )
                     result = self._collect_scripted_reward_trace(game, script, completed=True)
                     self.assertEqual(result.spent_action_count, 1)
-                    self.assertEqual(result.decisions[0].immediate_reward, -50)
+                    # A maxed +1Priv points-only claim has no base bonus even
+                    # when it wins; the separate winner reward is unchanged.
+                    self.assertEqual(
+                        result.decisions[0].immediate_reward,
+                        -100 if marker_type == "+1Priv" else -50,
+                    )
                     self.assertEqual(
                         result.terminal_rewards, (2750.0,) + (0.0,) * (player_count - 1)
                     )
