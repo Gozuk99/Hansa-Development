@@ -1,15 +1,17 @@
 from copy import deepcopy
 from itertools import product
 import unittest
+from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_validation import state_fingerprint
 from game.game_runner import legal_action_indices
 from game.invariants import validate_game
-from game.structured_actions import PostInteraction, RouteInteraction
+from game.structured_actions import IncomeInteraction, PieceShape, PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import BANK_MAX_VALUES, BOOK_OF_KNOWLEDGE_MAX_VALUES, PRIVILEGE_COLORS
 from training.balanced_curriculum import MATURITY_PROFILES
+from training.self_play import apply_full_income_square_green_city_policy, training_action_mask
 from training.upgrade_demonstrations import generate_upgrade_demonstration
 
 
@@ -200,6 +202,105 @@ class UpgradeDemonstrationWitnessTests(unittest.TestCase):
                     self.check_witness(
                         demo, map_num, players, stage, ability, approach, pair, network
                     )
+
+    def test_extended_setup_witnesses_are_real_paid_actions(self):
+        # Same generated seeds as the coverage audit, not custom boards.
+        cases = (
+            (20, 1, 3, "end", "Actions", "displace", ("circle", "square"), None, "income"),
+            (24, 1, 3, "end", "Keys", "place", None, 2, "income"),
+            (17, 1, 3, "late", "Book", "displace", ("square", "circle"), None, "place"),
+            (112, 2, 4, "mid", "Book", "move", None, None, "place"),
+            (197, 3, 4, "end", "Book", "displace", ("square", "circle"), None, "income"),
+        )
+        for i, map_num, players, stage, ability, approach, pair, network, prep in cases:
+            with self.subTest(case=i):
+                options = (
+                    {} if pair is None else dict(attacker_shape=pair[0], defender_shape=pair[1])
+                )
+                demo = generate_upgrade_demonstration(
+                    map_num,
+                    players,
+                    50124 + i * 100003,
+                    stage,
+                    ability,
+                    approach,
+                    maturity_profile=PROFILES[stage],
+                    network_size=network,
+                    extended_setup=True,
+                    **options,
+                )
+                self.check_witness(demo, map_num, players, stage, ability, approach, pair, network)
+                baseline = generate_upgrade_demonstration(
+                    map_num,
+                    players,
+                    50124 + i * 100003,
+                    stage,
+                    ability,
+                    approach,
+                    maturity_profile=PROFILES[stage],
+                    network_size=network,
+                    **options,
+                )
+                self.assertEqual(demo.start_game.seed, baseline.start_game.seed)
+                self.assertEqual(demo.route_slot, baseline.route_slot)
+                self.assertEqual(demo.start_game.round_number, baseline.start_game.round_number)
+                self.assertEqual(demo.track_before, baseline.track_before)
+                self.assertEqual(demo.track_after, baseline.track_after)
+                game = deepcopy(demo.start_game)
+                for step, (_actor, index, _teach) in enumerate(demo.collector_actions):
+                    # The legacy stock-based Move filter can exclude the original
+                    # Move witness already. Check every new prep with it enabled;
+                    # permit existing Move policy on the remaining interactions.
+                    mask = training_action_mask(
+                        game,
+                        disable_move_action=(step == 0 or approach != "move"),
+                        restrict_fresh_opening=True,
+                    )
+                    self.assertFalse(apply_full_income_square_green_city_policy(game, mask))
+                    self.assertTrue(mask[index].item())
+                    game.apply_ai_action(index)
+                game = deepcopy(demo.start_game)
+                first, second = [
+                    DEFAULT_ACTION_CODEC.decode(index)
+                    for _actor, index, _teach in demo.collector_actions[:2]
+                ]
+                self.assertTrue(all(teach for _, _, teach in demo.collector_actions[:2]))
+                self.assertIsInstance(second, PostInteraction)
+                if prep == "income":
+                    self.assertIsInstance(first, IncomeInteraction)
+                    self.assertEqual(game.current_player.personal_supply_squares, 0)
+                    self.assertEqual(game.current_player.personal_supply_circles, 0)
+                    for shape in (PieceShape.TRADER, PieceShape.MERCHANT):
+                        self.assertNotIn(
+                            PostInteraction(second.post_slot, shape), game.get_legal_actions()
+                        )
+                else:
+                    self.assertIsInstance(first, PostInteraction)
+                    route, post = game.post_context(first.post_slot)
+                    self.assertIs(route, game.selected_map.routes[demo.route_slot])
+                    self.assertIsNone(post.owner)
+                game.apply_structured_action(first)
+                self.assertIn(second, game.get_legal_actions())
+                self.assertEqual(
+                    game.current_player.actions_remaining,
+                    demo.start_game.current_player.actions_remaining - 1,
+                )
+
+    def test_extended_setup_fallback_reuses_original_proof(self):
+        args = (1, 3, 50124 + 20 * 100003, "end", "Actions", "displace")
+        kwargs = dict(
+            attacker_shape="circle", defender_shape="square", maturity_profile=PROFILES["end"]
+        )
+        original = generate_upgrade_demonstration(*args, **kwargs)
+        with patch(
+            "training.upgrade_demonstrations._extended_setup_witness", return_value=None
+        ) as extend:
+            recovered = generate_upgrade_demonstration(*args, extended_setup=True, **kwargs)
+        extend.assert_called_once()
+        self.assertEqual(
+            state_fingerprint(original.start_game), state_fingerprint(recovered.start_game)
+        )
+        self.assertEqual(original.collector_actions, recovered.collector_actions)
 
     def test_every_legal_displacement_shape_pair_has_real_responder_and_upgrade(self):
         for index, pair in enumerate(SHAPE_PAIRS):
