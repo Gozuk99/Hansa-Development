@@ -218,10 +218,13 @@ def _move_witness(game, actor, donor, hole, claim, rng):
         records = []
         shapes = [trial.post_context(slot)[1].owner_piece_shape for slot in origins]
         try:
-            for slot, shape in zip(origins, shapes):
-                _record(trial, _shape_action(slot, shape), records, actor, True)
-            for slot, shape in zip((hole, *origins[1:]), shapes):
-                _record(trial, _shape_action(slot, shape), records, actor, True)
+            # Only the donor-to-hole relocation advances the upgrade. The
+            # remaining pickups and restorations satisfy the training scaffold
+            # but do not teach strategic setup decisions.
+            for index, (slot, shape) in enumerate(zip(origins, shapes, strict=True)):
+                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
+            for index, (slot, shape) in enumerate(zip((hole, *origins[1:]), shapes, strict=True)):
+                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
             _record(trial, claim, records, actor, True)
         except (StateGenerationError, ValueError):
             continue

@@ -56,7 +56,6 @@ from game.action_schema import (
     special_prestige_endpoint,
     validate_action_schema_metadata,
 )
-from game.britannia_place_two import plan_britannia_place_two
 from game.game_actions import InvalidActionError
 from game.game_info import GREEN_CITY_SKIP_INDEX
 from game.game_runner import configure_simulation_rules
@@ -99,10 +98,8 @@ LEGACY_EARLY_MAX_TRAINING_DECISIONS = 2_048
 PRESTIGE_REWARD_MULTIPLIER = 100
 END_GAME_WINNER_BONUS = 150
 NO_REPLACEMENT_ROUTE_PENALTY = -500
-MOVE_ROUTE_FOCUS_REWARD = 10
 MOVE_BLOCK_REWARD = 25
 ROUTE_COMPLETION_REWARD = 50
-MOVE_COMPLETED_ROUTE_REWARD = 50
 MOVE_CLAIM_COMBO_REWARD = 250
 MOVE1_UTILIZATION_LOCAL_TARGET = -500
 CASE_A_FAMILY_RANK_WEIGHT = 1.00
@@ -112,8 +109,6 @@ MOVE_CONTINUATION_FAMILY_RANK_WEIGHT = CASE_A_FAMILY_RANK_WEIGHT
 MOVE_CONTINUATION_FAMILY_RANK_MARGIN = 1.0
 POINTLESS_ROUTE_CLAIM_PENALTY = -250
 ALL_MOVE_TURN_LOCAL_TARGET = -500
-ROUTE_BUILDING_PLACEMENT_REWARD = 5
-ROUTE_BUILDING_DISPLACEMENT_REWARD = 3
 INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
 FIRST_ACTIONS_UPGRADE_REWARD = 400
 KEYS_TRACK_ADVANCEMENT_REWARD = 25
@@ -485,6 +480,7 @@ class TrainingDecision:
     opening_income_indices: tuple[int, ...] = ()
     undo_initial_alternative_groups: tuple[tuple[int, ...], ...] = ()
     upgrade_demonstration: bool = False
+    upgrade_demonstration_return: float | None = None
     upgrade_demonstration_alternative_groups: tuple[tuple[int, ...], ...] = ()
     scripted_filler: bool = False
     upgrade_demonstration_ranking: UpgradeDemonstrationRanking | None = None
@@ -1143,6 +1139,7 @@ class TrainingProgress:
     upgrade_demonstration_updates: int = 0
     last_upgrade_demonstration_target_decisions: int = 0
     last_upgrade_demonstration_samples: int = 0
+    last_upgrade_demonstration_hard_target_skips: int = 0
     last_upgrade_demonstration_loss: float | None = None
     decisions: int = 0
     invalid_action_attempts: int = 0
@@ -2723,6 +2720,16 @@ def upgrade_demonstration_preference_loss(q_values, sample):
     return functional.relu(reference - selected_q + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
+def upgrade_demonstration_return_loss(q_values, sample):
+    """Fit the real game return once per semantic choice, not once per alias."""
+    target = sample.upgrade_demonstration_return
+    if target is None or not math.isfinite(target):
+        raise TrainingRunError("Demonstration requires a finite verified return")
+    selected = sample.equivalent_action_indices or (sample.action_index,)
+    member_values = q_values[list(selected)]
+    return functional.smooth_l1_loss(member_values, torch.full_like(member_values, target))
+
+
 def pointless_final_placement_lesson_eligible(
     *,
     evaluation,
@@ -2862,20 +2869,31 @@ def pointless_final_placement_action_groups(
     return selected_group, tuple(nonpointless_groups), selected_type
 
 
-def completed_route_move_reward(routes_before, routes_after):
-    """Reward net claimable routes created by one completed normal Move."""
-    return float(MOVE_COMPLETED_ROUTE_REWARD * (len(routes_after) - len(routes_before)))
+def defensive_route_reward(rewarded, actor_index, threatened_index, route_slots):
+    """Award one flat defensive reward per action for new threatened routes.
+
+    The ledger survives turns and is shared by Move blocking and displacement.
+    Repeatedly giving up and reclaiming the same block cannot farm reward.
+    """
+    keys = {(actor_index, threatened_index, slot) for slot in route_slots}
+    new_keys = keys - rewarded
+    rewarded.update(keys)
+    return float(MOVE_BLOCK_REWARD if new_keys else 0)
 
 
-def move_route_focus_reward(rewarded_routes, destination_counts):
-    """Reward a concentrated Move once per route until that route is claimed."""
+def reset_defensive_route_rewards(rewarded, claiming_index, route_slot):
+    """A threatened player's completed paid claim establishes a new threat."""
+    rewarded.difference_update(
+        key for key in tuple(rewarded) if key[1:] == (claiming_index, route_slot)
+    )
+
+
+def update_move_route_focus(rewarded_routes, destination_counts):
+    """Track focused routes for movement context, without a pre-claim reward."""
     focused_routes = {
         route_index for route_index, count in destination_counts.items() if count >= 2
     }
-    newly_rewarded = focused_routes - set(rewarded_routes)
-    return frozenset(set(rewarded_routes) | focused_routes), float(
-        MOVE_ROUTE_FOCUS_REWARD if newly_rewarded else 0
-    )
+    return frozenset(set(rewarded_routes) | focused_routes)
 
 
 def _is_paid_route_claim(action, phase):
@@ -3003,40 +3021,18 @@ def _isolated_additional_office(game, player, action):
     )
 
 
-def usable_permanent_claim_benefit(game, player, route, *, square_only_green_city):
-    """Whether a permanent claim offers a usable deferred benefit."""
+def is_maxed_upgrade_points_claim(player, route, action, *, gained_upgrade):
+    """A legal points-only claim cannot advance a route's already-maxed ability."""
+    if action.interaction_slot != 0 or gained_upgrade:
+        return False
     marker = route.permanent_bonus_marker
-    if marker is None:
-        return False
-    # Preserve the prior exemption for a permanent claim that itself ends
-    # the game, including when its mandatory effects must still resolve.
-    if game.game_end or game.game_end_pending_immediate_resolution:
+    if marker is not None and marker.type == "+1Priv" and player.privilege == "BLACK":
         return True
-    if marker.type == "+1Priv":
-        # Any actual Privilege advancement is counted separately as an upgrade.
-        return False
-    if marker.type == "ClaimGreenCity":
-        return (
-            game.waiting_for_bm_green_city
-            and any(city.color == DARK_GREEN for city in game.selected_map.cities)
-            and (
-                player.has_personal_supply("square")
-                or not square_only_green_city
-                and player.has_personal_supply("circle")
-            )
-        )
-    if marker.type == "MoveAny2":
-        # Its initial pickup legality accepts any occupied post, including an
-        # opponent's. The claimed route itself has already been emptied.
-        return game.waiting_for_bm_move_any_2 and any(
-            route.has_tradesmen() for route in game.selected_map.routes
-        )
-    if marker.type == "Place2ScotlandOrWales":
-        return game.pending_britannia_place2 and any(
-            plan_britannia_place_two(game, circles) is not None for circles in range(3)
-        )
-    # The route's returned pieces can be placed by the other permanent workflow.
-    return True
+    upgrades = tuple(upgrade.lower() for city in route.cities for upgrade in city.upgrade_city_type)
+    return bool(upgrades) and all(
+        upgrade in UPGRADE_MAX_VALUES and getattr(player, upgrade) == UPGRADE_MAX_VALUES[upgrade]
+        for upgrade in upgrades
+    )
 
 
 def pointless_route_claim_penalty(
@@ -3063,15 +3059,6 @@ def pointless_route_claim_penalty(
         )
     )
     return 0.0 if gained_outcome else float(POINTLESS_ROUTE_CLAIM_PENALTY)
-
-
-def route_building_post_reward(*, route_already_has_piece, is_displacement):
-    """Reward a normal placement that develops an existing route presence."""
-    if not route_already_has_piece:
-        return 0.0
-    return float(
-        ROUTE_BUILDING_DISPLACEMENT_REWARD if is_displacement else ROUTE_BUILDING_PLACEMENT_REWARD
-    )
 
 
 def intermediate_ability_upgrade_reward(values_before, values_after):
@@ -3111,9 +3098,16 @@ def apply_opponent_route_score_penalty(
     return tuple(adjusted)
 
 
-def apply_route_completion_reward(reward_deltas, *, action, turn_phase, acting_player_index):
-    """Give a small incentive for completing a route before opponent-point costs."""
-    if not _is_paid_route_claim(action, turn_phase):
+def apply_route_completion_reward(
+    reward_deltas,
+    *,
+    action,
+    turn_phase,
+    acting_player_index,
+    skip_claim_bonus=False,
+):
+    """Reward a claim only when the generic claim bonus applies."""
+    if skip_claim_bonus or not _is_paid_route_claim(action, turn_phase):
         return tuple(reward_deltas)
     adjusted = list(reward_deltas)
     adjusted[acting_player_index] += ROUTE_COMPLETION_REWARD
@@ -4259,6 +4253,18 @@ class SelfPlayTrainer:
                 self.config.gamma,
             )
             training_decisions = apply_local_training_targets(reward_to_go_decisions)
+            if completed and any(decision.upgrade_demonstration for decision in decisions):
+                # The verified lesson uses exactly the ordinary training target.
+                # A hard movement policy override would conflict with teaching a
+                # productive sequence; leave that decision out of the teacher loss.
+                training_decisions = tuple(
+                    replace(decision, upgrade_demonstration_return=decision.reward_to_go)
+                    if decision.upgrade_demonstration
+                    and not decision.scripted_filler
+                    and decision.local_training_target is None
+                    else decision
+                    for decision in training_decisions
+                )
             record_applied_move1_utilization_penalties(movement_metrics, training_decisions)
             if shadow_filter_audit is not None:
                 shadow_filter_records = shadow_filter_audit.flagged_outcomes(
@@ -4628,6 +4634,7 @@ class SelfPlayTrainer:
         action_trace = []
         game_end_trigger_player = None
         pending_disruption = None
+        rewarded_defensive_routes = set()
         tracked_turn = game.turn_number
         tracked_turn_player = game.current_player
         movement_metrics = MovementBehaviorMetrics()
@@ -4717,6 +4724,7 @@ class SelfPlayTrainer:
                     )
                     tracked_turn = game.turn_number
                     tracked_turn_player = game.current_player
+                    pending_disruption = None
                     for player in game.players:
                         player.pending_move_claim_route_slots = frozenset()
                     pending_terminal_move_workflows = []
@@ -5080,6 +5088,10 @@ class SelfPlayTrainer:
                             group_scores,
                         )
                         if demonstrated:
+                            if actor_index != learner or game.turn_phase is TurnPhase.DISPLACEMENT:
+                                raise IncompleteGameError(
+                                    "Upgrade demonstration may teach only the proved learner"
+                                )
                             demonstration_alternatives = _upgrade_demonstration_alternatives(
                                 game,
                                 semantic_action_groups,
@@ -5146,6 +5158,7 @@ class SelfPlayTrainer:
                                 pending_disruption = (
                                     observation.observer_index,
                                     next_player_index,
+                                    route_index,
                                     len(valuable_routes),
                                 )
                     bank_capacity = acting_player.bank
@@ -5267,23 +5280,6 @@ class SelfPlayTrainer:
                     snapshot = None
                     movement_destinations = frozenset()
                     move_blocks_next_player = False
-                    route_building_reward = 0.0
-                    route_building_post = None
-                    if (
-                        action_phase is TurnPhase.ACTIONS
-                        and not acting_player.holding_pieces
-                        and isinstance(action, PostInteraction)
-                        and context is not None
-                    ):
-                        _route_index, route, selected_post = context
-                        if selected_post.owner is not acting_player:
-                            route_building_reward = route_building_post_reward(
-                                route_already_has_piece=any(
-                                    post.owner is acting_player for post in route.posts
-                                ),
-                                is_displacement=selected_post.is_owned(),
-                            )
-                            route_building_post = selected_post
                     if (
                         normal_move_in_progress
                         and isinstance(action, PostInteraction)
@@ -5549,7 +5545,9 @@ class SelfPlayTrainer:
                 )
                 route_claim_penalty = 0.0
                 isolated_office_without_benefit = False
-                inert_permanent_claim_without_benefit = False
+                permanent_claim_without_realized_benefit = False
+                maxed_upgrade_points_claim = False
+                realized_claim_benefit = False
                 if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
@@ -5566,17 +5564,10 @@ class SelfPlayTrainer:
                     claimed_route = game.selected_map.routes[action.route_slot]
                     gained_office = _office_count(game, acting_player) > office_count_before
                     route_had_permanent_marker = claimed_route.permanent_bonus_marker is not None
-                    gained_permanent_marker_benefit = usable_permanent_claim_benefit(
-                        game,
-                        acting_player,
-                        claimed_route,
-                        square_only_green_city=use_income_green_policy,
-                    )
                     gained_shared_claim_benefit = (
                         gained_upgrade
                         or gained_marker
                         or gained_points
-                        or gained_permanent_marker_benefit
                         or game.game_end
                         or game.game_end_pending_immediate_resolution
                         or any(
@@ -5585,24 +5576,33 @@ class SelfPlayTrainer:
                             if index != observation.observer_index
                         )
                     )
-                    # Recovering stock or triggering a permanent route can still
-                    # be a rational claim. An inert effect alone, however, does
-                    # not qualify for the extra immediate Move-claim reward.
-                    inert_permanent_claim_without_benefit = (
+                    # Recovering stock or triggering a permanent effect may be
+                    # rational. Availability alone does not justify pre-awarding
+                    # a claim bonus; actual gains are scored when they occur.
+                    permanent_claim_without_realized_benefit = (
                         route_had_permanent_marker
                         and not gained_office
                         and not gained_shared_claim_benefit
                     )
-                    route_claim_penalty = pointless_route_claim_penalty(
-                        action=action,
-                        turn_phase=action_phase,
-                        action_was_spent=True,
-                        gained_office=gained_office,
-                        gained_upgrade=gained_upgrade,
-                        gained_marker=gained_marker,
-                        gained_points=gained_points,
-                        route_had_permanent_marker=route_had_permanent_marker,
+                    realized_claim_benefit = gained_office or gained_shared_claim_benefit
+                    maxed_upgrade_points_claim = (
+                        not gained_office
+                        and not gained_marker
+                        and is_maxed_upgrade_points_claim(
+                            acting_player, claimed_route, action, gained_upgrade=gained_upgrade
+                        )
                     )
+                    if not maxed_upgrade_points_claim:
+                        route_claim_penalty = pointless_route_claim_penalty(
+                            action=action,
+                            turn_phase=action_phase,
+                            action_was_spent=True,
+                            gained_office=gained_office,
+                            gained_upgrade=gained_upgrade,
+                            gained_marker=gained_marker,
+                            gained_points=gained_points,
+                            route_had_permanent_marker=route_had_permanent_marker,
+                        )
                     isolated_office_without_benefit = (
                         action_phase is TurnPhase.PLACE_ADJACENT_ROUTE
                         and not gained_shared_claim_benefit
@@ -5612,10 +5612,6 @@ class SelfPlayTrainer:
                         adjusted = list(player_reward_deltas)
                         adjusted[observation.observer_index] += route_claim_penalty
                         player_reward_deltas = tuple(adjusted)
-                if route_building_reward and route_building_post.owner is acting_player:
-                    adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += route_building_reward
-                    player_reward_deltas = tuple(adjusted)
                 normal_move_completed = normal_move_in_progress and not acting_player.holding_pieces
                 unknown_move_completed = (
                     unknown_move_in_progress and not acting_player.holding_pieces
@@ -5808,23 +5804,32 @@ class SelfPlayTrainer:
                         )
                         adjusted = list(player_reward_deltas)
                         if movement_local_target is None and not no_change_type:
-                            if any(post.owner is acting_player for post in move_blocking_posts):
-                                adjusted[observation.observer_index] += MOVE_BLOCK_REWARD
-                            (
-                                acting_player.rewarded_move_focus_route_slots,
-                                route_focus_reward,
-                            ) = move_route_focus_reward(
+                            if move_blocking_posts:
+                                threatened_index = (observation.observer_index + 1) % len(
+                                    game.players
+                                )
+                                threatened_player = game.players[threatened_index]
+                                retained_blocked_routes = {
+                                    post_route_indices[post]
+                                    for post in move_blocking_posts
+                                    if post.owner is acting_player
+                                    and all(
+                                        other is post or other.owner is threatened_player
+                                        for other in post_routes[post].posts
+                                    )
+                                }
+                                adjusted[observation.observer_index] += defensive_route_reward(
+                                    rewarded_defensive_routes,
+                                    observation.observer_index,
+                                    threatened_index,
+                                    retained_blocked_routes,
+                                )
+                            acting_player.rewarded_move_focus_route_slots = update_move_route_focus(
                                 acting_player.rewarded_move_focus_route_slots,
                                 Counter(
                                     post_route_indices[post] for post in retained_destination_posts
                                 ),
                             )
-                            adjusted[observation.observer_index] += route_focus_reward
-                            if move_tracking_active:
-                                adjusted[observation.observer_index] += completed_route_move_reward(
-                                    move_completed_routes_before,
-                                    completed_routes_after,
-                                )
                         player_reward_deltas = tuple(adjusted)
                         move_blocking_posts = set()
                         move_completed_routes_before = set()
@@ -5846,6 +5851,12 @@ class SelfPlayTrainer:
                     else:
                         previous_paid_move1 = None
                         previous_paid_move1_workflow_id = None
+                    if realized_claim_benefit:
+                        reset_defensive_route_rewards(
+                            rewarded_defensive_routes,
+                            observation.observer_index,
+                            action.route_slot,
+                        )
                     paid_action_player.rewarded_move_focus_route_slots = (
                         clear_move_route_focus_after_claim(
                             paid_action_player.rewarded_move_focus_route_slots,
@@ -5860,7 +5871,8 @@ class SelfPlayTrainer:
                         if (
                             route_claim_penalty
                             or isolated_office_without_benefit
-                            or inert_permanent_claim_without_benefit
+                            or permanent_claim_without_realized_benefit
+                            or maxed_upgrade_points_claim
                         )
                         else paid_action_player.pending_move_claim_route_slots,
                         action=action,
@@ -5928,6 +5940,9 @@ class SelfPlayTrainer:
                     action=action,
                     turn_phase=action_phase,
                     acting_player_index=observation.observer_index,
+                    skip_claim_bonus=(
+                        permanent_claim_without_realized_benefit or maxed_upgrade_points_claim
+                    ),
                 )
                 player_reward_deltas = apply_opponent_route_score_penalty(
                     player_reward_deltas,
@@ -5937,15 +5952,23 @@ class SelfPlayTrainer:
                     projected_reward_deltas=score_reward_deltas,
                 )
                 if pending_disruption is not None and game.turn_phase is TurnPhase.ACTIONS:
-                    disrupting_player, threatened_player, threats_before = pending_disruption
-                    threats_after = len(
-                        valuable_completed_route_slots(game, game.players[threatened_player])
+                    disrupting_player, threatened_player, route_slot, threats_before = (
+                        pending_disruption
                     )
-                    disrupted_routes = max(threats_before - threats_after, 0)
-                    if disrupted_routes:
-                        adjusted = list(player_reward_deltas)
-                        adjusted[disrupting_player] += 25.0 * disrupted_routes
-                        player_reward_deltas = tuple(adjusted)
+                    threats_after = valuable_completed_route_slots(
+                        game, game.players[threatened_player]
+                    )
+                    if route_slot not in threats_after and len(threats_after) < threats_before:
+                        reward = defensive_route_reward(
+                            rewarded_defensive_routes,
+                            disrupting_player,
+                            threatened_player,
+                            (route_slot,),
+                        )
+                        if reward:
+                            adjusted = list(player_reward_deltas)
+                            adjusted[disrupting_player] += reward
+                            player_reward_deltas = tuple(adjusted)
                     pending_disruption = None
                 decisions.append(
                     TrainingDecision(
@@ -6792,18 +6815,20 @@ class SelfPlayTrainer:
         return tuple(detached_losses.cpu().tolist())
 
     def _optimize_upgrade_demonstration(self, samples):
-        """One bounded Q-only lesson; keep absolute game returns for the autonomous suffix."""
+        """One bounded Q-only lesson using verified returns and auxiliary preferences."""
         samples = tuple(samples)
         if not samples:
             return 0.0, False
         if any(
             not sample.upgrade_demonstration
             or sample.scripted_filler
-            or not sample.upgrade_demonstration_alternative_groups
+            or sample.local_training_target is not None
+            or sample.upgrade_demonstration_return is None
+            or not math.isfinite(sample.upgrade_demonstration_return)
             for sample in samples
         ):
             raise TrainingRunError(
-                "Demonstration optimizer requires taught choices with alternatives"
+                "Demonstration optimizer requires taught choices with verified returns"
             )
         self.optimizer.zero_grad(set_to_none=True)
         loss_value = 0.0
@@ -6812,17 +6837,19 @@ class SelfPlayTrainer:
             observations = torch.stack([sample.observation for sample in chunk]).float().to(device)
             q_values = self._model_outputs(observations).q_values
             losses = [
-                upgrade_demonstration_preference_loss(values, sample)
+                upgrade_demonstration_return_loss(values, sample)
+                + UNDO_INITIAL_PREFERENCE_WEIGHT
+                * upgrade_demonstration_preference_loss(values, sample)
                 for values, sample in zip(q_values, chunk, strict=True)
             ]
-            contribution = UNDO_INITIAL_PREFERENCE_WEIGHT * torch.stack(losses).sum() / len(samples)
+            contribution = torch.stack(losses).sum() / len(samples)
             if not bool(torch.isfinite(contribution).item()):
                 self.optimizer.zero_grad(set_to_none=True)
                 raise TrainingRunError("Cannot optimize a non-finite upgrade demonstration loss")
             contribution.backward()
             loss_value += float(contribution.detach().item())
         if loss_value == 0.0:
-            # Adam momentum must not update weights when there is no preference violation.
+            # Adam momentum must not update weights when both lesson losses are zero.
             self.optimizer.zero_grad(set_to_none=True)
             return loss_value, False
         self._clip_q_gradients()
@@ -6914,17 +6941,20 @@ class SelfPlayTrainer:
         coverage = []
         demonstration_target_count = demonstration_sample_count = 0
         demonstration_loss_sum = 0.0
+        demonstration_learning_count = 0
         for trajectory, curriculum_maturity, (autonomous, taught) in zip(
             trajectories, curriculum_maturities, learning_splits, strict=True
         ):
             demonstration_target_count += len(taught)
-            eligible = tuple(
-                sample for sample in taught if sample.upgrade_demonstration_alternative_groups
-            )
+            eligible = tuple(sample for sample in taught if sample.local_training_target is None)
             if eligible:
                 demo_loss, did_step = self._optimize_upgrade_demonstration(eligible)
                 self.progress.upgrade_demonstration_updates += int(did_step)
-                demonstration_sample_count += len(eligible)
+                # Preserve the existing CSV's compared-samples meaning.
+                demonstration_sample_count += sum(
+                    bool(sample.upgrade_demonstration_alternative_groups) for sample in eligible
+                )
+                demonstration_learning_count += len(eligible)
                 demonstration_loss_sum += demo_loss * len(eligible)
             if curriculum_maturity == "early":
                 batches = self._early_training_batches(autonomous)
@@ -7092,9 +7122,12 @@ class SelfPlayTrainer:
         self.last_training_sample_coverage = tuple(coverage)
         self.progress.last_upgrade_demonstration_target_decisions = demonstration_target_count
         self.progress.last_upgrade_demonstration_samples = demonstration_sample_count
+        self.progress.last_upgrade_demonstration_hard_target_skips = (
+            demonstration_target_count - demonstration_learning_count
+        )
         self.progress.last_upgrade_demonstration_loss = (
-            demonstration_loss_sum / demonstration_sample_count
-            if demonstration_sample_count
+            demonstration_loss_sum / demonstration_learning_count
+            if demonstration_learning_count
             else None
         )
         self.model.eval()
