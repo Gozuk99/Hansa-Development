@@ -1139,7 +1139,7 @@ class CurriculumRunner:
         return NORMAL_EXPLORATION_MODE
 
     def _curriculum_state(self, *, batch_complete=True):
-        return {
+        state = {
             "configuration_version": 4,
             "configuration_signature": self._configuration_signature(),
             "batch_complete": batch_complete,
@@ -1148,6 +1148,10 @@ class CurriculumRunner:
             "game_number": self.game_number,
             "rolling_losses": self.rolling_losses,
         }
+        summary = getattr(self, "search_teaching_summary", None)
+        if summary is not None and summary["batch_number"] == self.batch_number:
+            state["search_teaching"] = summary
+        return state
 
     def _generate_state(self, stage, seed, directory, *, map_num=None, player_count=None):
         raise NotImplementedError
@@ -2044,6 +2048,12 @@ class CurriculumRunner:
                 )
                 rows.append(row)
                 pending_rows.append(row)
+                # Opt-in experiment runs here, after the final game learns and
+                # before its matched checkpoint/playable/CSV are published.
+                if game_index + 1 == total_games:
+                    teacher = getattr(self, "search_teaching_callback", None)
+                    if teacher is not None:
+                        self.search_teaching_summary = teacher()
                 if (
                     len(pending_game_numbers) == self.config.update_batch_size
                     or self._rolling_backup_due()
