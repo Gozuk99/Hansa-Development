@@ -26,6 +26,7 @@ from training.self_play import (
     SelfPlayTrainer,
     TrainingConfig,
     TrainingRunError,
+    UNDO_INITIAL_PREFERENCE_WEIGHT,
     UpgradeClaimRanking,
     UpgradeDemonstrationRanking,
     _upgrade_demonstration_alternatives,
@@ -139,6 +140,59 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
         q = torch.zeros(3, requires_grad=True)
         upgrade_demonstration_return_loss(q, negative).backward()
         self.assertTrue(torch.equal(q.grad, torch.tensor([0.5, 0.0, 0.5])))
+
+    def test_active_preference_does_not_teach_a_demonstrated_choice_downward(self):
+        sample = self.demo(tiny_training_decisions(1)[0])
+        q = torch.tensor([600.0, 800.0, 610.0], requires_grad=True)
+        regression = upgrade_demonstration_return_loss(q, sample)
+        preference = upgrade_demonstration_preference_loss(q, sample)
+        # Preserve both measured loss values, and the same real return, but
+        # do not let that regression's downward gradient fight the lesson.
+        self.assertEqual(regression.item(), 149.5)
+        self.assertEqual(preference.item(), 196.0)
+        (regression + UNDO_INITIAL_PREFERENCE_WEIGHT * preference).backward()
+        self.assertTrue(torch.equal(q.grad, torch.tensor([-0.125, 0.0, -0.125])))
+        self.assertEqual(sample.reward_to_go, 455.0)
+        self.assertEqual(sample.upgrade_demonstration_return, 455.0)
+
+    def test_active_preference_preserves_upward_return_learning_for_each_alias(self):
+        sample = self.demo(tiny_training_decisions(1)[0])
+        q = torch.tensor([500.0, 800.0, 400.0], requires_grad=True)
+        loss = upgrade_demonstration_return_loss(
+            q, sample
+        ) + UNDO_INITIAL_PREFERENCE_WEIGHT * upgrade_demonstration_preference_loss(q, sample)
+        loss.backward()
+        self.assertTrue(torch.equal(q.grad, torch.tensor([-0.125, 0.0, -0.625])))
+
+    def test_satisfied_or_absent_preference_still_fits_real_lower_return(self):
+        for alternatives in (((1,),), ()):
+            with self.subTest(alternatives=alternatives):
+                sample = self.demo(tiny_training_decisions(1)[0], alternatives=alternatives)
+                q = torch.tensor([600.0, 300.0, 610.0], requires_grad=True)
+                loss = upgrade_demonstration_return_loss(
+                    q, sample
+                ) + UNDO_INITIAL_PREFERENCE_WEIGHT * upgrade_demonstration_preference_loss(
+                    q, sample
+                )
+                loss.backward()
+                self.assertTrue(torch.equal(q.grad, torch.tensor([0.5, 0.0, 0.5])))
+
+    def test_demo_optimizer_moves_the_active_conflicting_preference_in_right_direction(self):
+        trainer = self.trainer()
+        sample = self.demo(tiny_training_decisions(1)[0])
+        with torch.no_grad():
+            trainer.model.q_head.bias[0] = 600.0
+            trainer.model.q_head.bias[1] = 800.0
+            trainer.model.q_head.bias[2] = 610.0
+        before = trainer.model.q_head.bias.detach().clone()
+        _, stepped = trainer._optimize_upgrade_demonstration((sample,))
+        self.assertTrue(stepped)
+        after = trainer.model.q_head.bias.detach()
+        self.assertGreater(after[0], before[0])
+        self.assertGreater(after[2], before[2])
+        self.assertEqual(after[1], before[1])
+        self.assertEqual(sample.reward_to_go, 455.0)
+        self.assertEqual(sample.upgrade_demonstration_return, 455.0)
 
     def test_sequence_return_uses_same_reward_stream_as_ordinary_play(self):
         decisions = tuple(

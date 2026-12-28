@@ -2720,13 +2720,25 @@ def upgrade_demonstration_preference_loss(q_values, sample):
     return functional.relu(reference - selected_q + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
-def upgrade_demonstration_return_loss(q_values, sample):
-    """Fit the real game return once per semantic choice, not once per alias."""
+def upgrade_demonstration_return_loss(q_values, sample, *, preference_loss=None):
+    """Fit verified returns without opposing an active demonstrated preference."""
     target = sample.upgrade_demonstration_return
     if target is None or not math.isfinite(target):
         raise TrainingRunError("Demonstration requires a finite verified return")
     selected = sample.equivalent_action_indices or (sample.action_index,)
     member_values = q_values[list(selected)]
+    if sample.upgrade_demonstration_alternative_groups:
+        # The full-game return can be lower than the chosen Q even when this
+        # verified lesson still trails an explicitly teachable alternative.
+        # Do not let its downward gradient overpower the preference gradient.
+        # Retain actual loss values (for telemetry), upward return learning,
+        # and all signed return learning when the comparison is satisfied.
+        if preference_loss is None:
+            with torch.no_grad():
+                preference_loss = upgrade_demonstration_preference_loss(q_values, sample)
+        detached_values = member_values.detach()
+        conflict = (preference_loss.detach() > 0) & (detached_values > target)
+        member_values = torch.where(conflict, detached_values, member_values)
     return functional.smooth_l1_loss(member_values, torch.full_like(member_values, target))
 
 
@@ -6879,12 +6891,13 @@ class SelfPlayTrainer:
             chunk = samples[start : start + self.config.decision_batch_size]
             observations = torch.stack([sample.observation for sample in chunk]).float().to(device)
             q_values = self._model_outputs(observations).q_values
-            losses = [
-                upgrade_demonstration_return_loss(values, sample)
-                + UNDO_INITIAL_PREFERENCE_WEIGHT
-                * upgrade_demonstration_preference_loss(values, sample)
-                for values, sample in zip(q_values, chunk, strict=True)
-            ]
+            losses = []
+            for values, sample in zip(q_values, chunk, strict=True):
+                preference = upgrade_demonstration_preference_loss(values, sample)
+                losses.append(
+                    upgrade_demonstration_return_loss(values, sample, preference_loss=preference)
+                    + UNDO_INITIAL_PREFERENCE_WEIGHT * preference
+                )
             contribution = torch.stack(losses).sum() / len(samples)
             if not bool(torch.isfinite(contribution).item()):
                 self.optimizer.zero_grad(set_to_none=True)
