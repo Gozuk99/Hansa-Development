@@ -24,6 +24,7 @@ from game.game_runner import (  # noqa: E402
     set_favour_replay_timing,
 )
 from game.invariants import validate_game  # noqa: E402
+from notation.exact_archive import history_key, outcome as exact_outcome, read_exact_archive  # noqa: E402
 from notation.export_base import _public_outcome, export_base_game  # noqa: E402
 from notation.export_favours import set_initial_favours  # noqa: E402
 from notation.played_archive import MAX_INTERACTIONS, read_played_archive as _read_archive  # noqa: E402
@@ -47,16 +48,25 @@ def _verified_decisions(
         if capture_example is None
         else FAVOUR_ACTION_TIMING_VERSION
     )
-    # Re-encoding binds the actual transcript, not just an accidentally matching final score.
-    if export_base_game(record, initial_favours=tiles) != text:
-        raise ValueError("The exact action trace does not reproduce this HTN export")
-    portable = replay(
-        parsed,
-        explicit_bonus_end_turn=record.explicit_bonus_end_turn,
-        britannia_rules_version=record.britannia_rules_version,
-        green_city_tribute_rules_version=record.green_city_tribute_rules_version,
-        favour_action_timing_version=timing,
-    )
+    if parsed is not None:
+        # Re-encoding binds the actual transcript, not just an accidentally matching final score.
+        if export_base_game(record, initial_favours=tiles) != text:
+            raise ValueError("The exact action trace does not reproduce this HTN export")
+        portable = replay(
+            parsed,
+            explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+            britannia_rules_version=record.britannia_rules_version,
+            green_city_tribute_rules_version=record.green_city_tribute_rules_version,
+            favour_action_timing_version=timing,
+        )
+        if not portable.game.game_end:
+            raise ValueError("HTN does not verify a normal game ending")
+        seat_of = portable.seat
+    else:
+
+        def seat_of(index):
+            return index + 1
+
     game = create_headless_game(
         record.map_num,
         record.num_players,
@@ -73,17 +83,21 @@ def _verified_decisions(
     def outcome(final):
         return (
             tuple(player.final_score for player in final.players),
-            {portable.seat(final.players.index(player)) for player in final.end_the_game()},
+            {seat_of(final.players.index(player)) for player in final.end_the_game()},
         )
 
-    if not portable.game.game_end:
-        raise ValueError("HTN does not verify a normal game ending")
-    portable_outcome = outcome(portable.game)
+    portable_outcome = (
+        outcome(portable.game)
+        if parsed is not None
+        else (tuple(text["scores"]), set(text["winners"]))
+    )
     selected_seats = set(humans) & portable_outcome[1]
     decisions = []
     for index in record.action_trace:
         if check_budget is not None:
             check_budget()
+        if game.game_end:
+            raise ValueError("The exact action trace contains a postgame interaction")
         if is_recorded_green_city_skip(game, index):
             # The desktop-only Skip has no corresponding model training choice.
             apply_recorded_action(game, index)
@@ -91,7 +105,7 @@ def _verified_decisions(
             continue
         if type(index) is not int:
             # An exact human Income choice has no AI label. Keep its board changes.
-            if portable.seat(game.active_player) not in humans:
+            if seat_of(game.active_player) not in humans:
                 raise ValueError("Exact Income must be recorded for a human seat")
             apply_recorded_action(game, index)
             validate_game(game)
@@ -99,7 +113,7 @@ def _verified_decisions(
         legal = legal_action_indices(game)
         if game.game_end or index not in legal:
             raise ValueError("The exact action trace contains an illegal or postgame interaction")
-        seat = portable.seat(game.active_player)
+        seat = seat_of(game.active_player)
         if capture_example is None:
             groups = unmasked_action_groups(game, legal)
             if len(groups) > 1:
@@ -114,7 +128,8 @@ def _verified_decisions(
 
     if (
         not game.game_end
-        or _public_outcome(game) != _public_outcome(portable.game)
+        or (parsed is not None and _public_outcome(game) != _public_outcome(portable.game))
+        or (parsed is None and exact_outcome(game) != text)
         or outcome(game) != portable_outcome
     ):
         raise ValueError("HTN and exact trace do not verify the same normal game ending")
@@ -126,10 +141,17 @@ def _verified_inputs(paths, root, additional_suites):
     if not 1 <= len(paths) <= MAX_GAMES:
         raise ValueError(f"Choose between 1 and {MAX_GAMES} archived games")
     records = {}
+    histories = set()
     for path in paths:
-        record = _read_archive(path, root)
-        if record[0] in records:
+        record = (
+            read_exact_archive(path, root)
+            if Path(path).suffix == ".exact"
+            else _read_archive(path, root)
+        )
+        key = history_key(record[3], record[5])
+        if record[0] in records or key in histories:
             raise ValueError("Select each archived game only once")
+        histories.add(key)
         records[record[0]] = record[1:]
 
     verify_practice_disjoint(
