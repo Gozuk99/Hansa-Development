@@ -715,3 +715,32 @@ playable model, training CSV and evaluation record metadata. Historical
 rows without a layout use layout 1; the fixed evaluation boards are unchanged.
 Use a layout-aware runtime for new layout-2 checkpoints, not an older checkout
 that predates this metadata.
+
+### Optional expanded-owner input trial
+
+Run the usual upgrade curriculum with one extra flag:
+
+```powershell
+python tools/run_curriculum_training.py --upgrade-demonstration --search-teaching --human-teaching --expanded-owner-input --iterations 500 --batch 100
+```
+
+The first launch creates `training_output/expanded_owner_input/` from the latest
+verified completed canonical backup (`training_output/backups/batch_.../`).
+It refuses a missing or damaged latest backup, rather than guessing or resetting
+the model. It copies the historical results, records source hashes and batch
+number in `trial_origin.json`, and leaves the canonical checkpoint, root playable
+model, results, and backups untouched. The same command resumes the isolated
+trial; remove the flag to resume the regular model. Trial results, model, logs
+and backups are inside `training_checkpoint.pth.run/`; no automatic promotion.
+The results column `owner_input_version` distinguishes scalar (1) from expanded (2).
+
+The engine still produces 4,869 features and uses the same legal action mask and
+rules. After Britannia slot alignment, 1,241 scalar relative-owner fields become
+five independent owner flags (all zero for empty); other features, piece shapes,
+all hidden layers, and both output heads stay unchanged. Internal input width
+becomes 9,831; the already-masked turn and round counters are omitted internally. Initial weights are mathematically prediction-preserving (subject
+to floating-point rounding). Adam history is deliberately reset **only for
+the widened first-layer weight matrix**, since independent columns cannot
+recover distinct moments from the old scalar. All other parameters and their
+optimizer moments and steps are retained. This is an experiment, not a guarantee
+of stronger play.

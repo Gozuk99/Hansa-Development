@@ -19,6 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai.ai_model import HansaNN  # noqa: E402
+from ai.owner_input import EXPANDED, SCALAR  # noqa: E402
+from training.owner_input_trial import TRIAL_NAME, prepare_trial  # noqa: E402
 from ai.slot_alignment import activate_training_model_layout  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
@@ -220,6 +222,11 @@ def parse_args(argv=None):
         "--mixed-backup",
         type=Path,
         help="Original verified completed backup folder for the first mixed run",
+    )
+    parser.add_argument(
+        "--expanded-owner-input",
+        action="store_true",
+        help="Isolated upgrade-demonstration trial with categorical owner input; never replaces canonical model",
     )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
@@ -550,6 +557,8 @@ def _run(args):
         raise SystemExit(
             "Keep upgrade demonstration separate from other curriculum or learning experiments."
         )
+    if args.expanded_owner_input and not args.upgrade_demonstration:
+        raise SystemExit("Expanded owner input requires --upgrade-demonstration.")
     if args.mixed_positions is not None:
         try:
             return _mixed_experiment(args)
@@ -557,6 +566,36 @@ def _run(args):
             raise SystemExit(f"Cannot run mixed training: {error}") from error
     if args.mixed_backup is not None:
         raise SystemExit("--mixed-backup requires --mixed-positions.")
+    if args.expanded_owner_input:
+        if (
+            not args.upgrade_demonstration
+            or args.checkpoint.resolve() != DEFAULT_CHECKPOINT.resolve()
+            or args.playable_model is not None
+            or args.csv is not None
+            or args.iterations <= 0
+            or args.iterations % 10
+        ):
+            raise SystemExit(
+                "Expanded owner input requires --upgrade-demonstration and automatic isolated paths (positive multiple of 10 games)."
+            )
+        # Migrating large model/Adam tensors is also expensive; do not do it
+        # during the weekday pause or after the final start cutoff.
+        if schedule is not None:
+            schedule.prepare()
+        try:
+            args.checkpoint = prepare_trial(
+                DEFAULT_DIRECTORY.parent / TRIAL_NAME,
+                DEFAULT_DIRECTORY.parent / "backups",
+                protected_roots=(
+                    DEFAULT_DIRECTORY,
+                    DEFAULT_PLAYABLE_MODEL,
+                    DEFAULT_EVALUATION_SUITE,
+                    args.evaluation_suite,
+                    PRACTICE_ROOT,
+                ),
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"Cannot start expanded owner trial: {error}") from error
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
     if args.search_teaching and default_run and not args.upgrade_demonstration:
@@ -702,6 +741,11 @@ def _run(args):
         )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
+        owner_input = getattr(getattr(trainer, "model", None), "owner_input_version", SCALAR)
+        if (owner_input == EXPANDED) != args.expanded_owner_input:
+            raise SystemExit(
+                "Expanded-owner checkpoint requires --expanded-owner-input and the isolated trial path."
+            )
         focused_state = getattr(trainer, "curriculum_state", None) or {}
         if "focused_profile" in focused_state and not (
             args.focused_curriculum or args.upgrade_demonstration

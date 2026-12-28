@@ -26,6 +26,12 @@ from ai.ai_model import (
     device,
 )
 from ai.observation_encoder import ObservationEncoder
+from ai.owner_input import (
+    SCALAR,
+    EXPANDED,
+    metadata as owner_metadata,
+    validate as validate_owner_input,
+)
 from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
@@ -7616,6 +7622,7 @@ class SelfPlayTrainer:
             "model_layout_version": getattr(
                 self.model, "model_layout_version", LEGACY_MODEL_LAYOUT_VERSION
             ),
+            **owner_metadata(getattr(self.model, "owner_input_version", SCALAR)),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "training_progress": training_progress,
             "training_config": asdict(self.config),
@@ -7707,7 +7714,8 @@ class SelfPlayTrainer:
                 config_values.pop(legacy_key, None)
             config_values["tier_rosters"] = TierRosterConfig.from_serialized(serialized_rosters)
         config = TrainingConfig(**config_values)
-        trainer = cls(config=config)
+        owner_version = validate_owner_input(checkpoint, "Training checkpoint")
+        trainer = cls(model=HansaNN(owner_input_version=owner_version), config=config)
         trainer.model._load_checkpoint_state(checkpoint, "Training checkpoint")
         activate_training_model_layout(trainer.model)
         optimizer_state = checkpoint["optimizer_state_dict"]
@@ -7723,6 +7731,24 @@ class SelfPlayTrainer:
             )
         else:
             trainer.optimizer.load_state_dict(optimizer_state)
+        if owner_version == EXPANDED:
+            # Adam loads tensors without checking parameter shapes. Reject a
+            # stale scalar state before the first training step can fail.
+            for group in trainer.optimizer.param_groups:
+                for parameter in group["params"]:
+                    moments = trainer.optimizer.state.get(parameter)
+                    if not moments:
+                        continue
+                    for name in (
+                        "exp_avg",
+                        "exp_avg_sq",
+                        *(("max_exp_avg_sq",) if group.get("amsgrad") else ()),
+                    ):
+                        value = moments.get(name)
+                        if not isinstance(value, torch.Tensor) or value.shape != parameter.shape:
+                            raise ValueError(
+                                f"Expanded-owner checkpoint has incompatible Adam {name} shape"
+                            )
         trainer.optimizer.param_groups[0]["lr"] = config.learning_rate
         if len(trainer.optimizer.param_groups) > 1:
             trainer.optimizer.param_groups[1]["lr"] = (
@@ -7765,6 +7791,20 @@ class SelfPlayTrainer:
         trainer.model.migrated_observation_schema = migrated_observation_schema
         trainer.model.eval()
         return trainer
+
+    def expand_owner_input(self):
+        """Reset Adam only for the widened matrix; retain all unaffected histories."""
+        before = self.optimizer.state_dict()
+        index = next(
+            i
+            for i, parameter in enumerate(self._q_and_trunk_parameters)
+            if parameter is self.model.layer1.weight
+        )
+        parameter_id = before["param_groups"][0]["params"][index]
+        self.model.expand_owner_input()
+        before["state"].pop(parameter_id, None)
+        self.optimizer = self._build_optimizer()
+        self.optimizer.load_state_dict(before)
 
     def _load_q_only_optimizer_state(self, legacy_state):
         """Preserve mature trunk/Q Adam state while initializing the new head."""
