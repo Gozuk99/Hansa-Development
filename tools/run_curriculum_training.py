@@ -292,11 +292,11 @@ def parse_args(argv=None):
     parser.add_argument(
         "--search-teaching",
         nargs="?",
-        const=100,
+        const=200,
         default=0,
         type=int,
         metavar="POSITIONS",
-        help="EXPERIMENT: bounded same-turn search lessons after each batch (100 by default, off unless enabled)",
+        help="EXPERIMENT: bounded same-turn search lessons after each batch (200 by default, off unless enabled)",
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
@@ -510,8 +510,8 @@ def _mixed_experiment(args):
 def main(argv=None):
     args = parse_args(argv)
     stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
-    if not 0 <= args.search_teaching <= 100:
-        raise SystemExit("--search-teaching must be between 0 and 100 positions.")
+    if not 0 <= args.search_teaching <= 200:
+        raise SystemExit("--search-teaching must be between 0 and 200 positions.")
     if args.search_teaching and any(
         (
             args.mixed_positions,

@@ -307,6 +307,45 @@ class SearchTeacherTests(unittest.TestCase):
         self.assertTrue(torch.equal(torch_rng, torch.random.get_rng_state()))
         self.assertEqual(own_rng, runner.trainer.rng.getstate())
 
+    def test_two_hundred_positions_obey_budget_and_rotate(self):
+        runner = self.runner(FixedPolicy())
+        model = runner.trainer.model
+        before = deepcopy(model.state_dict())
+        adam = deepcopy(runner.trainer.optimizer.state_dict())
+        self.assertEqual(teacher.BATCH_SECONDS, 180.0)
+        for batch in (2, 3):
+            with self.subTest(batch=batch):
+                runner.batch_number = batch
+                now = 0.0
+
+                def generate(*args, **kwargs):
+                    nonlocal now
+                    now += 2.0
+                    return object()
+
+                with (
+                    patch.object(teacher, "perf_counter", side_effect=lambda: now),
+                    patch.object(teacher, "generated_position", side_effect=generate) as generated,
+                    patch.object(
+                        teacher, "find_preference", return_value=teacher.LessonResult("unconfirmed")
+                    ),
+                    patch.object(teacher, "optimize_preferences") as optimize,
+                ):
+                    receipt = teacher.teach_batch(runner, 200)
+                    self.assertEqual(receipt["positions"], 200)
+                    self.assertEqual(receipt["attempted"], 85)
+                    self.assertEqual(receipt["statuses"]["budget_skipped"], 115)
+                    self.assertEqual(sum(receipt["statuses"].values()), 200)
+                    self.assertEqual(receipt["seconds"], 170.0)
+                    self.assertFalse(receipt["updated"])
+                    self.assertEqual(
+                        [call.args[0] for call in generated.call_args_list],
+                        [(index + batch * 7) % 36 for index in range(85)],
+                    )
+                    optimize.assert_not_called()
+        self.assert_state_equal(before, model.state_dict())
+        self.assert_state_equal(adam, runner.trainer.optimizer.state_dict())
+
     def test_failed_optimizer_and_regressed_pair_roll_back_exactly(self):
         for failure in ("exception", "regressed"):
             with self.subTest(failure=failure):
