@@ -39,7 +39,9 @@ MAX_GAMES = 20
 MAX_IN_MEMORY_EXAMPLES = 2_000
 
 
-def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_example=None):
+def _verified_decisions(
+    text, parsed, record, tiles, *, humans=(), capture_example=None, check_budget=None
+):
     timing = (
         record.favour_action_timing_version
         if capture_example is None
@@ -80,6 +82,8 @@ def _verified_decisions(text, parsed, record, tiles, *, humans=(), capture_examp
     selected_seats = set(humans) & portable_outcome[1]
     decisions = []
     for index in record.action_trace:
+        if check_budget is not None:
+            check_budget()
         if is_recorded_green_city_skip(game, index):
             # The desktop-only Skip has no corresponding model training choice.
             apply_recorded_action(game, index)
@@ -138,7 +142,9 @@ def _verified_inputs(paths, root, additional_suites):
     return records
 
 
-def verified_archive_examples(paths, *, root=PRACTICE_ROOT, additional_suites=()):
+def verified_archive_examples(
+    paths, *, root=PRACTICE_ROOT, additional_suites=(), eligible_actions=None, check_budget=None
+):
     """Return examples by verified archive ID, only after the entire selection passes."""
     records = _verified_inputs(paths, root, additional_suites)
     from ai.observation_encoder import ObservationEncoder
@@ -149,7 +155,7 @@ def verified_archive_examples(paths, *, root=PRACTICE_ROOT, additional_suites=()
 
     def capture(game, index):
         nonlocal captured
-        example = archive_example(game, index, encoder=encoder)
+        example = archive_example(game, index, encoder=encoder, eligible_actions=eligible_actions)
         if example is not None:
             captured += 1
             if captured > MAX_IN_MEMORY_EXAMPLES:
@@ -159,7 +165,13 @@ def verified_archive_examples(paths, *, root=PRACTICE_ROOT, additional_suites=()
     return {
         identity: tuple(
             _verified_decisions(
-                text, parsed, record, tiles, humans=humans, capture_example=capture
+                text,
+                parsed,
+                record,
+                tiles,
+                humans=humans,
+                capture_example=capture,
+                check_budget=check_budget,
             )[0]
         )
         for identity, (text, parsed, record, humans, tiles) in records.items()

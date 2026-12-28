@@ -298,6 +298,11 @@ def parse_args(argv=None):
         metavar="POSITIONS",
         help="EXPERIMENT: bounded strategic search lessons after each batch (200 by default, off unless enabled)",
     )
+    parser.add_argument(
+        "--human-teaching",
+        action="store_true",
+        help="Teach a bounded sample of verified human winning choices after each upgrade-demonstration batch",
+    )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
 
@@ -510,6 +515,8 @@ def _mixed_experiment(args):
 def main(argv=None):
     args = parse_args(argv)
     stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
+    if args.human_teaching and not args.upgrade_demonstration:
+        raise SystemExit("Human teaching requires --upgrade-demonstration.")
     if not 0 <= args.search_teaching <= 200:
         raise SystemExit("--search-teaching must be between 0 and 200 positions.")
     if args.search_teaching and any(
@@ -830,6 +837,10 @@ def main(argv=None):
             from experiments.search_teacher import teach_batch
 
             runner.search_teaching_callback = lambda: teach_batch(runner, args.search_teaching)
+        if args.human_teaching:
+            from experiments.human_teacher import teach_batch as teach_human_batch
+
+            runner.human_teaching_callback = lambda: teach_human_batch(runner)
         runner.run()
         if runner.stopped_after_evaluation:
             report(

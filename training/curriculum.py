@@ -1151,6 +1151,9 @@ class CurriculumRunner:
         summary = getattr(self, "search_teaching_summary", None)
         if summary is not None and summary["batch_number"] == self.batch_number:
             state["search_teaching"] = summary
+        summary = getattr(self, "human_teaching_summary", None)
+        if summary is not None and summary["batch_number"] == self.batch_number:
+            state["human_teaching"] = summary
         return state
 
     def _generate_state(self, stage, seed, directory, *, map_num=None, player_count=None):
@@ -2347,6 +2350,10 @@ class CurriculumRunner:
                 self.search_teaching_summary = None
                 if teacher is not None:
                     self.search_teaching_summary = teacher()
+                human_teacher = getattr(self, "human_teaching_callback", None)
+                self.human_teaching_summary = None
+                if human_teacher is not None:
+                    self.human_teaching_summary = human_teacher()
                 (
                     evaluation_rows,
                     evaluation_trajectories,
@@ -2379,7 +2386,10 @@ class CurriculumRunner:
                     source_paths,
                     curriculum_state=state,
                 )
-                if self.search_teaching_summary and self.search_teaching_summary.get("updated"):
+                if any(
+                    summary and summary.get("updated")
+                    for summary in (self.search_teaching_summary, self.human_teaching_summary)
+                ):
                     self.trainer.model.save_model(self.playable_model_path)
                 backup = self._create_rolling_backup(completed_batch=True)
                 self._report(f"Saved final batch progress and evaluation result ({backup.name})")
