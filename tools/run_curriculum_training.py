@@ -519,7 +519,6 @@ def main(argv=None):
             args.learn_opening_placement,
             args.learn_avoidable_move_undos,
             args.opening_upgrade_bonus,
-            args.full_income_square_green_city,
         )
     ):
         raise SystemExit("Keep search teaching separate from other experimental learning modes.")
@@ -798,7 +797,6 @@ def main(argv=None):
 
     if args.search_teaching and any(
         (
-            trainer.config.full_income_square_green_city,
             trainer.config.learn_avoidable_move_undos,
             trainer.config.opening_placement_preference,
         )

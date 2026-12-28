@@ -14,8 +14,10 @@ from experiments import search_teacher as teacher
 from experiments.save_search import _HansaBatchAdapter
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import move_workflow_exploration_categories
-from game.action_schema import ACTION_SPACE_SIZE
-from game.structured_actions import IncomeInteraction
+from game.action_schema import ACTION_SPACE_SIZE, GREEN_CITY_SLOT_START, CITY
+from game.game_runner import create_headless_game
+from game.invariants import validate_game
+from game.structured_actions import IncomeInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from training.near_term_win import generate_near_term_win
 
@@ -47,7 +49,7 @@ class SearchTeacherTests(unittest.TestCase):
         trainer = SimpleNamespace(
             model=model,
             optimizer=optimizer,
-            config=SimpleNamespace(decision_batch_size=16),
+            config=SimpleNamespace(decision_batch_size=16, full_income_square_green_city=False),
             progress=SimpleNamespace(completed_games=500, training_updates=40),
             rng=random.Random(123),
             _clip_q_gradients=lambda: torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0),
@@ -128,11 +130,121 @@ class SearchTeacherTests(unittest.TestCase):
         pickup, placement = move_workflow_exploration_categories(board, state.legal)
         self.assertTrue(pickup)
         self.assertTrue(placement)
-        filtered = teacher._scaffold_state(board, state, capacity, False)
+        state_under_policy = teacher._policy_state(board, state, True)
+        self.assertEqual(state_under_policy, state)
+        filtered = teacher._scaffold_state(board, state_under_policy, capacity, False)
         self.assertEqual(set(filtered.legal), {a for group in pickup for a in group})
         self.assertEqual(filtered.mask, state.mask)  # no rule-mask mutation
         self.assertEqual(teacher._scaffold_state(board, state, capacity, True), state)
         self.assertEqual(teacher._scaffold_state(board, state, 1, False), state)
+
+    def test_full_income_and_square_green_policy_keep_original_engine_mask(self):
+        board = create_headless_game(2, 3, seed=124)
+        player = board.current_player
+        player.general_stock_squares = 2
+        player.general_stock_circles = 1
+        adapter = _HansaBatchAdapter(
+            torch,
+            FixedPolicy().eval(),
+            ObservationEncoder(),
+            DEFAULT_ACTION_CODEC,
+            TurnPhase.ACTIONS,
+            4,
+        )
+        state = adapter.decision(board)
+        partial = DEFAULT_ACTION_CODEC.encode(IncomeInteraction(0))
+        full = DEFAULT_ACTION_CODEC.encode(IncomeInteraction(1))
+        self.assertIn(partial, state.legal)
+        self.assertIn(full, state.legal)
+        filtered = teacher._policy_state(board, state, True)
+        self.assertNotIn(partial, filtered.legal)
+        self.assertIn(full, filtered.legal)
+        self.assertEqual(filtered.mask, state.mask)
+        self.assertEqual(teacher._policy_state(board, state, False), state)
+
+        board.waiting_for_bm_green_city = True
+        player.personal_supply_squares = player.personal_supply_circles = 1
+        state = adapter.decision(board)
+        square, circle = CITY.start + GREEN_CITY_SLOT_START, CITY.start + GREEN_CITY_SLOT_START + 1
+        self.assertIn(square, state.legal)
+        self.assertIn(circle, state.legal)
+        filtered = teacher._policy_state(board, state, True)
+        self.assertIn(square, filtered.legal)
+        self.assertNotIn(circle, filtered.legal)
+        self.assertEqual(filtered.mask, state.mask)
+        player.personal_supply_squares = 0
+        state = adapter.decision(board)
+        self.assertTrue(state.legal)
+        self.assertIsNone(teacher._policy_state(board, state, True))
+        self.assertEqual(teacher._policy_state(board, state, False), state)
+
+    def test_merchant_only_green_decline_in_actual_rollout(self):
+        board = create_headless_game(2, 3, seed=124)
+        player = board.current_player
+        player.perform_upgrade("Privilege")
+        route = next(
+            r for r in board.selected_map.routes if r.has_permanent_bm_type == "ClaimGreenCity"
+        )
+        for post in route.posts:
+            shape = post.required_shape or "square"
+            attr = "personal_supply_circles" if shape == "circle" else "personal_supply_squares"
+            setattr(player, attr, getattr(player, attr) - 1)
+            post.owner, post.owner_piece_shape = player, shape
+        player.general_stock_squares += player.personal_supply_squares
+        player.personal_supply_squares = 0
+        board.check_for_game_end()
+        validate_game(board)
+        claim = DEFAULT_ACTION_CODEC.encode(
+            RouteInteraction(board.selected_map.routes.index(route), 2)
+        )
+        adapter = _HansaBatchAdapter(
+            torch,
+            FixedPolicy().eval(),
+            ObservationEncoder(),
+            DEFAULT_ACTION_CODEC,
+            TurnPhase.ACTIONS,
+            4,
+        )
+        from experiments.save_search import _validate_snapshot
+        from time import perf_counter
+
+        self.assertIn(claim, adapter.decision(board).legal)
+        green_requests = []
+        original_evaluate = adapter.evaluate
+
+        def capture(requests):
+            green_requests.extend(b.green_city_bonus_active for b, _ in requests)
+            return original_evaluate(requests)
+
+        with patch.object(adapter, "evaluate", side_effect=capture):
+            outcomes, interactions = teacher._rollouts(
+                board,
+                adapter,
+                _validate_snapshot(board),
+                [claim],
+                124,
+                perf_counter() + 5,
+                100,
+                greedy=True,
+                full_income_square_green_city=True,
+            )
+            self.assertIsNotNone(outcomes[0])
+            self.assertGreaterEqual(interactions, 2)
+            self.assertTrue(green_requests)
+            self.assertFalse(any(green_requests))
+        self.assertEqual(board.turn_phase, TurnPhase.ACTIONS)
+
+    def test_saved_income_policy_flag_forwarded_to_every_search(self):
+        runner = self.runner(FixedPolicy())
+        runner.trainer.config.full_income_square_green_city = True
+        with (
+            patch.object(teacher, "generated_position", return_value=object()),
+            patch.object(
+                teacher, "find_preference", return_value=teacher.LessonResult("unconfirmed")
+            ) as find,
+        ):
+            teacher.teach_batch(runner, 1)
+        self.assertTrue(find.call_args.kwargs["full_income_square_green_city"])
 
     def test_candidate_tradeoffs_and_losses_rejected(self):
         base = teacher.TurnOutcome(10, 1, (1, 3, 2, 0, 1), False, False, 2, ("SwapOffice",))
