@@ -354,6 +354,22 @@ class BaseHTNExportTests(unittest.TestCase):
         self.assertEqual(_move_item(("A", "B"), ("B", "A")), "M A<>B")
         with self.assertRaisesRegex(HTNError, "returning a piece"):
             _move_item(("A",), ("A",))
+        self.assertEqual(_move_item(("A", "B"), ("A", "C"), omit_paid_returns=True), "M B>C")
+        self.assertEqual(
+            _move_item(("A", "B", "C"), ("B", "A", "C"), omit_paid_returns=True),
+            "M A<>B",
+        )
+        self.assertEqual(
+            _move_item(("A", "B"), ("A", "C"), interleaved=True, omit_paid_returns=True),
+            "M B>C",
+        )
+        # The normalization is for paid Move only, not the free marker call.
+        with self.assertRaisesRegex(HTNError, "returning a piece"):
+            _move_item(("A", "B"), ("A", "C"))
+        with self.assertRaisesRegex(HTNError, "every piece returned"):
+            _move_item(("A", "B"), ("A", "B"), omit_paid_returns=True)
+        with self.assertRaisesRegex(HTNError, "pickup and destination posts overlap"):
+            _move_item(("A", "B", "C"), ("C", "B", "D"), interleaved=True, omit_paid_returns=True)
 
     def test_completed_east_cli_writes_verified_htn(self):
         record, game = play_supported_match(2)

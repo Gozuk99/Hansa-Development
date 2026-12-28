@@ -8,6 +8,8 @@ from game.action_schema import action_schema_metadata
 from game.game_info import Game
 from game.game_runner import ReplayRecord, run_game
 from map_data.map_attributes import Map
+from notation.htn import HTNError, parse
+from notation.replay import replay
 from run_headless_game import main
 
 
@@ -52,10 +54,35 @@ class CompleteGameTests(unittest.TestCase):
                     self.assertIn(f"did not finish within {limit} actions", error.getvalue())
                     self.assertNotIn("Final scores:", output.getvalue())
 
+    def test_headless_cli_exports_the_previous_mixed_return_failure(self):
+        from tests.htn_fixtures import rules_of
+
+        args = ["run_headless_game.py", "--map", "1", "--players", "3", "--seed", "126"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            reference = run_game(map_num=1, num_players=3, seed=126)
+        with (
+            patch("sys.argv", [*args, "--export-htn", "unused.htn"]),
+            patch("run_headless_game.write_htn") as write_htn,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            main()
+        self.assertIn("Terminal reason: game_end", output.getvalue())
+        self.assertIn(f"Final scores: {reference.final_scores}", output.getvalue())
+        self.assertEqual(error.getvalue(), "")
+        write_htn.assert_called_once()
+        imported = replay(parse(write_htn.call_args.args[1]), **rules_of(reference)).game
+        self.assertTrue(imported.game_end)
+        self.assertEqual(tuple(p.final_score for p in imported.players), reference.final_scores)
+
     def test_headless_cli_reports_completed_game_when_htn_cannot_export(self):
         args = ["run_headless_game.py", "--map", "1", "--players", "3", "--seed", "126"]
         with (
             patch("sys.argv", [*args, "--export-htn", "unused.htn"]),
+            patch(
+                "run_headless_game.export_base_game",
+                side_effect=HTNError("Unsupported Move: every piece returned to its original post"),
+            ),
             patch("run_headless_game.write_htn") as write_htn,
             contextlib.redirect_stdout(io.StringIO()) as output,
             contextlib.redirect_stderr(io.StringIO()) as error,
@@ -66,7 +93,7 @@ class CompleteGameTests(unittest.TestCase):
         self.assertIn("Terminal reason: game_end", output.getvalue())
         self.assertIn("Final scores:", output.getvalue())
         self.assertIn("HTN export failed:", error.getvalue())
-        self.assertIn("returning a piece to its original post", error.getvalue())
+        self.assertIn("every piece returned to its original post", error.getvalue())
         write_htn.assert_not_called()
 
     def test_replay_preserves_optional_setup(self):
