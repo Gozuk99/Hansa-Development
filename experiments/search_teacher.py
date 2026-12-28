@@ -22,6 +22,7 @@ from game.action_groups import (
     post_contexts_by_slot,
     unmasked_action_groups,
 )
+from game.invariants import validate_game
 from game.structured_actions import PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import PRIVILEGE_COLORS
@@ -33,6 +34,7 @@ from training.balanced_state_generator import (
 )
 from training.targeted_state_generator import StateGenerationError
 from training.self_play import (
+    apply_full_income_square_green_city_policy,
     legal_normal_move_pickup_post_slots,
     training_move_scaffold_action_families,
 )
@@ -172,8 +174,27 @@ def _scaffold_state(board, state, capacity, placed):
     )
 
 
+def _policy_state(board, state, full_income_square_green_city):
+    """Filter only model choices; retain the engine mask and observation."""
+    if not full_income_square_green_city:
+        return state
+    mask = torch.tensor(state.mask, dtype=torch.bool)
+    if apply_full_income_square_green_city_policy(board, mask):
+        return None  # normal training declines a merchant-only green office
+    return replace(state, legal=tuple(a for a in state.legal if bool(mask[a])))
+
+
 def _rollouts(
-    game, adapter, marker_knowledge, actions, seed, deadline, max_interactions, *, greedy=False
+    game,
+    adapter,
+    marker_knowledge,
+    actions,
+    seed,
+    deadline,
+    max_interactions,
+    *,
+    greedy=False,
+    full_income_square_green_city=False,
 ):
     """Paired independent worlds, batching simultaneous inference requests.
 
@@ -196,7 +217,10 @@ def _rollouts(
             board, rng, action, count, capacity, placed = jobs[index]
             if perf_counter() >= deadline or count >= max_interactions:
                 continue
-            state = _scaffold_state(board, adapter.decision(board), capacity, placed)
+            state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+            if state is None:
+                continue  # no selected action may target a forced decline
+            state = _scaffold_state(board, state, capacity, placed)
             if not state.legal or action not in state.legal:
                 continue
             if board.turn_phase is TurnPhase.ACTIONS:
@@ -213,7 +237,26 @@ def _rollouts(
             if board.game_end or board.turn_number > starting_turn:
                 outcomes[index] = _outcome(board, root)
                 continue
-            state = _scaffold_state(board, adapter.decision(board), capacity, placed)
+            state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+            while state is None:
+                if perf_counter() >= deadline or jobs[index][3] >= max_interactions:
+                    break
+                board.decline_green_city_bonus()
+                validate_game(board)
+                jobs[index][3] += 1
+                interactions += 1
+                if board.game_end or board.turn_number > starting_turn:
+                    outcomes[index] = _outcome(board, root)
+                    break
+                state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+            if (
+                state is None
+                or outcomes[index] is not None
+                or jobs[index][3] >= max_interactions
+                or perf_counter() >= deadline
+            ):
+                continue
+            state = _scaffold_state(board, state, capacity, placed)
             if not state.legal:
                 continue
             next_pending.append(index)
@@ -241,7 +284,15 @@ def _rollouts(
 
 
 def find_preference(
-    game, model, *, seed, candidates=4, confirmation_pairs=3, max_seconds=5.0, max_interactions=100
+    game,
+    model,
+    *,
+    seed,
+    candidates=4,
+    confirmation_pairs=3,
+    max_seconds=5.0,
+    max_interactions=100,
+    full_income_square_green_city=False,
 ):
     """Return a preference only when all fresh paired confirmations agree."""
     if model.training:
@@ -263,8 +314,8 @@ def find_preference(
     adapter = _HansaBatchAdapter(
         torch, model, encoder, DEFAULT_ACTION_CODEC, TurnPhase.ACTIONS, candidates
     )
-    state = adapter.decision(game)
-    if not state.legal:
+    state = _policy_state(game, adapter.decision(game), full_income_square_green_city)
+    if state is None or not state.legal:
         return LessonResult("no_choice")
     observation = encoder.get_game_state(game, game.active_player).detach().cpu()
     values = adapter.evaluate([(game, state)])[0]
@@ -298,7 +349,14 @@ def find_preference(
         remaining.remove(choice)
     actions = [_first_action(group) for group in selected]
     results, interactions = _rollouts(
-        game, adapter, marker_knowledge, actions, rng.getrandbits(64), deadline, max_interactions
+        game,
+        adapter,
+        marker_knowledge,
+        actions,
+        rng.getrandbits(64),
+        deadline,
+        max_interactions,
+        full_income_square_green_city=full_income_square_green_city,
     )
     baseline = results[0]
     if baseline is None:
@@ -323,6 +381,7 @@ def find_preference(
             deadline,
             max_interactions,
             greedy=confirmation == 0,
+            full_income_square_green_city=full_income_square_green_city,
         )
         interactions += used
         if any(r is None for r in results):
@@ -472,7 +531,13 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
                 statuses["generation_budget"] += 1
                 continue
             try:
-                result = find_preference(board, model, seed=seed, max_seconds=remaining)
+                result = find_preference(
+                    board,
+                    model,
+                    seed=seed,
+                    max_seconds=remaining,
+                    full_income_square_green_city=runner.trainer.config.full_income_square_green_city,
+                )
             except Exception as error:
                 statuses["search_failed"] += 1
                 runner._report(f"Search teaching skipped position: {error}")

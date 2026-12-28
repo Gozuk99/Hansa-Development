@@ -56,6 +56,23 @@ class FocusedCurriculumCLITests(unittest.TestCase):
         ]
         self.first = [*self.args, "--focused-backup", str(self.source)]
 
+    def test_upgrade_search_teacher_accepts_saved_income_green_policy(self):
+        argv = [
+            "--checkpoint",
+            str(self.checkpoint),
+            "--iterations",
+            "10",
+            "--upgrade-demonstration",
+            "--search-teaching",
+        ]
+        with patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as upgrade:
+            upgrade.return_value.run.side_effect = RuntimeError("stop before games")
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(argv)
+            self.assertTrue(upgrade.call_args.args[0].config.full_income_square_green_city)
+            self.assertTrue(callable(upgrade.return_value.search_teaching_callback))
+            self.loader.assert_called_once_with(self.checkpoint)
+
     def test_first_opt_in_verifies_copy_and_retains_checkpoint_policy(self):
         with self.assertRaisesRegex(SystemExit, "--focused-backup"):
             cli.main(self.args)
