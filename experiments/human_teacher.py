@@ -1,6 +1,7 @@
 """Bounded, opt-in human-winner lessons from the permanent played-game archive."""
 
 from collections import Counter
+from itertools import chain
 from copy import deepcopy
 import math
 import json
@@ -14,6 +15,8 @@ from experiments.search_teacher import Preference, optimize_preferences, prefere
 from game.action_groups import ai_swap_office_indices
 from game.turn_state import TurnPhase
 from tools.audit_played_archive import verified_archive_examples
+from notation.exact_archive import history_key, read_exact_archive
+from notation.played_archive import read_played_archive
 from training.practice_positions import PRACTICE_ROOT
 from training.self_play import apply_full_income_square_green_city_policy
 
@@ -51,7 +54,7 @@ def sample_archives(root, rng, *, check_budget=lambda: None):
             folder = root / f"map{board}" / f"{players}p"
             if any(path.is_symlink() for path in (folder, *folder.parents)):
                 continue
-            for path in folder.glob("*.htn"):
+            for path in chain(folder.glob("*.htn"), folder.glob("*.exact")):
                 check_budget()
                 if not path.is_symlink():
                     paths.append(path)
@@ -84,6 +87,7 @@ def teach_batch(runner, *, root=PRACTICE_ROOT, max_seconds=BATCH_SECONDS):
     statuses = Counter()
     preferences = []
     games = []
+    history_keys = set()
     rng = random.Random(runner.config.seed + runner.batch_number * 91_003)
     trainer = runner.trainer
     model = trainer.model
@@ -121,7 +125,7 @@ def teach_batch(runner, *, root=PRACTICE_ROOT, max_seconds=BATCH_SECONDS):
         for path in paths:
             try:
                 budget()
-                sidecar = path.with_suffix(".json")
+                sidecar = path if path.suffix == ".exact" else path.with_suffix(".json")
                 if sidecar.is_symlink() or any(
                     item.stat().st_size > MAX_FILE_BYTES for item in (path, sidecar)
                 ):
@@ -130,8 +134,19 @@ def teach_batch(runner, *, root=PRACTICE_ROOT, max_seconds=BATCH_SECONDS):
                     raw = source.read(MAX_FILE_BYTES + 1)
                 if len(raw) > MAX_FILE_BYTES:
                     raise ValueError("Archive exceeds the teaching file budget")
-                if len(json.loads(raw).get("action_trace", ())) > MAX_INTERACTIONS:
+                data = json.loads(raw)
+                if path.suffix == ".exact":
+                    data = data["payload"]["recording"]
+                if len(data.get("action_trace", ())) > MAX_INTERACTIONS:
                     raise ValueError("Archive exceeds the teaching interaction budget")
+                provenance = (
+                    read_exact_archive(path, root)
+                    if path.suffix == ".exact"
+                    else read_played_archive(path, root)
+                )
+                key = history_key(provenance[3], provenance[5])
+                if key in history_keys:
+                    raise ValueError("Duplicate exact game history")
                 records = verified_archive_examples(
                     [path],
                     root=root,
@@ -143,6 +158,7 @@ def teach_batch(runner, *, root=PRACTICE_ROOT, max_seconds=BATCH_SECONDS):
                 if identity in games:
                     raise ValueError("Duplicate archive")
                 games.append(identity)
+                history_keys.add(key)
                 game_preferences = []
                 for example in sample_decisions(examples, rng):
                     budget()
