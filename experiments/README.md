@@ -41,6 +41,21 @@ policy pairs. Failed, censored, unsupported or inconclusive comparisons do not
 teach either a reward or a penalty. Nonterminal superiority is a conservative
 same-turn heuristic, not proof of better long-term gameplay.
 
+Up to 10% of the requested positions (20 of 200) are eligible for a
+longer comparison, rotating the randomly selected slots each batch. Existing
+same-turn improvements still take precedence. If none exists, one candidate
+that genuinely gains an upgrade, office, marker or prestige while giving an
+opponent actual VP and worsening projected score or margin may be considered.
+The same three fresh paired confirmations must all reproduce the investment
+and demonstrate a sole win or higher projected score AND better margin after
+the current turn, intervening opponents' turns, and the original actor's
+next complete turn. No game-end loss, missing outcome, or speculative
+investment qualifies. All original resource guards remain: a useful merchant
+office or prestige claim that consumes a scarce merchant can still be rejected.
+The same five-second position limit, branch interaction limit, batch deadline
+and learning reserve apply. Reports separate accepted same-turn and longer
+trade-off lessons and incomplete/unconfirmed longer comparisons.
+
 Only confirmed better-vs-baseline pairs teach the existing Q head with a
 group-average relative-ranking loss. There are no fabricated rewards, modified
 terminal targets, or changes to the shadow policy head. At most one optimizer

@@ -268,6 +268,290 @@ class SearchTeacherTests(unittest.TestCase):
             teacher._clear_improvement(stronger, replace(base, terminal=True, won=True))
         )
 
+    def test_real_upgrade_with_equal_scores_is_already_an_improvement(self):
+        from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+        demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
+        board = demo.start_game
+        for action in demo.action_trace[:-1]:
+            board.apply_ai_action(action)
+        root = demo.actor_index
+        before = teacher._outcome(board, root)
+        board.apply_ai_action(demo.action_trace[-1])
+        validate_game(board)
+        after = teacher._outcome(board, root)
+        self.assertEqual((before.score, before.margin), (after.score, after.margin))
+        self.assertGreater(after.upgrades[0], before.upgrades[0])
+        self.assertTrue(teacher._clear_improvement(after, before))
+
+    def test_real_upgrade_giving_opponent_vp_is_a_tradeoff_candidate(self):
+        from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+        demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
+        board = demo.start_game
+        for action in demo.action_trace[:-1]:
+            board.apply_ai_action(action)
+        root = demo.actor_index
+        route = board.selected_map.routes[demo.route_slot]
+        city = next(c for c in route.cities if "Actions" in c.upgrade_city_type)
+        opponent = board.players[(root + 1) % len(board.players)]
+        office = city.offices[0]
+        self.assertIsNone(office.controller)
+        stock = "general_stock_circles" if office.shape == "circle" else "general_stock_squares"
+        self.assertGreater(getattr(opponent, stock), 0)
+        setattr(opponent, stock, getattr(opponent, stock) - 1)
+        office.controller = opponent
+        office.color = opponent.color
+        office.owner_piece_shape = office.shape
+        city.get_controller()
+        board.mark_observation_structure_changed()
+        validate_game(board)
+        before = teacher._outcome(board, root)
+        board.apply_ai_action(demo.action_trace[-1])
+        validate_game(board)
+        after = teacher._outcome(board, root)
+        self.assertGreater(after.upgrades[0], before.upgrades[0])
+        self.assertEqual(sum(after.opponent_vp), sum(before.opponent_vp) + 1)
+        self.assertEqual(after.score, before.score)
+        self.assertLess(after.margin, before.margin)
+        self.assertTrue(teacher._strategic_tradeoff(after, before))
+        self.assertFalse(teacher._clear_improvement(after, before))
+
+    def test_real_tradeoff_payoff_reaches_optimizer(self):
+        """Real legal engine paths; a scripted test policy isolates the investment."""
+        from training.upgrade_demonstrations import generate_upgrade_demonstration
+
+        demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
+        board = demo.start_game
+        for action in demo.action_trace[:-1]:
+            board.apply_ai_action(action)
+        root = demo.actor_index
+        city = next(
+            c
+            for c in board.selected_map.routes[demo.route_slot].cities
+            if "Actions" in c.upgrade_city_type
+        )
+        opponent = board.players[(root + 1) % len(board.players)]
+        office = city.offices[0]
+        stock = "general_stock_circles" if office.shape == "circle" else "general_stock_squares"
+        setattr(opponent, stock, getattr(opponent, stock) - 1)
+        office.controller = opponent
+        office.color = opponent.color
+        office.owner_piece_shape = office.shape
+        city.get_controller()
+        # Three other complete routes let a player with early Actions claim
+        # three offices next turn, rather than spending that turn on the upgrade.
+        extra = (2, 6, 27)
+        player = board.current_player
+        for slot in extra:
+            for post in board.selected_map.routes[slot].posts:
+                stock = (
+                    "personal_supply_squares"
+                    if player.personal_supply_squares
+                    else "general_stock_squares"
+                )
+                setattr(player, stock, getattr(player, stock) - 1)
+                post.owner = player
+                post.owner_piece_shape = "square"
+        board.mark_observation_structure_changed()
+        validate_game(board)
+
+        claim = demo.action_trace[-1]
+        baseline = DEFAULT_ACTION_CODEC.encode(
+            next(a for a in board.get_legal_actions() if isinstance(a, IncomeInteraction))
+        )
+        model = FixedPolicy(baseline, claim).eval()
+        runner = self.runner(model)
+        original = (board.projected_scores(), board.ai_action_mask(), board.rng.getstate())
+        original_rank = teacher._ranked_groups
+        original_rollouts = teacher._rollouts
+        origin_turn = board.turn_number
+        longer = []
+
+        def scripted_rank(current, state, values):
+            groups = original_rank(current, state, values)
+            if current is board:
+                return groups[:2]  # baseline Income and the Actions claim
+            chosen = None
+            legal = tuple(group[0] for group in groups)
+            if current.turn_phase is TurnPhase.ACTIONS:
+                if current.active_player == root:
+                    if current.turn_number == origin_turn:
+                        if baseline in state.legal:
+                            chosen = baseline
+                    elif claim in state.legal:
+                        chosen = claim
+                    else:
+                        chosen = next(
+                            (
+                                a
+                                for a in legal
+                                if isinstance(DEFAULT_ACTION_CODEC.decode(a), RouteInteraction)
+                                and DEFAULT_ACTION_CODEC.decode(a).route_slot in extra
+                                and DEFAULT_ACTION_CODEC.decode(a).interaction_slot in (1, 2)
+                            ),
+                            None,
+                        )
+                else:
+                    chosen = next(
+                        (
+                            a
+                            for a in legal
+                            if isinstance(DEFAULT_ACTION_CODEC.decode(a), IncomeInteraction)
+                        ),
+                        None,
+                    )
+            if chosen is not None:
+                return [next(group for group in groups if chosen in group)]
+            return groups[:1]
+
+        def capture(*args, **kwargs):
+            outcomes, count = original_rollouts(*args, **kwargs)
+            if kwargs.get("next_turn"):
+                longer.append(outcomes)
+            return outcomes, count
+
+        before = float((model.bias[claim] - model.bias[baseline]).detach())
+        with (
+            patch.object(teacher, "generated_position", return_value=board),
+            patch.object(teacher, "_ranked_groups", side_effect=scripted_rank),
+            patch.object(teacher, "_rollouts", side_effect=capture),
+        ):
+            receipt = teacher.teach_batch(runner, 10)
+        self.assertEqual(receipt["tradeoff_slots"], 1)
+        self.assertEqual(receipt["accepted_types"], {"tradeoff": 1})
+        self.assertEqual(receipt["statuses"], {"accepted": 1, "no_improvement": 9})
+        self.assertEqual(receipt["q_margin_improved"], 1)
+        self.assertTrue(receipt["updated"])
+        self.assertGreater(float((model.bias[claim] - model.bias[baseline]).detach()), before)
+        self.assertEqual(len(longer), 3)
+        for base, better in longer:
+            self.assertEqual((base.score, base.margin, base.offices), (5, 1, 2))
+            self.assertEqual((better.score, better.margin, better.offices), (7, 3, 3))
+        self.assertEqual(
+            original, (board.projected_scores(), board.ai_action_mask(), board.rng.getstate())
+        )
+        self.assertEqual(runner.trainer.progress.completed_games, 500)
+        self.assertEqual(runner.trainer.progress.training_updates, 40)
+
+    def test_tradeoff_gate_requires_real_investment_and_opponent_gain(self):
+        base = teacher.TurnOutcome(10, 1, (1, 3, 2, 0, 1), False, False, 2, opponent_vp=(4, 1))
+        sacrifice = replace(base, margin=-1, opponent_vp=(6, 1))
+        for better in (
+            replace(sacrifice, upgrades=(2, 3, 2, 0, 1)),
+            replace(sacrifice, offices=1),
+            replace(sacrifice, marker_count=1),
+            replace(sacrifice, prestige=7),
+        ):
+            self.assertTrue(teacher._strategic_tradeoff(better, base))
+            self.assertFalse(teacher._clear_improvement(better, base))
+            self.assertFalse(teacher._strategic_tradeoff(replace(better, terminal=True), base))
+            self.assertFalse(
+                teacher._strategic_tradeoff(replace(better, reusable_merchants=1), base)
+            )
+            self.assertFalse(teacher._strategic_tradeoff(replace(better, opponent_vp=(4, 1)), base))
+        self.assertFalse(teacher._strategic_tradeoff(sacrifice, base))
+        gain = replace(sacrifice, score=12, margin=2, upgrades=(2, 3, 2, 0, 1))
+        self.assertTrue(teacher._tradeoff_paid_off(gain, base))
+        self.assertFalse(teacher._tradeoff_paid_off(replace(gain, margin=1), base))
+        self.assertFalse(teacher._tradeoff_paid_off(replace(gain, terminal=True), base))
+        self.assertTrue(teacher._tradeoff_paid_off(replace(gain, terminal=True, won=True), base))
+        self.assertFalse(teacher._tradeoff_paid_off(gain, replace(base, terminal=True, won=True)))
+
+    def test_tradeoff_only_learns_when_all_next_turn_confirmations_pay_off(self):
+        board = create_headless_game(1, 3, seed=124)
+        model = FixedPolicy().eval()
+        base = teacher.TurnOutcome(10, 1, (1, 3, 2, 0, 1), False, False, 2, opponent_vp=(4, 1))
+        investment = replace(base, margin=-1, opponent_vp=(6, 1), upgrades=(2, 3, 2, 0, 1))
+        paid = replace(investment, score=14, margin=3)
+        for failure in (None, "incomplete", "no_payoff", "no_investment", "disabled"):
+            with self.subTest(failure=failure):
+                calls = []
+
+                def simulate(
+                    game,
+                    adapter,
+                    marker_knowledge,
+                    actions,
+                    seed,
+                    deadline,
+                    max_interactions,
+                    **kwargs,
+                ):
+                    calls.append((seed, kwargs))
+                    if len(calls) == 1:
+                        return [base, investment, *([base] * (len(actions) - 2))], 4
+                    self.assertTrue(kwargs["next_turn"])
+                    snapshots = kwargs["first_turn_outcomes"]
+                    snapshots[:] = [base, investment if failure != "no_investment" else base]
+                    if len(calls) == 3 and failure == "incomplete":
+                        return [base, None], 12
+                    if len(calls) == 3 and failure == "no_payoff":
+                        return [base, investment], 12
+                    return [base, paid], 12
+
+                with patch.object(teacher, "_rollouts", side_effect=simulate):
+                    result = teacher.find_preference(
+                        board, model, seed=124, allow_tradeoff=failure != "disabled"
+                    )
+                if failure is None:
+                    self.assertEqual(result.status, "accepted")
+                    self.assertEqual(result.kind, "tradeoff")
+                    self.assertEqual(result.comparisons, 3)
+                    self.assertEqual(len({seed for seed, _ in calls}), 4)
+                else:
+                    self.assertIsNone(result.preference)
+                    self.assertNotEqual(result.status, "accepted")
+                if failure == "disabled":
+                    self.assertEqual(len(calls), 1)
+
+    def test_real_next_turn_rollouts_use_exact_handoffs_for_all_seat_counts(self):
+        from experiments.save_search import _validate_snapshot
+        from time import perf_counter
+
+        for seats in (3, 4, 5):
+            board = create_headless_game(1, seats, seed=124)
+            model = FixedPolicy().eval()
+            adapter = _HansaBatchAdapter(
+                torch, model, ObservationEncoder(), DEFAULT_ACTION_CODEC, TurnPhase.ACTIONS, 4
+            )
+            action = adapter.decision(board).legal[0]
+            snapshots = [None]
+            captured = []
+            original = teacher._outcome
+
+            def capture(current, root):
+                captured.append((current.turn_number, current.active_player, root))
+                return original(current, root)
+
+            with patch.object(teacher, "_outcome", side_effect=capture):
+                outcomes, count = teacher._rollouts(
+                    board,
+                    adapter,
+                    _validate_snapshot(board),
+                    [action],
+                    124,
+                    perf_counter() + 5,
+                    100,
+                    greedy=True,
+                    next_turn=True,
+                    first_turn_outcomes=snapshots,
+                )
+            self.assertIsNotNone(outcomes[0])
+            self.assertIsNotNone(snapshots[0])
+            self.assertGreater(count, seats)
+            self.assertEqual(
+                captured,
+                [
+                    (board.turn_number + 1, (board.active_player + 1) % seats, board.active_player),
+                    (
+                        board.turn_number + seats + 1,
+                        (board.active_player + 1) % seats,
+                        board.active_player,
+                    ),
+                ],
+            )
+
     def test_rejected_and_cutoff_have_no_learning_or_rng_mutation(self):
         runner = self.runner(FixedPolicy())
         model = runner.trainer.model
@@ -328,12 +612,16 @@ class SearchTeacherTests(unittest.TestCase):
                     patch.object(teacher, "generated_position", side_effect=generate) as generated,
                     patch.object(
                         teacher, "find_preference", return_value=teacher.LessonResult("unconfirmed")
-                    ),
+                    ) as find,
                     patch.object(teacher, "optimize_preferences") as optimize,
                 ):
                     receipt = teacher.teach_batch(runner, 200)
                     self.assertEqual(receipt["positions"], 200)
                     self.assertEqual(receipt["attempted"], 85)
+                    self.assertEqual(receipt["tradeoff_slots"], 20)
+                    self.assertLessEqual(
+                        sum(c.kwargs["allow_tradeoff"] for c in find.call_args_list), 20
+                    )
                     self.assertEqual(receipt["statuses"]["budget_skipped"], 115)
                     self.assertEqual(sum(receipt["statuses"].values()), 200)
                     self.assertEqual(receipt["seconds"], 170.0)

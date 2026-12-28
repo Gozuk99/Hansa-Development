@@ -296,7 +296,7 @@ def parse_args(argv=None):
         default=0,
         type=int,
         metavar="POSITIONS",
-        help="EXPERIMENT: bounded same-turn search lessons after each batch (200 by default, off unless enabled)",
+        help="EXPERIMENT: bounded strategic search lessons after each batch (200 by default, off unless enabled)",
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
