@@ -47,6 +47,7 @@ def check_model(path: str) -> int:
         print("PyTorch not available; cannot check model files")
         return 4
     from ai.owner_input import validate as validate_owner_input
+    from ai.post_symmetry import validate as validate_post_symmetry
 
     loaded = torch.load(path, map_location="cpu", weights_only=True)
     if isinstance(loaded, dict) and "state_dict" in loaded:
@@ -54,6 +55,7 @@ def check_model(path: str) -> int:
             validate_action_schema_metadata(loaded, f"Model checkpoint {path}")
             validate_observation_schema_metadata(loaded, f"Model checkpoint {path}")
             validate_owner_input(loaded, f"Model checkpoint {path}", require_weight=False)
+            validate_post_symmetry(loaded, f"Model checkpoint {path}")
         except (
             ActionSchemaCompatibilityError,
             ObservationSchemaCompatibilityError,

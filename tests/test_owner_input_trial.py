@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,6 +13,7 @@ import torch
 
 from ai.ai_model import HansaNN
 from ai.observation_encoder import ObservationEncoder
+from ai.post_symmetry import CANONICAL_POSTS, NATIVE_POSTS
 from ai.owner_input import (
     EXPANDED,
     SCALAR,
@@ -143,6 +145,12 @@ class OwnerInputTrialTests(unittest.TestCase):
             canonical = root / "backups" / "batch_0002"
             canonical.mkdir(parents=True)
             trainer = SelfPlayTrainer()
+            bias = trainer.model.layer3.bias
+            trainer.optimizer.state[bias] = {
+                "step": torch.tensor(10000.0),
+                "exp_avg": torch.full_like(bias, 0.02),
+                "exp_avg_sq": torch.full_like(bias, 0.04),
+            }
             (canonical / "results.csv").write_text("game#,batch#\n100,2\n", encoding="utf-8")
             state = {
                 "batch_complete": True,
@@ -173,6 +181,56 @@ class OwnerInputTrialTests(unittest.TestCase):
             self.assertEqual(prepare_trial(trial, root / "backups"), checkpoint)
             self.assertEqual(before, {p.name: digest(p) for p in canonical.iterdir()})
             self.assertEqual(verify_completed_backup(canonical), receipt)
+
+            # The second experiment must branch from a completed *expanded*
+            # backup, preserving its exact weights and Adam moments.
+            expanded_backup = trial / "training_checkpoint.pth.run" / "backups" / "batch_0002"
+            expanded_backup.mkdir(parents=True)
+            for source_file, name in zip(
+                (checkpoint, model, results),
+                ("training_checkpoint.pth", "hansa_nn_model.pth", "results.csv"),
+                strict=True,
+            ):
+                shutil.copy2(source_file, expanded_backup / name)
+            expanded_receipt = {
+                **receipt,
+                "training_checkpoint_sha256": digest(expanded_backup / "training_checkpoint.pth"),
+                "model_sha256": digest(expanded_backup / "hansa_nn_model.pth"),
+                "results_sha256": digest(expanded_backup / "results.csv"),
+            }
+            (expanded_backup / "metadata.json").write_text(json.dumps(expanded_receipt))
+            expanded_before = {p.name: digest(p) for p in expanded_backup.iterdir()}
+            symmetry_root = root / "expanded_owner_post_symmetry"
+            with self.assertRaisesRegex(ValueError, "expected aligned"):
+                prepare_trial(symmetry_root, root / "backups", canonical_posts=True)
+            self.assertEqual(
+                prepare_trial(symmetry_root, expanded_backup.parent, canonical_posts=True),
+                paths(symmetry_root)[0],
+            )
+            sym_checkpoint, sym_model, sym_csv = paths(symmetry_root)
+            actual = SelfPlayTrainer.from_checkpoint(sym_checkpoint)
+            expected = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(actual.model.post_symmetry_version, CANONICAL_POSTS)
+            self.assertEqual(expected.model.post_symmetry_version, NATIVE_POSTS)
+            for name, weight in expected.model.state_dict().items():
+                self.assertTrue(torch.equal(actual.model.state_dict()[name], weight))
+            actual_adam = actual.optimizer.state_dict()
+            expected_adam = expected.optimizer.state_dict()
+            for parameter_id, fields in expected_adam["state"].items():
+                for key, value in fields.items():
+                    self.assertTrue(torch.equal(actual_adam["state"][parameter_id][key], value))
+            self.assertEqual(digest(sym_csv), digest(results))
+            self.assertEqual(HansaNN(sym_model).post_symmetry_version, CANONICAL_POSTS)
+            self.assertEqual(
+                expanded_before, {p.name: digest(p) for p in expanded_backup.iterdir()}
+            )
+            self.assertEqual(before, {p.name: digest(p) for p in canonical.iterdir()})
+            self.assertEqual(
+                prepare_trial(symmetry_root, expanded_backup.parent, canonical_posts=True),
+                sym_checkpoint,
+            )
+            with self.assertRaisesRegex(ValueError, "origin receipt"):
+                prepare_trial(symmetry_root, expanded_backup.parent)
             results.unlink()
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 prepare_trial(trial, root / "backups")

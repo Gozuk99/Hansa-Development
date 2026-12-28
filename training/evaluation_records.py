@@ -49,6 +49,7 @@ def save_evaluation_record(directory, start, trajectory, row):
         "suite_version": row["evaluation_suite_version"],
         "model_layout_version": row.get("model_layout_version", 1),
         "owner_input_version": row.get("owner_input_version", 1),
+        "post_symmetry_version": row.get("post_symmetry_version", 0),
         "state_seed": row["state_seed"],
         "action_seed": row["action_seed"],
         "retry_count": row["retry_count"],

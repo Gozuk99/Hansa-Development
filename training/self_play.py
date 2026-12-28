@@ -36,6 +36,7 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
+from ai.post_symmetry import NATIVE_POSTS, metadata as post_symmetry_metadata
 from ai.rank_weights import inverse_sqrt_rank_weights as inverse_sqrt_rank_weights
 from ai.rank_weights import normalized_rank_weights
 from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, activate_training_model_layout
@@ -7623,6 +7624,7 @@ class SelfPlayTrainer:
                 self.model, "model_layout_version", LEGACY_MODEL_LAYOUT_VERSION
             ),
             **owner_metadata(getattr(self.model, "owner_input_version", SCALAR)),
+            **post_symmetry_metadata(getattr(self.model, "post_symmetry_version", NATIVE_POSTS)),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "training_progress": training_progress,
             "training_config": asdict(self.config),

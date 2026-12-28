@@ -30,6 +30,7 @@ from ai.observation_schema import (
 )
 from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, model_layout_version
 from ai.owner_input import SCALAR, validate as validate_owner_input
+from ai.post_symmetry import NATIVE_POSTS, validate as validate_post_symmetry
 from game.persistence import save_game
 from tools.evaluation_suite import (
     ACTION_SEED_OFFSET,
@@ -313,6 +314,7 @@ CSV_FIELDS = (
     "evaluation_suite_version",
     "model_layout_version",
     "owner_input_version",
+    "post_symmetry_version",
     "generation_seconds",
     "play_seconds",
     "learning_seconds",
@@ -680,6 +682,7 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
     training_layout = model_layout_version(checkpoint, "Training checkpoint")
+    training_post_symmetry = validate_post_symmetry(checkpoint, "Training checkpoint")
     training_owner_input = validate_owner_input(
         checkpoint, "Training checkpoint", require_weight=False
     )
@@ -700,6 +703,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
     if validate_owner_input(model, "Playable model", require_weight=False) != training_owner_input:
         raise ValueError("Completed backup has mismatched owner input encodings")
+    if validate_post_symmetry(model, "Playable model") != training_post_symmetry:
+        raise ValueError("Completed backup has mismatched post symmetry encodings")
     if model_layout_version(model, "Playable model") != training_layout:
         raise ValueError("Completed backup has mismatched model layouts")
     if compare_playable:
@@ -1655,6 +1660,9 @@ class CurriculumRunner:
             "owner_input_version": getattr(
                 getattr(self.trainer, "model", None), "owner_input_version", SCALAR
             ),
+            "post_symmetry_version": getattr(
+                getattr(self.trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
+            ),
             "generation_seconds": _rounded_seconds(generation_seconds),
             "play_seconds": _rounded_seconds(trajectory.play_seconds),
             "learning_seconds": _rounded_seconds(learning_seconds),
@@ -1719,6 +1727,9 @@ class CurriculumRunner:
                             )
                             migrated["owner_input_version"] = (
                                 existing.get("owner_input_version") or SCALAR
+                            )
+                            migrated["post_symmetry_version"] = (
+                                existing.get("post_symmetry_version") or NATIVE_POSTS
                             )
                             migrated["run"] = interpreted.run
                             migrated["scenario"] = interpreted.scenario

@@ -8,12 +8,19 @@ import tempfile
 import torch
 
 from ai.owner_input import EXPANDED, SCALAR, validate as validate_owner_input
+from ai.post_symmetry import (
+    CANONICAL_POSTS,
+    NATIVE_POSTS,
+    post_symmetry_version,
+    validate as validate_post_symmetry,
+)
 from ai.slot_alignment import MODEL_LAYOUT_VERSION, model_layout_version
 from training.curriculum import verify_completed_backup
 from training.isolated_outputs import is_linked, require_isolated_outputs
 from training.self_play import SelfPlayTrainer
 
 TRIAL_NAME = "expanded_owner_input"
+POST_SYMMETRY_TRIAL_NAME = "expanded_owner_post_symmetry"
 CHECKPOINT = "training_checkpoint.pth"
 PLAYABLE = "hansa_nn_model.pth"
 RESULTS = "results.csv"
@@ -50,7 +57,9 @@ def _latest_completed(backup_root):
     return backup, verify_completed_backup(backup)
 
 
-def prepare_trial(root, backup_root, *, protected_roots=()):
+def prepare_trial(root, backup_root, *, protected_roots=(), canonical_posts=False):
+    expected_posts = CANONICAL_POSTS if canonical_posts else NATIVE_POSTS
+    source_owner = EXPANDED if canonical_posts else SCALAR
     root = Path(root).absolute()
     backup_root = Path(backup_root).absolute()
     checkpoint, playable, results = paths(root)
@@ -67,6 +76,7 @@ def prepare_trial(root, backup_root, *, protected_roots=()):
         if (
             not isinstance(receipt, dict)
             or receipt.get("owner_input_version") != EXPANDED
+            or post_symmetry_version(receipt, "Trial receipt") != expected_posts
             or type(receipt.get("source_batch")) is not int
             or any(
                 not isinstance(receipt.get(key), str)
@@ -97,29 +107,40 @@ def prepare_trial(root, backup_root, *, protected_roots=()):
         payload = torch.load(source / CHECKPOINT, map_location="cpu", weights_only=True)
         if (
             model_layout_version(payload) != MODEL_LAYOUT_VERSION
-            or validate_owner_input(payload) != SCALAR
+            or validate_owner_input(payload) != source_owner
+            or validate_post_symmetry(payload) != NATIVE_POSTS
         ):
-            raise ValueError("Canonical source must already use aligned scalar model inputs")
+            raise ValueError("Source must use the expected aligned native-post owner model inputs")
         del payload
         trainer = SelfPlayTrainer.from_checkpoint(source / CHECKPOINT)
         if (
-            trainer.model.owner_input_version != SCALAR
+            trainer.model.owner_input_version != source_owner
             or trainer.model.model_layout_version != MODEL_LAYOUT_VERSION
             or not (trainer.curriculum_state or {}).get("batch_complete")
         ):
-            raise ValueError("Expanded owner trial requires a completed aligned scalar model")
-        trainer.expand_owner_input()
+            raise ValueError("Trial requires a verified completed aligned source model")
+        if canonical_posts:
+            # Same expanded architecture and exact Adam moments; the new
+            # representation changes no parameter shapes.
+            trainer.model.enable_post_symmetry()
+        else:
+            trainer.expand_owner_input()
         trainer.save_checkpoint(temp_checkpoint, ())
         trainer.model.save_model(temp_model)
         shutil.copy2(source / RESULTS, temp_csv)
         shutil.rmtree(source)
         receipt = {
             "owner_input_version": EXPANDED,
+            "post_symmetry_version": expected_posts,
             "source_batch": original["batch_number"],
             "source_checkpoint_sha256": original["training_checkpoint_sha256"],
             "source_model_sha256": original["model_sha256"],
             "source_results_sha256": original["results_sha256"],
-            "optimizer_migration": "reset layer1.weight Adam only; retain other parameters",
+            "optimizer_migration": (
+                "retain all expanded-owner Adam moments"
+                if canonical_posts
+                else "reset layer1.weight Adam only; retain other parameters"
+            ),
         }
         (temporary / RECEIPT).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         # Publish the whole trial only after all three outputs have been successfully prepared.
@@ -129,8 +150,14 @@ def prepare_trial(root, backup_root, *, protected_roots=()):
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-    print(
-        f"Expanded owner experiment seeded from verified canonical batch {receipt['source_batch']}. "
-        "Only first-layer weight Adam history reset. Canonical files untouched."
-    )
+    if canonical_posts:
+        print(
+            f"Canonical post experiment seeded from verified expanded-owner batch {receipt['source_batch']}. "
+            "All expanded weights and Adam moments retained; source files untouched."
+        )
+    else:
+        print(
+            f"Expanded owner experiment seeded from verified canonical batch {receipt['source_batch']}. "
+            "Only first-layer weight Adam history reset. Canonical files untouched."
+        )
     return checkpoint

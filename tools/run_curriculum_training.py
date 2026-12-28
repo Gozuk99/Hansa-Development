@@ -20,7 +20,8 @@ if str(ROOT) not in sys.path:
 
 from ai.ai_model import HansaNN  # noqa: E402
 from ai.owner_input import EXPANDED, SCALAR  # noqa: E402
-from training.owner_input_trial import TRIAL_NAME, prepare_trial  # noqa: E402
+from training.owner_input_trial import POST_SYMMETRY_TRIAL_NAME, TRIAL_NAME, prepare_trial  # noqa: E402
+from ai.post_symmetry import CANONICAL_POSTS, NATIVE_POSTS  # noqa: E402
 from ai.slot_alignment import activate_training_model_layout  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
 from training.curriculum import (  # noqa: E402
@@ -227,6 +228,11 @@ def parse_args(argv=None):
         "--expanded-owner-input",
         action="store_true",
         help="Isolated upgrade-demonstration trial with categorical owner input; never replaces canonical model",
+    )
+    parser.add_argument(
+        "--canonical-posts",
+        action="store_true",
+        help="Compare interchangeable non-maritime post inputs in a separate expanded-owner trial",
     )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
@@ -557,6 +563,8 @@ def _run(args):
         raise SystemExit(
             "Keep upgrade demonstration separate from other curriculum or learning experiments."
         )
+    if args.canonical_posts and not args.expanded_owner_input:
+        raise SystemExit("Canonical posts require the isolated --expanded-owner-input trial.")
     if args.expanded_owner_input and not args.upgrade_demonstration:
         raise SystemExit("Expanded owner input requires --upgrade-demonstration.")
     if args.mixed_positions is not None:
@@ -584,15 +592,27 @@ def _run(args):
             schedule.prepare()
         try:
             args.checkpoint = prepare_trial(
-                DEFAULT_DIRECTORY.parent / TRIAL_NAME,
-                DEFAULT_DIRECTORY.parent / "backups",
+                DEFAULT_DIRECTORY.parent
+                / (POST_SYMMETRY_TRIAL_NAME if args.canonical_posts else TRIAL_NAME),
+                (
+                    DEFAULT_DIRECTORY.parent
+                    / TRIAL_NAME
+                    / "training_checkpoint.pth.run"
+                    / "backups"
+                    if args.canonical_posts
+                    else DEFAULT_DIRECTORY.parent / "backups"
+                ),
                 protected_roots=(
                     DEFAULT_DIRECTORY,
+                    DEFAULT_DIRECTORY.parent / "backups",
                     DEFAULT_PLAYABLE_MODEL,
                     DEFAULT_EVALUATION_SUITE,
                     args.evaluation_suite,
                     PRACTICE_ROOT,
+                    DEFAULT_DIRECTORY.parent
+                    / (TRIAL_NAME if args.canonical_posts else POST_SYMMETRY_TRIAL_NAME),
                 ),
+                canonical_posts=args.canonical_posts,
             )
         except (OSError, ValueError, RuntimeError) as error:
             raise SystemExit(f"Cannot start expanded owner trial: {error}") from error
@@ -746,6 +766,13 @@ def _run(args):
             raise SystemExit(
                 "Expanded-owner checkpoint requires --expanded-owner-input and the isolated trial path."
             )
+        post_version = getattr(
+            getattr(trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
+        )
+        if (post_version == CANONICAL_POSTS) != args.canonical_posts:
+            raise SystemExit(
+                "Canonical-post checkpoint requires --canonical-posts and its isolated trial path."
+            )
         focused_state = getattr(trainer, "curriculum_state", None) or {}
         if "focused_profile" in focused_state and not (
             args.focused_curriculum or args.upgrade_demonstration
@@ -841,6 +868,8 @@ def _run(args):
             model_seed = DEFAULT_PLAYABLE_MODEL
         seed_model = HansaNN(model_file=model_seed)
         activate_training_model_layout(seed_model)
+        if getattr(seed_model, "post_symmetry_version", NATIVE_POSTS) == CANONICAL_POSTS:
+            raise SystemExit("Canonical-post model is restricted to its isolated trial checkpoint.")
         trainer = SelfPlayTrainer(
             model=seed_model,
             config=TrainingConfig(
