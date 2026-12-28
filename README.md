@@ -206,6 +206,22 @@ come from `hansa_nn_model.pth` in the repository root or a trusted `--model PATH
 not necessarily the original evaluator. Neither command trains the model.
 Post numbers follow this engine's route order.
 
+For read-only game-length diagnostics, use the same tool on one record or a
+batch/archive directory (no model loaded and no training):
+
+```powershell
+python tools/review_evaluation.py $record.FullName --summary
+python tools/review_evaluation.py training_output/curriculum/evaluation_records --summary
+```
+
+The summary distinguishes player turns from interactions, tracks claimless
+runs and recurring same-seat route layouts, counts legal claim opportunities
+when choosing Move or another action, and reports first observed Actions upgrades.
+The archive summary groups by batch, suite, run, map, player count and completion
+status. Unfinished observations are lower bounds, not finished game lengths.
+Returning a piece to an earlier route is not increased total board presence.
+These are diagnostics, not judgments that every Move instead of a Claim was wrong.
+
 Fresh records start at setup; generated scenarios start at their saved
 position. A retained interaction-limit game is marked unfinished. Training
 games, discarded retries and separate lineage runs are not archived here.

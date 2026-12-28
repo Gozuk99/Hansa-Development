@@ -494,6 +494,36 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
         self.assertEqual(result.completion_reason, "action_limit")
         self.assertEqual(result.decisions, ())
 
+    def test_extended_income_displace_prefix_receives_verified_teacher_returns(self):
+        demo = generate_upgrade_demonstration(
+            1,
+            3,
+            50124 + 20 * 100003,
+            "end",
+            "Actions",
+            "displace",
+            attacker_shape="circle",
+            defender_shape="square",
+            extended_setup=True,
+        )
+        result, _, _ = self.collect(demo=demo)
+        self.assertTrue(result.completed, result.completion_reason)
+        first, second = result.decisions[:2]
+        self.assertEqual(first.upgrade_demonstration_ranking.action_category, "income")
+        self.assertEqual(second.upgrade_demonstration_ranking.action_category, "displace")
+        for decision in (first, second):
+            self.assertTrue(decision.upgrade_demonstration)
+            self.assertFalse(decision.scripted_filler)
+            self.assertIsNone(decision.local_training_target)
+            self.assertEqual(decision.upgrade_demonstration_return, decision.reward_to_go)
+        self.assertTrue(
+            all(
+                d.upgrade_demonstration_return is None
+                for d in result.decisions[: len(demo.collector_actions)]
+                if d.scripted_filler
+            )
+        )
+
 
 class UpgradeRankingCSVTests(unittest.TestCase):
     def test_only_taught_training_prefix_is_serialized_and_evaluation_is_blank(self):

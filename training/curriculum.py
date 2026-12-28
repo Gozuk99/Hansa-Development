@@ -2048,12 +2048,6 @@ class CurriculumRunner:
                 )
                 rows.append(row)
                 pending_rows.append(row)
-                # Opt-in experiment runs here, after the final game learns and
-                # before its matched checkpoint/playable/CSV are published.
-                if game_index + 1 == total_games:
-                    teacher = getattr(self, "search_teaching_callback", None)
-                    if teacher is not None:
-                        self.search_teaching_summary = teacher()
                 if (
                     len(pending_game_numbers) == self.config.update_batch_size
                     or self._rolling_backup_due()
@@ -2347,6 +2341,12 @@ class CurriculumRunner:
                 training_rows, descriptors, unfinished = self._collect_training(
                     stage, batch_directory
                 )
+                # Ordinary games and their matched partial checkpoint are already
+                # durable. The optional teacher does not affect their rows/cursor.
+                teacher = getattr(self, "search_teaching_callback", None)
+                self.search_teaching_summary = None
+                if teacher is not None:
+                    self.search_teaching_summary = teacher()
                 (
                     evaluation_rows,
                     evaluation_trajectories,
@@ -2379,6 +2379,8 @@ class CurriculumRunner:
                     source_paths,
                     curriculum_state=state,
                 )
+                if self.search_teaching_summary and self.search_teaching_summary.get("updated"):
+                    self.trainer.model.save_model(self.playable_model_path)
                 backup = self._create_rolling_backup(completed_batch=True)
                 self._report(f"Saved final batch progress and evaluation result ({backup.name})")
                 if stop_after_evaluation:

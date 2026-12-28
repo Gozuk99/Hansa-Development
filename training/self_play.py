@@ -4647,6 +4647,9 @@ class SelfPlayTrainer:
             player.rewarded_move_focus_route_slots = frozenset()
         pending_terminal_move_workflows = []
         pending_terminal_completed_routes = set()
+        # Keep only proven newly completed routes until their first interruption or claim.
+        # This is terminal-credit provenance, not another reward or combo counter.
+        retained_move_claims = {}
         turn_move_workflow_ids = []
         move_blocking_posts = set()
         move_completed_routes_before = set()
@@ -5612,6 +5615,30 @@ class SelfPlayTrainer:
                         adjusted = list(player_reward_deltas)
                         adjusted[observation.observer_index] += route_claim_penalty
                         player_reward_deltas = tuple(adjusted)
+                retained_claim_workflow = None
+                if retained_move_claims:
+                    # A paid claim consumes the completed route. Credit its Move only
+                    # after an actual useful outcome; a disturbance at any earlier
+                    # interaction permanently removed the candidate.
+                    if office_count_before is not None and action_was_spent:
+                        candidate = retained_move_claims.pop(action.route_slot, None)
+                        if (
+                            candidate is not None
+                            and candidate[0] is acting_player
+                            and realized_claim_benefit
+                            and not route_claim_penalty
+                            and not isolated_office_without_benefit
+                        ):
+                            retained_claim_workflow = candidate[1]
+                    for route_slot, (owner, workflow_id, shapes) in tuple(
+                        retained_move_claims.items()
+                    ):
+                        route = game.selected_map.routes[route_slot]
+                        if workflow_id == retained_claim_workflow or not all(
+                            post.owner is owner and post.owner_piece_shape == shape
+                            for post, shape in zip(route.posts, shapes, strict=True)
+                        ):
+                            del retained_move_claims[route_slot]
                 normal_move_completed = normal_move_in_progress and not acting_player.holding_pieces
                 unknown_move_completed = (
                     unknown_move_in_progress and not acting_player.holding_pieces
@@ -5797,6 +5824,16 @@ class SelfPlayTrainer:
                         blocked_move_claim_routes = frozenset(
                             completed_routes_after & already_claimable_pickup_routes
                         )
+                        if movement_local_target is None and not no_change_type:
+                            for route_slot in move_claim_routes:
+                                retained_move_claims[route_slot] = (
+                                    acting_player,
+                                    movement_workflow_id,
+                                    tuple(
+                                        post.owner_piece_shape
+                                        for post in game.selected_map.routes[route_slot].posts
+                                    ),
+                                )
                         record_move_route_creation(
                             movement_metrics,
                             pieces_moved,
@@ -5921,12 +5958,18 @@ class SelfPlayTrainer:
                             if _is_paid_route_claim(action, action_phase)
                             else None
                         )
-                        for workflow_id in credited_movement_workflows(
+                        credited = credited_movement_workflows(
                             pending_terminal_move_workflows,
                             pending_terminal_completed_routes,
                             claimed_route,
                             claimed_shapes_before,
+                        )
+                        if (
+                            retained_claim_workflow is not None
+                            and retained_claim_workflow not in credited
                         ):
+                            credited += (retained_claim_workflow,)
+                        for workflow_id in credited:
                             grant_movement_workflow_terminal_credit(decisions, workflow_id)
                         pending_terminal_move_workflows.clear()
                         pending_terminal_completed_routes.clear()

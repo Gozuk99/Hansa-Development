@@ -545,7 +545,7 @@ function renderEvaluationPanel(container) {
   }
   const status = failures.length
     ? `<p class="evaluation-warning"><strong>Latest-batch evaluation gaps:</strong> ${evaluationEscape(failures.join(', '))}</p>`
-    : '<p class="evaluation-success">All recorded evaluation games in this view completed normally.</p>';
+    : '<p class="evaluation-success">All matching latest-batch evaluation games completed normally.</p>';
   const latestWindow = dataset.latestSummaries[`${map}|${players}`];
   const windowDisplay = (field, percent = false) => {
     const value = latestWindow ? latestWindow[field] : null;
@@ -557,7 +557,7 @@ function renderEvaluationPanel(container) {
       + `batches ${latestWindow.firstBatch}&ndash;${latestWindow.lastBatch}`
     : 'No fully recorded batches match these filters';
   const latestSummary = '<section class="latest-window"><h3>Latest 10 fully recorded batches</h3>'
-    + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators. Win and score metrics use completed games only.</p>`
+    + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators. Win and score metrics use completed games only. Paid actions and movement include incomplete games; missing counts leave gaps.</p>`
     + '<div class="statistics latest-window-statistics">'
     + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`
     + `<div><strong>Average paid actions/game</strong><span>${windowDisplay('averagePaidActions')}</span></div>`
@@ -616,6 +616,7 @@ function renderEvaluationPanel(container) {
       [{label:'Interaction-limit rate',color:'#dc2626',values:ordered.map(entry =>
         entry.timeouts/entry.games*100)}],'%',{maximum:100}) : '') + '</section>';
   const moveExecution = '<section class="evaluation-group"><h3>Move execution</h3>'
+    + '<p>Counts observed actions in all recorded games, including incomplete games.</p>'
     + evaluationLineChart('Move capacity utilization by depth',
       'In unmasked evaluation games, percent of normal Move workflows that used all pieces they were actually capable of moving.',ordered,
       [2,3,4,5].map((capacity,index) => ({label:`Move${capacity}`,
@@ -1449,7 +1450,9 @@ def _latest_complete_evaluation_summary(records, map_value="all", player_value="
         "gameCount": games,
         "tierOneWinShare": tier_one_wins / tier_one_games if tier_one_games else None,
         "averagePaidActions": (
-            movement_totals["spent_action_count"] / paid_action_games if paid_action_games else None
+            movement_totals["spent_action_count"] / games
+            if games and paid_action_games == games
+            else None
         ),
         "interactionLimitRate": timeouts / games if games else None,
         "underCapacityMoveRate": covered_ratio_to_sum(

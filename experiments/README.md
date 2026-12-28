@@ -1,42 +1,58 @@
-# Isolated search-assisted teaching experiment
+# Opt-in search-assisted teaching experiment
 
-**Do not merge into main or point this experiment at active training files.**
-The original SAVE-style planner in `save_search.py` is unchanged.
-The new teacher does not implement full AlphaZero, Gumbel AlphaZero, SAVE or graph search.
+The original SAVE-style planner in `save_search.py` remains isolated. The
+teacher uses bounded same-turn comparisons with the existing model; it is not
+full AlphaZero, Gumbel AlphaZero, SAVE or graph search.
 
-To use the existing upgrade curriculum in an isolated experiment, copy the
-matching completed checkpoint to `training_output/search-test/training_checkpoint.pth`,
-and copy its matching playable model and results CSV into
-`training_output/search-test/training_checkpoint.pth.run/` (names
-`hansa_nn_model.pth` and `results.csv`). Run from the repository root:
+To keep the same upgrade-demonstration curriculum and continue the existing
+checkpoint, from the repository root:
 
 ```
-python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500 --batch 100 --checkpoint training_output/search-test/training_checkpoint.pth --search-teaching
+python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500 --batch 100 --search-teaching
 ```
 
-The optional number after `--search-teaching` reduces its default 100 independent
-positions for smoke tests (0 disables it). The existing run path, weights, game
-rules, ordinary training rewards and fixed evaluation suite are not modified.
-Search uses a separate seed schedule; unsupported or unsuccessful generation
-attempts are reported, not replaced by invented lessons.
+Without `--search-teaching`, the ordinary run remains unchanged. The flag
+requests at most 100 independent generated positions following each batch of
+ordinary games. It optionally accepts a smaller number for isolated tests.
+Keep normal checkpoint/playable/CSV integrity checks; use a separate cloud or
+disposable checkpoint when experimenting, and preserve a completed baseline
+before enabling the teacher on valuable weights.
 
-Each position compares the best current legal semantic action group with up to
-three explored alternatives, including a direct route claim if available.
-Independent paired rollouts use the existing model for the actual active player
-(e.g. the displaced player), sampled standard hidden marker inventory, and stop
-after the current player's complete turn or game end. A candidate must show a
-clear immediate scoring advantage, a realized upgrade without lower projected
-score or margin, or a genuine terminal win. Three independent paired confirmation
-samples must agree; incomplete or dubious outcomes produce no lesson.
-This is a conservative heuristic, not a proof of globally best strategy; it may
-miss useful future setup and defensive moves. Nonstandard hidden information
-currently fails closed. Search is bounded by a cooperative five-second deadline
-per position, up to 100 interactions per branch (at most ten branches); board
-generation is separately bounded to 50 attempts per requested position.
+Search has a cooperative 180-second wall-clock budget including generation,
+rollouts and optimization, with a ten-second learning reserve. Individual
+positions get up to five seconds, generation checks the deadline between
+single attempts, and each rollout branch is capped at 100 interactions. No
+more positions start after the budget or the existing scheduled cutoff.
+One indivisible generation, inference or optimizer operation may exceed its
+deadline; a late update is rolled back rather than retained. The report shows
+actual elapsed time, attempted and skipped positions, accepted comparisons,
+margin changes and whether an update was applied.
 
-Only accepted better-vs-baseline comparisons teach the existing Q head, using
-a group-averaged ranking loss with no invented numerical reward-to-go. One
-bounded optimizer step follows the batch's 500 ordinary games and precedes the
-existing matched checkpoint/playable/CSV save and ordinary evaluation. The run
-prints accepted/rejected counts, time, and whether taught Q margins improved.
-This is an experimental measurement, not evidence yet of better unaided play.
+Each selected training-only position compares the highest-ranked semantic
+action group against up to three alternate legal groups (including a direct
+route claim if available). Candidate and baseline use matched public-consistent
+sampled marker worlds, and the actual active actor including displacement or
+other responses. Continuations obey the ordinary training full-pickup scaffold.
+A preference must show a sole terminal win, or a clear realized score-and-margin
+gain or lasting upgrade without loss in score, margin, other upgrades, reusable
+merchants, unused bonus marker capabilities or durable tiles. The comparison
+must agree under a greedy policy pair and two independently sampled top-two
+policy pairs. Failed, censored, unsupported or inconclusive comparisons do not
+teach either a reward or a penalty. Nonterminal superiority is a conservative
+same-turn heuristic, not proof of better long-term gameplay.
+
+Only confirmed better-vs-baseline pairs teach the existing Q head with a
+group-average relative-ranking loss. There are no fabricated rewards, modified
+terminal targets, or changes to the shadow policy head. At most one optimizer
+step is allowed; nonfinite tensors, regressions in confirmed margins (beyond
+roundoff tolerance), failed updates or late updates restore both model and Adam.
+The ordinary game's rows and matching partial checkpoint/playable model are
+saved first. Teacher results stay in memory during evaluation, then publish
+with the existing completed checkpoint/playable/CSV backup. If interrupted
+before evaluation completes, only the optional uncommitted lesson is lost, and
+the ordinary verified partial checkpoint retains its absolute game cursor.
+
+No changes to engine rules, normal reward amounts, ordinary curriculum
+distribution, model architecture, fixed evaluation suite, or the original
+SAVE planner. The separate experiment tests can be run using
+`python -m unittest discover -s experiments/tests -v`.

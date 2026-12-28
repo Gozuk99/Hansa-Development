@@ -296,7 +296,7 @@ def parse_args(argv=None):
         default=0,
         type=int,
         metavar="POSITIONS",
-        help="EXPERIMENT: bounded same-turn search lessons after each batch (100 by default; isolated output only)",
+        help="EXPERIMENT: bounded same-turn search lessons after each batch (100 by default, off unless enabled)",
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
@@ -548,8 +548,8 @@ def main(argv=None):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
-    if args.search_teaching and default_run:
-        raise SystemExit("Search teaching requires an isolated --checkpoint path.")
+    if args.search_teaching and default_run and not args.upgrade_demonstration:
+        raise SystemExit("Use --upgrade-demonstration for search teaching on the default run.")
     if args.upgrade_demonstration:
         if not checkpoint.is_file():
             raise SystemExit("Upgrade demonstration requires an existing completed checkpoint.")
@@ -642,7 +642,7 @@ def main(argv=None):
     )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
-    if args.search_teaching:
+    if args.search_teaching and not default_run:
         _require_opening_output_copies(
             opening_outputs,
             read_only_roots=(
