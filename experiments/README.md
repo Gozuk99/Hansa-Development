@@ -71,3 +71,31 @@ No changes to engine rules, normal reward amounts, ordinary curriculum
 distribution, model architecture, fixed evaluation suite, or the original
 SAVE planner. The separate experiment tests can be run using
 `python -m unittest discover -s experiments/tests -v`.
+
+### Human game teaching (opt-in)
+
+Add `--human-teaching` to the existing `--upgrade-demonstration` command (with
+or without `--search-teaching`). After ordinary batch training and before
+evaluation, the runner can compare actual winning human decisions against the
+model's highest-ranked legal alternative. It updates the Q head, not gameplay
+rewards, and saves the outcome with the ordinary completed batch checkpoint.
+This is demonstration learning; winning does not establish that every human
+decision was optimal.
+
+Games saved via **Save for learning** remain permanently in
+`training_data/generated/training/played_games`. A per-batch deterministic
+sample of up to 3 verified games contributes at most 8 decisions each,
+distributed across chronological quarters and action families. No archive
+is consumed or deleted and later batches may revisit games. Choices already
+ranked first, policy-masked choices, normal Move continuation choices, forced
+choices, exact Income events without a model label, losing human seats and AI
+seats are not taught. Equivalent post actions use group-average Q comparisons.
+The separate cooperative 30-second budget bounds gathering and one optimizer
+step; this is not a hard timeout for an individual replay or tensor operation.
+Long archives (over 2,000 interactions), oversized files, unsupported/corrupt
+archives, and reserved evaluation origins are skipped rather than altering
+their recorded history. A failed or nonfinite update restores both model and
+optimizer. An uninterrupted successful batch records its separate receipt;
+an interrupted pre-evaluation update is not durable and can be replayed from
+the saved ordinary training progress. No training behavior changes unless
+the new flag is supplied.
