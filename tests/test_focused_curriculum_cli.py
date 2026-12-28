@@ -65,13 +65,31 @@ class FocusedCurriculumCLITests(unittest.TestCase):
             "--upgrade-demonstration",
             "--search-teaching",
         ]
-        with patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as upgrade:
+        with (
+            patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as upgrade,
+            patch("experiments.search_teacher.teach_batch") as teach,
+        ):
             upgrade.return_value.run.side_effect = RuntimeError("stop before games")
             with self.assertRaisesRegex(RuntimeError, "stop before games"):
                 cli.main(argv)
             self.assertTrue(upgrade.call_args.args[0].config.full_income_square_green_city)
-            self.assertTrue(callable(upgrade.return_value.search_teaching_callback))
+            upgrade.return_value.search_teaching_callback()
+            teach.assert_called_once_with(upgrade.return_value, 200)
             self.loader.assert_called_once_with(self.checkpoint)
+
+    def test_search_teacher_position_count_bounds(self):
+        self.assertEqual(cli.parse_args([]).search_teaching, 0)
+        self.assertEqual(cli.parse_args(["--search-teaching"]).search_teaching, 200)
+        for count in (0, 100, 200):
+            with self.subTest(count=count):
+                self.assertEqual(
+                    cli.parse_args(["--search-teaching", str(count)]).search_teaching, count
+                )
+        for count in (-1, 201):
+            with self.subTest(count=count):
+                with self.assertRaisesRegex(SystemExit, "between 0 and 200 positions"):
+                    cli.main(["--search-teaching", str(count)])
+        self.loader.assert_not_called()
 
     def test_first_opt_in_verifies_copy_and_retains_checkpoint_policy(self):
         with self.assertRaisesRegex(SystemExit, "--focused-backup"):

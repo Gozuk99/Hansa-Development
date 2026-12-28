@@ -12,7 +12,7 @@ python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500
 ```
 
 Without `--search-teaching`, the ordinary run remains unchanged. The flag
-requests at most 100 independent generated positions following each batch of
+requests at most 200 independent generated positions following each batch of
 ordinary games. It optionally accepts a smaller number for isolated tests.
 Keep normal checkpoint/playable/CSV integrity checks; use a separate cloud or
 disposable checkpoint when experimenting, and preserve a completed baseline
