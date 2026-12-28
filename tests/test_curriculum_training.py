@@ -1,7 +1,7 @@
 import csv
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -49,8 +49,7 @@ from training.self_play import (
 from training.targeted_state_generator import StateGenerationError
 from tests.action_helpers import evaluation_state
 from tools.run_curriculum_training import (
-    evaluation_sleep_callback,
-    evaluation_sleep_deadline,
+    training_schedule,
     main as run_curriculum_main,
     parse_args as parse_curriculum_args,
     sleep_computer,
@@ -546,43 +545,13 @@ class CurriculumTrainingTests(unittest.TestCase):
         self.assertTrue(
             parse_curriculum_args(["--disable-evaluation-sleep"]).disable_evaluation_sleep
         )
-        cutoff = datetime(2026, 1, 1, 13, 30)
-        self.assertEqual(evaluation_sleep_deadline(datetime(2026, 1, 1, 13, 29, 59)), cutoff)
-        self.assertEqual(evaluation_sleep_deadline(cutoff), cutoff)
-        self.assertEqual(
-            evaluation_sleep_deadline(datetime(2026, 1, 1, 13, 30, 1)),
-            datetime(2026, 1, 2, 13, 30),
-        )
 
-    def test_sleep_callback_only_arms_on_windows_unless_disabled(self):
+    def test_schedule_only_enabled_on_windows_unless_disabled(self):
         with mock.patch("tools.run_curriculum_training.sys.platform", "linux"):
-            self.assertIsNone(evaluation_sleep_callback(False))
+            self.assertIsNone(training_schedule(False))
         with mock.patch("tools.run_curriculum_training.sys.platform", "win32"):
-            self.assertIsNone(evaluation_sleep_callback(True))
-            with mock.patch("tools.run_curriculum_training.datetime") as clock:
-                clock.now.return_value = datetime(2026, 1, 1, 2, 0)
-                callback = evaluation_sleep_callback(False)
-                clock.now.return_value = datetime(2026, 1, 1, 13, 29, 59)
-                self.assertFalse(callback())
-                clock.now.return_value = datetime(2026, 1, 1, 13, 30)
-                self.assertTrue(callback())
-                clock.now.return_value = datetime(2026, 1, 1, 16, 0)
-                self.assertTrue(callback())
-                clock.now.return_value = datetime(2026, 1, 2, 1, 0)
-                self.assertTrue(callback())
-
-    def test_evening_restart_uses_next_day_cutoff(self):
-        with (
-            mock.patch("tools.run_curriculum_training.sys.platform", "win32"),
-            mock.patch("tools.run_curriculum_training.datetime") as clock,
-        ):
-            clock.now.return_value = datetime(2026, 1, 1, 22, 0)
-            callback = evaluation_sleep_callback(False)
-            self.assertFalse(callback())
-            clock.now.return_value = datetime(2026, 1, 2, 13, 29, 59)
-            self.assertFalse(callback())
-            clock.now.return_value = datetime(2026, 1, 2, 13, 30)
-            self.assertTrue(callback())
+            self.assertIsNone(training_schedule(True))
+            self.assertIsNotNone(training_schedule(False))
 
     @mock.patch("tools.run_curriculum_training.sys.platform", "win32")
     @mock.patch("tools.run_curriculum_training.ctypes.WinDLL", create=True)
@@ -2154,6 +2123,63 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertTrue(
                 any("no additional training batch will start" in message for message in messages)
             )
+
+    def test_tou_morning_pause_only_after_saved_batch_and_final_sleep_after_save(self):
+        from contextlib import nullcontext
+        from training.tou_schedule import TrainingSchedule, use_training_schedule
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            runner = self.runner(root, trainer, iterations=3)
+            wall = datetime(2026, 12, 28, 5, 0)  # Monday
+            waits = []
+            messages = []
+            original_collect = trainer.collect_game
+            evaluations = 0
+
+            def collect(*args, **kwargs):
+                nonlocal wall, evaluations
+                result = original_collect(*args, **kwargs)
+                if kwargs.get("evaluation"):
+                    evaluations += 1
+                    wall = (
+                        datetime(2026, 12, 28, 5, 45)
+                        if evaluations == 1
+                        else datetime(2026, 12, 28, 14, 1)
+                    )
+                return result
+
+            def wait(seconds):
+                nonlocal wall
+                # No new batch can start until the first batch is complete
+                # and durable, including both CSV rows and final checkpoint.
+                self.assertLessEqual(seconds, 60)
+                self.assertEqual(trainer.saved_curriculum_state["batch_number"], 1)
+                self.assertTrue(trainer.saved_curriculum_state["batch_complete"])
+                with (root / "results.csv").open(newline="", encoding="utf-8") as source:
+                    self.assertEqual(len(list(csv.DictReader(source))), 2)
+                waits.append(seconds)
+                wall += timedelta(seconds=seconds)
+
+            schedule = TrainingSchedule(
+                clock=lambda: wall, wait=wait, keep_awake=nullcontext, report=messages.append
+            )
+            runner.stop_after_evaluation_callback = schedule.stop_after_batch
+            with mock.patch.object(trainer, "collect_game", side_effect=collect):
+                with use_training_schedule(schedule):
+                    state = runner.run()
+            self.assertTrue(waits)
+            self.assertTrue(runner.stopped_after_evaluation)
+            self.assertEqual(evaluations, 2)
+            self.assertEqual(trainer.update_calls, 2)
+            self.assertEqual(state["batch_number"], 2)
+            self.assertTrue(state["batch_complete"])
+            self.assertTrue(any("stays awake" in message for message in messages))
+            self.assertEqual(list((root / "states").iterdir()), [])
+            # The completed backup remains verifiable and canonical.
+            backup = root / "backups" / "batch_0002"
+            self.assertTrue(backup.is_dir())
 
     def test_long_batch_saves_after_each_model_update_group(self):
         with tempfile.TemporaryDirectory() as directory:

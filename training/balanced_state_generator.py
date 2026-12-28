@@ -17,6 +17,7 @@ from game.persistence import load_game, save_game
 from game.structured_actions import PostInteraction
 from game.turn_state import TurnPhase
 from map_data.map_attributes import Map
+from training.tou_schedule import pause_training
 from training.targeted_state_generator import (
     DEVELOPMENT_RANGES,
     FAVOUR_PAYMENT_LAYOUT_VERSION,
@@ -1014,6 +1015,7 @@ def generate_balanced_state(request, *, max_attempts=2_000):
     ):
         max_attempts = max(max_attempts, 10_000)
     for attempt in range(max_attempts):
+        pause_training()
         generated = _build_once(request, request.seed + attempt * 1_000_003)
         if generated is not None:
             return generated
@@ -1028,6 +1030,7 @@ def generate_balanced_state(request, *, max_attempts=2_000):
         and request.prepare_ending_condition
     ):
         for attempt in range(max_attempts):
+            pause_training()
             generated = _build_once(
                 request, request.seed + attempt * 1_000_003, allow_regional_score_spread=True
             )

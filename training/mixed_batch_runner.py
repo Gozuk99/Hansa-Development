@@ -23,6 +23,7 @@ from training.practice_positions import (
     load_practice_position,
     message_neutral_position_key,
 )
+from training.tou_schedule import pause_training
 from training.self_play import IncompleteGameError, InsufficientPracticeChoices, SelfPlayTrainer
 
 _REPOSITORY = Path(__file__).resolve().parents[1]
@@ -240,6 +241,7 @@ class MixedBatchRunner(BalancedCurriculumRunner):
             self._mixed_fresh = ()
         saved_rows = []
         for index, position in enumerate(self.mixed_plan.starts, 1):
+            pause_training()
             game, metadata = load_practice_position(position.path, root=self.practice_root)
             if (
                 _file_sha256(position.path) != position.file_sha256

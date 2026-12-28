@@ -79,6 +79,7 @@ from map_data.constants import (
     PRIVILEGE_COLORS,
     UPGRADE_MAX_VALUES,
 )
+from training.tou_schedule import pause_training, paused_seconds
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -4504,7 +4505,9 @@ class SelfPlayTrainer:
         )
         if shadow_filter_audit is None:
             shadow_filter_audit = self.config.shadow_filter_audit_enabled
+        pause_training()
         play_started = perf_counter()
+        play_paused = paused_seconds()
         detailed_profiling = self.config.detailed_profiling
         inference_seconds = 0.0
         scoring_seconds = 0.0
@@ -4518,7 +4521,7 @@ class SelfPlayTrainer:
 
         def timings():
             return (
-                perf_counter() - play_started,
+                perf_counter() - play_started - (paused_seconds() - play_paused),
                 inference_seconds,
                 scoring_seconds,
                 execution_seconds,
@@ -4717,6 +4720,7 @@ class SelfPlayTrainer:
             for action_number in range(1, self.config.max_actions + 1):
                 if game.game_end:
                     break
+                pause_training()
                 if game.turn_number != tracked_turn:
                     finalize_all_move_turn(
                         decisions,
@@ -6641,6 +6645,7 @@ class SelfPlayTrainer:
         continuation_depth_counts = [0, 0, 0]
         move_ranking_gradient_buffers = [None] * len(self._q_and_trunk_parameters)
         for start in range(0, effective_size, microbatch_size):
+            pause_training()
             microbatch = batch[start : start + microbatch_size]
             scale = len(microbatch) / effective_size
             (
@@ -6795,6 +6800,7 @@ class SelfPlayTrainer:
                 pointless_final_counts[4] += pointless_final_result.equivalent_rearrangement_count
         if not bool(torch.isfinite(detached_losses).all().item()):
             raise TrainingRunError("Cannot optimize a non-finite effective-batch loss")
+        pause_training()
         self._last_effective_batch_q_gradient_metrics = independently_clip_and_combine_q_gradients(
             self._q_and_trunk_parameters,
             move_ranking_gradient_buffers,
@@ -6876,6 +6882,7 @@ class SelfPlayTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         loss_value = 0.0
         for start in range(0, len(samples), self.config.decision_batch_size):
+            pause_training()
             chunk = samples[start : start + self.config.decision_batch_size]
             observations = torch.stack([sample.observation for sample in chunk]).float().to(device)
             q_values = self._model_outputs(observations).q_values
@@ -6895,6 +6902,7 @@ class SelfPlayTrainer:
             # Adam momentum must not update weights when both lesson losses are zero.
             self.optimizer.zero_grad(set_to_none=True)
             return loss_value, False
+        pause_training()
         self._clip_q_gradients()
         self.optimizer.step()
         return loss_value, True
@@ -7517,6 +7525,7 @@ class SelfPlayTrainer:
         loss_chunks = []
         with torch.no_grad():
             for start in range(0, len(samples), chunk_size):
+                pause_training()
                 chunk = samples[start : start + chunk_size]
                 observations = (
                     torch.stack([sample.observation for sample in chunk]).float().to(device)

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import traceback
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from itertools import combinations
 from pathlib import Path
 
@@ -37,14 +37,17 @@ from training.mixed_batch_runner import MixedBatchRunner  # noqa: E402
 from training.opening_upgrade import MAX_OPENING_UPGRADE_BONUS  # noqa: E402
 from training.practice_positions import PRACTICE_ROOT  # noqa: E402
 from training.self_play import SelfPlayTrainer, TrainingConfig  # noqa: E402
+from training.tou_schedule import (  # noqa: E402
+    TrainingSchedule,
+    current_schedule,
+    use_training_schedule,
+)
 
 DEFAULT_DIRECTORY = ROOT / "training_output/curriculum"
 DEFAULT_CHECKPOINT = DEFAULT_DIRECTORY / "training_checkpoint.pth"
 DEFAULT_PLAYABLE_MODEL = ROOT / "hansa_nn_model.pth"
 DEFAULT_CSV = DEFAULT_DIRECTORY / "results.csv"
 DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
-SLEEP_CUTOFF_HOUR = 13
-SLEEP_CUTOFF_MINUTE = 30
 
 
 class _TrainingRunLog:
@@ -54,11 +57,12 @@ class _TrainingRunLog:
         self.directory = directory
         self.output = None
         self.console_enabled = True
+        self.console_stream = sys.stdout
 
     def _console(self, message):
         if self.console_enabled:
             try:
-                print(message, flush=True)
+                print(message, flush=True, file=self.console_stream)
             except (OSError, ValueError):
                 # The host can close its output stream while training is healthy.
                 self.console_enabled = False
@@ -119,20 +123,10 @@ class _TrainingRunLog:
             self._close()
 
 
-def evaluation_sleep_deadline(now=None):
-    """Return the next local cutoff, allowing an intentional evening restart."""
-    local_time = datetime.now() if now is None else now
-    deadline = local_time.replace(
-        hour=SLEEP_CUTOFF_HOUR, minute=SLEEP_CUTOFF_MINUTE, second=0, microsecond=0
-    )
-    return deadline + timedelta(days=1) if local_time > deadline else deadline
-
-
-def evaluation_sleep_callback(disabled):
+def training_schedule(disabled):
     if disabled or sys.platform != "win32":
         return None
-    deadline = evaluation_sleep_deadline()
-    return lambda: datetime.now() >= deadline
+    return TrainingSchedule()
 
 
 def sleep_computer():
@@ -284,10 +278,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--disable-evaluation-sleep",
         action="store_true",
-        help=(
-            "On Windows, do not stop and put the computer to sleep after the first completed "
-            "evaluation at or after the next 1:30 PM local cutoff"
-        ),
+        help=("On Windows, bypass TOU-DR1 scheduled training pauses and final system sleep"),
     )
     parser.add_argument(
         "--search-teaching",
@@ -452,7 +443,11 @@ def _curriculum_config(args):
 
 
 def _mixed_experiment(args):
-    stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
+    schedule = current_schedule()
+    stop_after_evaluation = schedule.stop_after_batch if schedule is not None else None
+    if schedule is not None:
+        console = sys.stdout
+        schedule.report = lambda message: print(message, flush=True, file=console)
     if args.csv is not None or args.playable_model is not None:
         raise ValueError(
             "Omit --csv and --playable-model; mixed training uses the copies beside its checkpoint"
@@ -479,6 +474,10 @@ def _mixed_experiment(args):
         isinstance(path, str) and path.strip() for path in sources
     ):
         raise ValueError("The positions file must be an ordered JSON list of saved game paths")
+    if schedule is not None:
+        if not args.checkpoint.is_file():
+            raise ValueError("Choose a verified experiment checkpoint")
+        schedule.prepare()
     runner = MixedBatchRunner(
         _curriculum_config(args),
         experiment_root=args.checkpoint.absolute().parent,
@@ -514,7 +513,13 @@ def _mixed_experiment(args):
 
 def main(argv=None):
     args = parse_args(argv)
-    stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
+    with use_training_schedule(training_schedule(args.disable_evaluation_sleep)):
+        return _run(args)
+
+
+def _run(args):
+    schedule = current_schedule()
+    stop_after_evaluation = schedule.stop_after_batch if schedule is not None else None
     if args.human_teaching and not args.upgrade_demonstration:
         raise SystemExit("Human teaching requires --upgrade-demonstration.")
     if not 0 <= args.search_teaching <= 200:
@@ -811,6 +816,11 @@ def main(argv=None):
         raise SystemExit("Search teaching requires the ordinary AI action-selection policy.")
     with _TrainingRunLog(log_directory) as report:
         config = _curriculum_config(args)
+        if schedule is not None:
+            schedule.report = report
+            # Checkpoint and command validations above run first; avoid
+            # expensive runner setup/generation until an eligible window.
+            schedule.prepare()
         runner_type = (
             UpgradeDemonstrationCurriculumRunner
             if args.upgrade_demonstration
@@ -844,7 +854,7 @@ def main(argv=None):
         runner.run()
         if runner.stopped_after_evaluation:
             report(
-                "Evaluation suite finished at or after the scheduled 1:30 PM local cutoff.\n"
+                "Scheduled 1:30 PM Pacific cutoff reached; final batch is complete.\n"
                 "Training progress is saved; requesting full-system sleep."
             )
             sleep_computer()
