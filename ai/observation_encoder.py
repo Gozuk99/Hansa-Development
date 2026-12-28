@@ -592,15 +592,15 @@ class ObservationEncoder:
         ]
 
     def _route_reward_history_features(self, game):
-        """Expose pending Move->Claim and consumed Move-focus state by route slot."""
+        """Expose public engine-owned Move history, never reward bookkeeping."""
         player = game.current_player
-        pending = player.pending_move_claim_route_slots
-        rewarded = player.rewarded_move_focus_route_slots
+        pending = player.visible_move_claim_route_slots
+        focused = player.visible_move_focus_route_slots
         features = [0] * self.ROUTE_REWARD_HISTORY_SIZE
         for route_slot in range(len(game.selected_map.routes)):
             base = route_slot * 2
             features[base] = int(route_slot in pending)
-            features[base + 1] = int(route_slot in rewarded)
+            features[base + 1] = int(route_slot in focused)
         return features
 
     def assign_mission_card_mapping(self, game, player, observer=None):

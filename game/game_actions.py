@@ -417,6 +417,26 @@ def get_adjacent_routes(current_route, start_route_region):
     return adjacent_routes
 
 
+def record_visible_move_routes(game, player, snapshot):
+    """Record public paid-Move facts, not reward eligibility or trainer history."""
+    if snapshot is None:
+        return
+    completed = set()
+    focused = set()
+    for slot, (route, before) in enumerate(zip(game.selected_map.routes, snapshot, strict=True)):
+        if route.is_controlled_by(player) and not all(owner is player for owner, _ in before):
+            completed.add(slot)
+        changed_destinations = sum(
+            post.owner is player and (post.owner, post.owner_piece_shape) != previous
+            for post, previous in zip(route.posts, before, strict=True)
+        )
+        if changed_destinations >= 2:
+            focused.add(slot)
+    player.visible_move_claim_route_slots = frozenset(completed)
+    if focused:
+        player.visible_move_focus_route_slots = player.visible_move_focus_route_slots | focused
+
+
 def move_action(game, post):
     player = game.current_player
 
@@ -459,8 +479,10 @@ def move_action(game, post):
                     or game.waiting_for_place2_from_route
                     or game.waiting_for_place2_in_scotland_or_wales
                 ):
+                    snapshot = game.normal_move_pre_board_snapshot
                     game.clear_normal_move_pre_board_snapshot()
                     player.spend_action(is_move=True)
+                    record_visible_move_routes(game, player, snapshot)
                 else:
                     if game.waiting_for_bm_move3:
                         game.waiting_for_bm_move3 = False
@@ -721,6 +743,11 @@ def finalize_route_claim(game, route, placed_piece_shape=None):
     reset_pieces = update_stock_and_reset(route, game.current_player, placed_piece_shape)
     handle_bonus_marker(game, game.current_player, route, reset_pieces)
     game.current_player.spend_action()
+    player = game.current_player
+    if player.visible_move_focus_route_slots:
+        player.visible_move_focus_route_slots = player.visible_move_focus_route_slots - {
+            game.selected_map.routes.index(route)
+        }
     game.check_for_east_west_connection()
 
 

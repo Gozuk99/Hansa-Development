@@ -292,18 +292,22 @@ workflow clicks. Starting a new turn resets all three values to zero. Granting
 extra actions, forfeiting actions, bonus-marker workflows, and response
 workflows do not increment them.
 
-## Per-route reward history
+## Per-route public Move history
 
 Indices `4644..4723` contain two values for each of the 40 canonical route slots:
 
 | Route offset | Meaning |
 |---:|---|
-| `route_slot * 2` | Route currently qualifies for the existing Move-to-Claim reward |
-| `route_slot * 2 + 1` | Route has already received the existing Move-focus reward |
+| `route_slot * 2` | The current player's preceding paid Move newly completed this route |
+| `route_slot * 2 + 1` | A paid Move added or genuinely changed at least two of the current player's destination pieces on this route since their last claim there |
 
-Unused route slots are zero. Move-to-Claim flags expire under the existing
-next-paid-action and turn-boundary rules. Move-focus flags remain set until the
-corresponding route is claimed.
+Unused route slots are zero. The first flag expires at the next paid action
+or turn boundary. The second is public movement provenance, cleared when that
+player claims the route. Both are recorded by the same engine path for
+self-play, desktop games, archive replay and search. They do not expose the
+trainer's private reward ledgers or guarantee that a reward is eligible.
+Legacy positions without the new public history use neutral zero flags. The
+fixed observation width, route layout and checkpoint tensor shapes are retained.
 
 `Game.get_legal_actions()` and `ai_action_mask()` evaluate legality for
 `active_player` in response phases. The observation builder pairs that same
