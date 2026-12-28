@@ -77,6 +77,30 @@ class FocusedCurriculumCLITests(unittest.TestCase):
             teach.assert_called_once_with(upgrade.return_value, 200)
             self.loader.assert_called_once_with(self.checkpoint)
 
+    def test_human_teaching_opt_in_and_combines_with_save(self):
+        self.assertFalse(cli.parse_args([]).human_teaching)
+        with self.assertRaisesRegex(SystemExit, "requires --upgrade-demonstration"):
+            cli.main(["--human-teaching"])
+        with (
+            patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as upgrade,
+            patch("experiments.human_teacher.teach_batch") as teach,
+        ):
+            upgrade.return_value.run.side_effect = RuntimeError("stop before games")
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(
+                    [
+                        "--checkpoint",
+                        str(self.checkpoint),
+                        "--iterations",
+                        "10",
+                        "--upgrade-demonstration",
+                        "--search-teaching",
+                        "--human-teaching",
+                    ]
+                )
+            upgrade.return_value.human_teaching_callback()
+            teach.assert_called_once_with(upgrade.return_value)
+
     def test_search_teacher_position_count_bounds(self):
         self.assertEqual(cli.parse_args([]).search_teaching, 0)
         self.assertEqual(cli.parse_args(["--search-teaching"]).search_teaching, 200)
