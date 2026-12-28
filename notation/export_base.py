@@ -83,15 +83,26 @@ def _cycle_steps(cycle, can_relocate):
     raise HTNError("Unsupported Move: no legal HTN swaps reproduce this rotation")
 
 
-def _move_item(pickups, placements, *, can_relocate=None, interleaved=False):
+def _move_item(
+    pickups, placements, *, can_relocate=None, interleaved=False, omit_paid_returns=False
+):
     """Write pickup-first relocations as steps on a progressively updated board."""
+    pairs = tuple(zip(pickups, placements, strict=True))
+    # A paid Move still costs one action when some picked-up pieces return to
+    # their own posts. HTN records its actual relocations; the archive keeps
+    # the exact original interactions. Never omit a wholly stationary Move,
+    # or apply this normalization to permanent-marker movement.
+    if omit_paid_returns:
+        pairs = tuple((source, dest) for source, dest in pairs if source != dest)
+        if not pairs:
+            raise HTNError("Unsupported Move: every piece returned to its original post")
     if interleaved and (
         len(set(pickups)) != len(pickups)
         or len(set(placements)) != len(placements)
-        or not set(pickups).isdisjoint(placements)
+        or not {source for source, _ in pairs}.isdisjoint(dest for _, dest in pairs)
     ):
         raise HTNError("Unsupported interleaved Move: pickup and destination posts overlap")
-    pending = dict(zip(pickups, placements, strict=True))
+    pending = dict(pairs)
     steps = []
     while pending:
         for source, destination in pending.items():
@@ -270,6 +281,16 @@ def _public_outcome(game):
             )
         ),
     }
+
+
+def _export_outcome(game, *, paid_move=False):
+    outcome = _public_outcome(game)
+    if paid_move:
+        outcome["paid actions"] = tuple(
+            (player.paid_actions_spent_this_turn, player.paid_move_actions_spent_this_turn)
+            for player in game.players
+        )
+    return outcome
 
 
 def export_base_game(record, *, initial_favours=None):
@@ -484,7 +505,11 @@ def export_base_game(record, *, initial_favours=None):
 
             try:
                 item = _move_item(
-                    pickups, placements, can_relocate=can_relocate, interleaved=interleaved_move
+                    pickups,
+                    placements,
+                    can_relocate=can_relocate,
+                    interleaved=interleaved_move,
+                    omit_paid_returns=True,
                 )
             except HTNError as error:
                 raise HTNError(f"Decision {number}: {error}") from error
@@ -512,10 +537,10 @@ def export_base_game(record, *, initial_favours=None):
             and game.turn_number != turn
             and outcomes
         ):
-            outcomes[-1] = _public_outcome(game)
+            outcomes[-1] = _export_outcome(game, paid_move="paid actions" in outcomes[-1])
         if item:
             turns.setdefault(turn, [f"{turn}. {actor.order}:"]).append(item)
-            outcomes.append(_public_outcome(game))
+            outcomes.append(_export_outcome(game, paid_move=item.startswith("M ")))
 
     if not game.game_end:
         raise HTNError("Prototype export requires a complete game")
@@ -524,7 +549,9 @@ def export_base_game(record, *, initial_favours=None):
 
     def verify_item(position, item):
         expected = next(expected_outcomes, None)
-        actual = _public_outcome(position)
+        actual = _export_outcome(
+            position, paid_move=expected is not None and "paid actions" in expected
+        )
         if expected != actual:
             differences = ", ".join(
                 name
