@@ -1,4 +1,4 @@
-"""Opt-in, bounded SAVE-inspired same-turn lessons for the existing Q head.
+"""Opt-in, bounded SAVE-inspired strategic lessons for the existing Q head.
 
 Not full AlphaZero/SAVE training. No rules or reward changes. Search outcomes
 are conservative preferences, never fabricated Q-return targets.
@@ -42,6 +42,7 @@ from training.self_play import (
 BATCH_SECONDS = 180.0
 LEARNING_RESERVE_SECONDS = 10.0
 POSITION_SECONDS = 5.0
+TRADEOFF_FRACTION = 0.1
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,10 @@ class TurnOutcome:
     reusable_merchants: int = 0
     unused_markers: tuple[str, ...] = ()
     owned_tiles: tuple[str, ...] = ()
+    opponent_vp: tuple[int, ...] = ()
+    offices: int = 0
+    marker_count: int = 0
+    prestige: int = 0
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,7 @@ class LessonResult:
     preference: Preference | None = None
     interactions: int = 0
     comparisons: int = 0
+    kind: str | None = None
 
 
 def _outcome(board, root):
@@ -93,6 +99,25 @@ def _outcome(board, root):
         ),
         tuple(sorted(marker.type for marker in p.bonus_markers)),
         tuple(sorted(p.tiles)),
+        tuple(player.score for seat, player in enumerate(board.players) if seat != root),
+        sum(
+            office.controller is p for city in board.selected_map.cities for office in city.offices
+        ),
+        len(p.bonus_markers) + len(p.used_bonus_markers),
+        (
+            board.selected_map.specialprestigepoints.get_special_prestige_points_for_player(p)
+            if board.selected_map.specialprestigepoints is not None
+            else 0
+        ),
+    )
+
+
+def _preserves_resources(better, baseline):
+    return (
+        better.reusable_merchants >= baseline.reusable_merchants
+        and Counter(better.unused_markers) >= Counter(baseline.unused_markers)
+        and Counter(better.owned_tiles) >= Counter(baseline.owned_tiles)
+        and all(a >= b for a, b in zip(better.upgrades, baseline.upgrades, strict=True))
     )
 
 
@@ -108,22 +133,43 @@ def _clear_improvement(better, baseline):
     # Deliberately NOT a general position evaluator. Accept a clear
     # scoring gain or a realized permanent upgrade with no regression in
     # projected score, margin or other upgrade tracks.
-    no_worse_upgrade = all(a >= b for a, b in zip(better.upgrades, baseline.upgrades, strict=True))
     no_worse_score = better.score >= baseline.score and better.margin >= baseline.margin
     strict_score = better.score > baseline.score and better.margin > baseline.margin
     strict_upgrade = better.upgrades != baseline.upgrades
     # Do not teach a superficially higher score bought by consuming a scarce
     # reusable merchant or an unused BM. Tradeoffs are incomparable here.
-    resources_preserved = (
-        better.reusable_merchants >= baseline.reusable_merchants
-        and Counter(better.unused_markers) >= Counter(baseline.unused_markers)
-        and Counter(better.owned_tiles) >= Counter(baseline.owned_tiles)
+    return (
+        no_worse_score
+        and _preserves_resources(better, baseline)
+        and (strict_score or strict_upgrade)
+    )
+
+
+def _strategic_tradeoff(better, baseline):
+    """Only investigate a real, realized investment that gave an opponent VP."""
+    if better.terminal or baseline.terminal:
+        return False
+    investment = (
+        better.upgrades != baseline.upgrades
+        or better.offices > baseline.offices
+        or better.marker_count > baseline.marker_count
+        or better.prestige > baseline.prestige
+    )
+    opponent_gain = any(
+        a > b for a, b in zip(better.opponent_vp, baseline.opponent_vp, strict=True)
     )
     return (
-        no_worse_upgrade
-        and no_worse_score
-        and resources_preserved
-        and (strict_score or strict_upgrade)
+        investment
+        and opponent_gain
+        and (better.score < baseline.score or better.margin < baseline.margin)
+        and _preserves_resources(better, baseline)
+    )
+
+
+def _tradeoff_paid_off(better, baseline):
+    """Require actual projected gain and better margin at the longer horizon."""
+    return _clear_improvement(better, baseline) and (
+        better.won or (better.score > baseline.score and better.margin > baseline.margin)
     )
 
 
@@ -195,6 +241,8 @@ def _rollouts(
     *,
     greedy=False,
     full_income_square_green_city=False,
+    next_turn=False,
+    first_turn_outcomes=None,
 ):
     """Paired independent worlds, batching simultaneous inference requests.
 
@@ -204,6 +252,7 @@ def _rollouts(
     """
     root = game.active_player
     starting_turn = game.turn_number
+    final_turn = starting_turn + (len(game.players) + 1 if next_turn else 1)
     jobs = [
         [_clone(game, random.Random(seed), marker_knowledge), random.Random(seed), a, 0, 0, False]
         for a in actions
@@ -211,6 +260,16 @@ def _rollouts(
     outcomes = [None] * len(jobs)
     interactions = 0
     pending = list(range(len(jobs)))
+
+    def reached_boundary(index, board):
+        if board.game_end or board.turn_number > starting_turn:
+            if first_turn_outcomes is not None and first_turn_outcomes[index] is None:
+                first_turn_outcomes[index] = _outcome(board, root)
+        if board.game_end or board.turn_number >= final_turn:
+            outcomes[index] = _outcome(board, root)
+            return True
+        return False
+
     while pending:
         requests, next_pending = [], []
         for index in pending:
@@ -234,8 +293,7 @@ def _rollouts(
             adapter.apply(board, action, state)
             jobs[index][3] += 1
             interactions += 1
-            if board.game_end or board.turn_number > starting_turn:
-                outcomes[index] = _outcome(board, root)
+            if reached_boundary(index, board):
                 continue
             state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
             while state is None:
@@ -245,8 +303,7 @@ def _rollouts(
                 validate_game(board)
                 jobs[index][3] += 1
                 interactions += 1
-                if board.game_end or board.turn_number > starting_turn:
-                    outcomes[index] = _outcome(board, root)
+                if reached_boundary(index, board):
                     break
                 state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
             if (
@@ -293,6 +350,7 @@ def find_preference(
     max_seconds=5.0,
     max_interactions=100,
     full_income_square_green_city=False,
+    allow_tradeoff=False,
 ):
     """Return a preference only when all fresh paired confirmations agree."""
     if model.training:
@@ -366,12 +424,24 @@ def find_preference(
         for i, outcome in enumerate(results[1:], 1)
         if outcome is not None and _clear_improvement(outcome, baseline)
     ]
+    tradeoff = False
     if not improved:
-        status = "incomplete_discovery" if any(r is None for r in results) else "no_improvement"
-        return LessonResult(status, interactions=interactions)
-    best = max(improved, key=lambda i: (results[i].won, results[i].margin, results[i].score))
+        eligible = [
+            i
+            for i, outcome in enumerate(results[1:], 1)
+            if allow_tradeoff and outcome is not None and _strategic_tradeoff(outcome, baseline)
+        ]
+        if not eligible:
+            status = "incomplete_discovery" if any(r is None for r in results) else "no_improvement"
+            return LessonResult(status, interactions=interactions)
+        # Try only one costly candidate. No change to ordinary lesson selection.
+        best = max(eligible, key=lambda i: (results[i].margin, results[i].score))
+        tradeoff = True
+    else:
+        best = max(improved, key=lambda i: (results[i].won, results[i].margin, results[i].score))
     comparisons = 0
     for confirmation in range(confirmation_pairs):
+        first_turn = [None, None] if tradeoff else None
         results, used = _rollouts(
             game,
             adapter,
@@ -382,17 +452,37 @@ def find_preference(
             max_interactions,
             greedy=confirmation == 0,
             full_income_square_green_city=full_income_square_green_city,
+            next_turn=tradeoff,
+            first_turn_outcomes=first_turn,
         )
         interactions += used
         if any(r is None for r in results):
             return LessonResult(
-                "incomplete_confirmation", interactions=interactions, comparisons=comparisons
+                "tradeoff_incomplete" if tradeoff else "incomplete_confirmation",
+                interactions=interactions,
+                comparisons=comparisons,
             )
         comparisons += 1
-        if not _clear_improvement(results[1], results[0]):
-            return LessonResult("unconfirmed", interactions=interactions, comparisons=comparisons)
+        if tradeoff:
+            confirmed = (
+                all(r is not None for r in first_turn)
+                and _strategic_tradeoff(first_turn[1], first_turn[0])
+                and _tradeoff_paid_off(results[1], results[0])
+            )
+        else:
+            confirmed = _clear_improvement(results[1], results[0])
+        if not confirmed:
+            return LessonResult(
+                "tradeoff_unconfirmed" if tradeoff else "unconfirmed",
+                interactions=interactions,
+                comparisons=comparisons,
+            )
     return LessonResult(
-        "accepted", Preference(observation, selected[best], selected[0]), interactions, comparisons
+        "accepted",
+        Preference(observation, selected[best], selected[0]),
+        interactions,
+        comparisons,
+        "tradeoff" if tradeoff else "same_turn",
     )
 
 
@@ -489,6 +579,12 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
     gather_deadline = deadline - LEARNING_RESERVE_SECONDS
     statuses = Counter()
     preferences = []
+    kinds = Counter()
+    tradeoff_slots = set(
+        random.Random(runner.config.seed + runner.batch_number * 100_003).sample(
+            range(positions), int(positions * TRADEOFF_FRACTION)
+        )
+    )
     interactions = comparisons = attempted = lifted = 0
     loss = 0.0
     updated = False
@@ -536,6 +632,7 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
                     model,
                     seed=seed,
                     max_seconds=remaining,
+                    allow_tradeoff=index in tradeoff_slots,
                     full_income_square_green_city=runner.trainer.config.full_income_square_green_city,
                 )
             except Exception as error:
@@ -547,6 +644,7 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
             comparisons += result.comparisons
             if result.status == "accepted" and result.preference is not None:
                 preferences.append(result.preference)
+                kinds[result.kind or "same_turn"] += 1
         cutoff = runner.stop_after_evaluation_callback and runner.stop_after_evaluation_callback()
         if preferences and perf_counter() < deadline and not cutoff:
             # The optimizer might fail or consume its remaining time. Snapshot
@@ -606,8 +704,8 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
         model.train(mode)
     elapsed = perf_counter() - started
     runner._report(
-        f"Experimental same-turn search: {len(preferences)}/{positions} accepted; "
-        f"{dict(sorted(statuses.items()))}; {interactions} interactions; "
+        f"Experimental bounded strategic search: {len(preferences)}/{positions} accepted; "
+        f"{dict(sorted(statuses.items()))}; lesson types {dict(sorted(kinds.items()))}; {interactions} interactions; "
         f"{comparisons} completed confirmation pairs; preference loss {loss:.3f}; "
         f"Q comparison margin improved {lifted}/{len(preferences)}; "
         f"updated_in_memory={updated}; {elapsed:.1f}s"
@@ -618,6 +716,8 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
         "attempted": attempted,
         "statuses": dict(sorted(statuses.items())),
         "accepted": len(preferences),
+        "accepted_types": dict(sorted(kinds.items())),
+        "tradeoff_slots": len(tradeoff_slots),
         "interactions": interactions,
         "confirmation_pairs": comparisons,
         "preference_loss": loss,
