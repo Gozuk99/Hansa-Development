@@ -26,6 +26,7 @@ from map_data.constants import (
     PRIVILEGE_COLORS,
 )
 from map_data.map_attributes import BonusMarker
+from training.tou_schedule import pause_training
 
 GENERATOR_VERSION = 9
 FAVOUR_PAYMENT_LAYOUT_VERSION = 1
@@ -1204,6 +1205,7 @@ def generate_state(request: GenerationRequest, *, max_attempts: int = 2_000) -> 
     ):
         raise ValueError("Scotland and dual-region scenarios require 4 or 5 players")
     for attempt in range(max_attempts):
+        pause_training()
         generated = _build_once(request, request.seed + attempt * 1_000_003)
         if generated is not None:
             return generated

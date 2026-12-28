@@ -30,6 +30,7 @@ from map_data.constants import (
     DARK_GREEN,
     CITY_KEYS_MAX_VALUES,
 )
+from training.tou_schedule import pause_training
 from training.balanced_state_generator import (
     BRITANNIA_END_TRAINING_SCORE_SPREAD,
     DEFAULT_PROJECTED_SCORE_SPREAD,
@@ -1336,6 +1337,7 @@ def generate_upgrade_demonstration(
 
         maturity_profile = _PROFILE_BY_NAME[stage]
     for attempt in range(MAX_ATTEMPTS):
+        pause_training()
         attempt_seed = seed + attempt * 8 * 1_000_003
         try:
             if stage == "fresh" or (stage == "early" and network_size is None):
@@ -1384,6 +1386,7 @@ def generate_upgrade_demonstration(
         and network_size is not None
     ):
         for attempt in range(MAX_ATTEMPTS):
+            pause_training()
             attempt_seed = seed + (MAX_ATTEMPTS + attempt) * 8 * 1_000_003
             try:
                 result = _fresh(

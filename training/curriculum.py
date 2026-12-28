@@ -44,6 +44,7 @@ from training.results_schema import (
     maturity_from_stage_name as _maturity_from_stage_name,
     scenario as _scenario_from_legacy_row,
 )
+from training.tou_schedule import current_schedule, pause_training, paused_seconds
 from training.self_play import (
     MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS,
     NORMAL_EXPLORATION_MODE,
@@ -1885,6 +1886,7 @@ class CurriculumRunner:
                         )
 
             for retry_count in range(attempt_count):
+                pause_training()
                 retry = (
                     ""
                     if retry_count == 0
@@ -1893,6 +1895,7 @@ class CurriculumRunner:
                 seed = self.config.seed + self.game_number * 10_007 + retry_count
                 setup_seed = self._training_attempt_setup_seed(seed, retry_count)
                 generation_started = perf_counter()
+                generation_paused = paused_seconds()
                 self._latest_descriptor = None
                 try:
                     if retry_count < attempt_group_size:
@@ -1909,7 +1912,9 @@ class CurriculumRunner:
                     self._report(f"Training Setup {game_number_label}{retry}: {retry_reason}")
                     record_failure(retry_count, setup_seed, None, retry_reason)
                     continue
-                generation_seconds = perf_counter() - generation_started
+                generation_seconds = (
+                    perf_counter() - generation_started - (paused_seconds() - generation_paused)
+                )
                 maturity = (descriptor.scenario or stage.name).partition("+")[0]
                 exploration_maturity = _maturity_from_stage_name(maturity)
                 staged_game_label = f"{exploration_maturity.title():<5} {game_number_label}"
@@ -1992,11 +1997,15 @@ class CurriculumRunner:
                         )
                     )
                 descriptors.append(descriptor)
+                pause_training()
                 learning_started = perf_counter()
+                learning_paused = paused_seconds()
                 game_loss = self.trainer.update_model(
                     (trajectory,), curriculum_maturities=(maturity,)
                 )
-                learning_seconds = perf_counter() - learning_started
+                learning_seconds = (
+                    perf_counter() - learning_started - (paused_seconds() - learning_paused)
+                )
                 pending_shadow_filter_rows.extend(
                     self._shadow_filter_rows(
                         trajectory,
@@ -2127,6 +2136,7 @@ class CurriculumRunner:
                 evaluation_suite_version = 0
                 total_games = self.config.evaluation_games_per_batch
                 for index in range(total_games):
+                    pause_training()
                     evaluation_index = (self.batch_number - 1) * total_games + index
                     map_num, player_count = EVALUATION_CONFIGURATIONS[
                         evaluation_index % len(EVALUATION_CONFIGURATIONS)
@@ -2148,6 +2158,7 @@ class CurriculumRunner:
                 failure_reason = None
                 evaluation_retry_limit = min(self.config.retry_limit, EVALUATION_RETRY_LIMIT)
                 for retry_count in range(evaluation_retry_limit + 1):
+                    pause_training()
                     retry = "" if retry_count == 0 else f" (retry {retry_count})"
                     self._report(f"Evaluation game {index + 1}/{total_games}{retry}...")
                     action_seed = descriptor.action_seed + retry_count
@@ -2202,6 +2213,7 @@ class CurriculumRunner:
                         f"with {failure_reason}; keeping the fixed state for the next batch"
                     )
                     continue
+                pause_training()
                 evaluation_loss = self.trainer.trajectory_loss(trajectory)
                 result = getattr(trajectory, "completion_reason", "normal")
                 displayed_result = (
@@ -2321,7 +2333,11 @@ class CurriculumRunner:
             self._create_rolling_backup(completed_batch=True)
         elif self.batch_number and "results_sha256" not in saved:
             self._preserve_legacy_backup()
+        schedule = current_schedule()
         for run_batch_index in range(self.config.iterations):
+            if schedule is not None and not schedule.before_batch():
+                self.stopped_after_evaluation = True
+                break
             self.run_batch_number = run_batch_index + 1
             stage = self.config.stages[self.stage_index]
             stage_label = self._stage_label(stage)
@@ -2349,20 +2365,18 @@ class CurriculumRunner:
                 teacher = getattr(self, "search_teaching_callback", None)
                 self.search_teaching_summary = None
                 if teacher is not None:
+                    pause_training(reserve_seconds=300)
                     self.search_teaching_summary = teacher()
                 human_teacher = getattr(self, "human_teaching_callback", None)
                 self.human_teaching_summary = None
                 if human_teacher is not None:
+                    pause_training(reserve_seconds=60)
                     self.human_teaching_summary = human_teacher()
                 (
                     evaluation_rows,
                     evaluation_trajectories,
                     evaluation_unfinished,
                 ) = self._collect_evaluation(stage, batch_directory)
-                stop_after_evaluation = (
-                    self.stop_after_evaluation_callback is not None
-                    and self.stop_after_evaluation_callback()
-                )
                 if self._should_promote(
                     training_rows,
                     evaluation_rows,
@@ -2393,7 +2407,10 @@ class CurriculumRunner:
                     self.trainer.model.save_model(self.playable_model_path)
                 backup = self._create_rolling_backup(completed_batch=True)
                 self._report(f"Saved final batch progress and evaluation result ({backup.name})")
-                if stop_after_evaluation:
+                if (
+                    self.stop_after_evaluation_callback is not None
+                    and self.stop_after_evaluation_callback()
+                ):
                     self.stopped_after_evaluation = True
                     self._report(
                         "Scheduled stop requested after evaluation; "

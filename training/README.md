@@ -189,12 +189,27 @@ recovery data, exports the playable model, and adds those games to the CSV. It
 saves the final recovery information and evaluation rows after the suite, but
 does not rewrite the unchanged playable model.
 
-On Windows, the first completed evaluation at or after the next 1:30 PM
-local cutoff saves the batch, stops training, and requests computer sleep.
-A long batch can finish past the cutoff; it is never interrupted. Starting
-after 1:30 PM targets the following day's cutoff. Waking the computer does
-not start another batch. Pass `--disable-evaluation-sleep` to keep running.
-Other platforms do not schedule a stop or request sleep.
+On Windows, training uses the [SDG&E TOU-DR1 super off-peak schedule](https://www.sdge.com/super-off-peak-residential)
+in Pacific time:
+
+- Weekdays: midnight–6 AM and 10 AM–2 PM. No new batch starts after 5:30 AM
+  until 10 AM. An active batch pauses at the next safe work boundary at 6 AM
+  and resumes at 10 AM. The computer stays awake during this wait.
+- Weekends and tariff holidays: midnight–2 PM, without a morning pause.
+- Every day: no new batch starts after 1:30 PM. Finish and save the final
+  batch, including evaluation, then request system sleep. If the batch takes
+  longer than expected, it may finish past 2 PM; this is intentional.
+- Launching in a gap waits for the next eligible start rather than starting
+  work immediately. Waiting does not count as game or learning execution time.
+  A pause does not change any game, optimizer state, or checkpoint counters.
+
+The morning boundary is cooperative: it does not interrupt an individual
+engine action, generator attempt, GPU operation, or atomic checkpoint write
+already in progress. The existing `--disable-evaluation-sleep` flag bypasses
+both scheduled pauses and final system sleep; other platforms remain
+unscheduled. A finite requested batch count still ends normally when finished
+before the final cutoff. Waking after the final system sleep does not
+automatically restart training.
 
 The default generated training cycle shuffles 20 starts: 10 fresh (50%),
 0 early, 3 mid (15%), 4 late (20%), and 3 end (15%). Fresh starts already cover

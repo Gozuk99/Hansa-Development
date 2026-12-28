@@ -6792,6 +6792,79 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
         self.assertEqual(first.final_scores, second.final_scores)
 
+    def test_morning_pause_preserves_real_game_and_checkpoint(self):
+        from contextlib import nullcontext
+        from datetime import datetime, timedelta
+        from training.tou_schedule import TrainingSchedule, use_training_schedule
+
+        from tests.action_helpers import evaluation_state
+
+        state_path = evaluation_state("map1_3p_near_score")
+        trainer = self.trainer(seed=124)
+        control = self.trainer(seed=124)
+        expected = control.collect_game(state_path)
+        self.assertTrue(expected.completed)
+        self.assertGreater(len(expected.action_trace), 1)
+        wall = datetime(2026, 12, 28, 5, 0)
+        waits = []
+        calls = 0
+
+        def wait(seconds):
+            nonlocal wall
+            waits.append(seconds)
+            wall += timedelta(seconds=seconds)
+
+        schedule = TrainingSchedule(
+            clock=lambda: wall, wait=wait, keep_awake=nullcontext, report=lambda _: None
+        )
+        original_pause = schedule.pause_active
+
+        def pause(**kwargs):
+            nonlocal calls, wall
+            calls += 1
+            if calls == 3:
+                # Cross the hard boundary while inside the game's action loop.
+                wall = datetime(2026, 12, 28, 6)
+            return original_pause(**kwargs)
+
+        with use_training_schedule(schedule):
+            self.assertTrue(schedule.before_batch())
+            with mock.patch.object(schedule, "pause_active", side_effect=pause):
+                actual = trainer.collect_game(state_path)
+            trainer.update_model((actual,))
+        self.assertTrue(waits)
+        self.assertEqual(sum(waits), 4 * 3600)
+        self.assertEqual(actual.action_trace, expected.action_trace)
+        self.assertEqual(actual.final_scores, expected.final_scores)
+        self.assertEqual(actual.terminal_rewards, expected.terminal_rewards)
+        self.assertEqual(
+            [decision.reward_to_go for decision in actual.decisions],
+            [decision.reward_to_go for decision in expected.decisions],
+        )
+        control.update_model((expected,))
+        self.assertTrue(
+            all(
+                torch.equal(a, b)
+                for a, b in zip(trainer.model.parameters(), control.model.parameters())
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "model.pth"
+            trainer.save_checkpoint(checkpoint, (state_path,))
+            restored = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(restored.progress.training_updates, trainer.progress.training_updates)
+            self.assertEqual(restored.rng.getstate(), trainer.rng.getstate())
+            self.assertTrue(
+                all(
+                    torch.equal(a, b)
+                    for a, b in zip(trainer.model.parameters(), restored.model.parameters())
+                )
+            )
+            self.assertEqual(
+                restored.collect_game(state_path).action_trace,
+                trainer.collect_game(state_path).action_trace,
+            )
+
     def test_pointless_move_attribution_audit_does_not_change_seeded_gameplay(self):
         enabled_config = replace(
             self.trainer_config(seed=199),
