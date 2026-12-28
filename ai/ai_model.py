@@ -25,6 +25,13 @@ from ai.owner_input import (
     metadata as owner_metadata,
     validate as validate_owner_input,
 )
+from ai.post_symmetry import (
+    CANONICAL_POSTS,
+    NATIVE_POSTS,
+    PostSymmetry,
+    metadata as post_symmetry_metadata,
+    validate as validate_post_symmetry,
+)
 from ai.slot_alignment import (
     LEGACY_MODEL_LAYOUT_VERSION,
     MODEL_LAYOUT_VERSION,
@@ -69,6 +76,8 @@ class HansaNN(nn.Module):
             nn.init.eye_(self.shared_layer3.weight)
             nn.init.zeros_(self.shared_layer3.bias)
         self.slot_alignment = BritanniaSlotAlignment().to(device)
+        self.post_symmetry = PostSymmetry().to(device)
+        self.post_symmetry_version = NATIVE_POSTS
         self.model_layout_version = MODEL_LAYOUT_VERSION
         self.owner_input_version = SCALAR
         self._configure_owner_input(owner_input_version)
@@ -126,26 +135,46 @@ class HansaNN(nn.Module):
             return observation, None
         return self.slot_alignment.encode(observation.to(device))
 
-    def _native_scores(self, scores, affected):
-        if affected is None:
-            return scores
-        return self.slot_alignment.native_scores(scores, affected)
+    def enable_post_symmetry(self):
+        """Explicitly opt an aligned model into canonical post inputs."""
+        if self.model_layout_version != MODEL_LAYOUT_VERSION:
+            raise ValueError("Post symmetry requires the aligned model layout")
+        self.post_symmetry_version = CANONICAL_POSTS
+
+    def _model_observation(self, observation):
+        mapping = None
+        if self.post_symmetry_version == CANONICAL_POSTS:
+            observation, mapping = self.post_symmetry.encode(observation.to(device))
+        aligned, affected = self._aligned_observation(observation)
+        return aligned, affected, mapping
+
+    def _native_scores(self, scores, affected, mapping=None):
+        if affected is not None:
+            scores = self.slot_alignment.native_scores(scores, affected)
+        if mapping is not None:
+            scores = self.post_symmetry.native_scores(scores, mapping)
+        return scores
 
     def forward(self, observation):
-        observation, affected = self._aligned_observation(observation)
+        observation, affected, mapping = self._model_observation(observation)
         features = self._shared_features(observation)
         return HansaNNOutput(
-            q_values=self._native_scores(self.layer3(features), affected),
-            policy_logits=self._native_scores(self.policy_head(features.detach()), affected),
+            q_values=self._native_scores(self.layer3(features), affected, mapping),
+            policy_logits=self._native_scores(
+                self.policy_head(features.detach()), affected, mapping
+            ),
         )
 
     def forward_q(self, observation):
         """Run the shared representation and Q head without the shadow policy head."""
-        observation, affected = self._aligned_observation(observation)
-        return self._native_scores(self.layer3(self._shared_features(observation)), affected)
+        observation, affected, mapping = self._model_observation(observation)
+        return self._native_scores(
+            self.layer3(self._shared_features(observation)), affected, mapping
+        )
 
     def _load_checkpoint_state(self, checkpoint, artifact):
         self.model_layout_version = model_layout_version(checkpoint, artifact)
+        self.post_symmetry_version = validate_post_symmetry(checkpoint, artifact)
         self._configure_owner_input(validate_owner_input(checkpoint, artifact))
         state_dict = checkpoint["state_dict"]
         legacy_layer1 = state_dict.get("layer1.weight")
@@ -235,6 +264,7 @@ class HansaNN(nn.Module):
                     "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
                     "state_dict": self.state_dict(),
                     "model_layout_version": self.model_layout_version,
+                    **post_symmetry_metadata(self.post_symmetry_version),
                     **owner_metadata(self.owner_input_version),
                     **action_schema_metadata(),
                     **observation_schema_metadata(),

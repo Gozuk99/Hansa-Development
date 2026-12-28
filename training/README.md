@@ -744,3 +744,38 @@ the widened first-layer weight matrix**, since independent columns cannot
 recover distinct moments from the old scalar. All other parameters and their
 optimizer moments and steps are retained. This is an experiment, not a guarantee
 of stronger play.
+
+
+### Optional canonical-post input trial
+
+After an expanded-owner batch has completed with its verified backup, compare
+interchangeable non-maritime post inputs in a separate experiment:
+
+```powershell
+python tools/run_curriculum_training.py --upgrade-demonstration --search-teaching --human-teaching --expanded-owner-input --canonical-posts --iterations 500 --batch 100
+```
+
+The first launch creates `training_output/expanded_owner_post_symmetry/` from the
+latest verified completed backup in the existing expanded-owner trial's
+`training_checkpoint.pth.run/backups/` folder. It refuses an absent, incomplete,
+damaged or wrong-representation source instead of falling back to the scalar
+model. It copies the results history, preserves every existing expanded model
+parameter and Adam moment, and records the verified source hashes in
+`trial_origin.json`. Neither the original scalar run nor the existing expanded
+trial is modified. Omit `--canonical-posts` to continue the existing expanded run.
+
+Only the model representation changes: the engine keeps its exact 4,869 raw
+features, physical post/action indices, legal masks, rewards, saves and HTN
+records. Within a non-maritime route, current post occupancy and its pre-Move
+snapshot are sorted together; scores are remapped back to native interactions.
+Identical observable post tuples share a mean score, while maritime post
+positions, route identities, held piece order and route-level marker selectors
+remain distinct. Both the Q and policy heads use the same mapping, and the
+expanded model retains its 9,831 internal inputs.
+
+Checkpoint metadata and the results/evaluation record field
+`post_symmetry_version` distinguish native (0, including older models) and
+canonical posts (1). This is an explicit experiment, not an automatic upgrade
+of historical or active models. Old weights are not generally invariant to the
+new representation, so initial predictions may change; verify isolated gameplay
+and training measurements before promotion. No additional reward is awarded.
