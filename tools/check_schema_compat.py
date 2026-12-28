@@ -46,12 +46,19 @@ def check_model(path: str) -> int:
     if torch is None:
         print("PyTorch not available; cannot check model files")
         return 4
+    from ai.owner_input import validate as validate_owner_input
+
     loaded = torch.load(path, map_location="cpu", weights_only=True)
     if isinstance(loaded, dict) and "state_dict" in loaded:
         try:
             validate_action_schema_metadata(loaded, f"Model checkpoint {path}")
             validate_observation_schema_metadata(loaded, f"Model checkpoint {path}")
-        except (ActionSchemaCompatibilityError, ObservationSchemaCompatibilityError) as error:
+            validate_owner_input(loaded, f"Model checkpoint {path}", require_weight=False)
+        except (
+            ActionSchemaCompatibilityError,
+            ObservationSchemaCompatibilityError,
+            ValueError,
+        ) as error:
             print(f"INCOMPATIBLE: {error}")
             return 3
         print("OK: model checkpoint schema matches runtime")

@@ -29,6 +29,7 @@ from ai.observation_schema import (
     validate_model_observation_schema_metadata,
 )
 from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, model_layout_version
+from ai.owner_input import SCALAR, validate as validate_owner_input
 from game.persistence import save_game
 from tools.evaluation_suite import (
     ACTION_SEED_OFFSET,
@@ -311,6 +312,7 @@ CSV_FIELDS = (
     "evaluation_suite_size",
     "evaluation_suite_version",
     "model_layout_version",
+    "owner_input_version",
     "generation_seconds",
     "play_seconds",
     "learning_seconds",
@@ -678,6 +680,9 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
     if checkpoint.get("training_checkpoint_version") != TRAINING_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid training checkpoint version")
     training_layout = model_layout_version(checkpoint, "Training checkpoint")
+    training_owner_input = validate_owner_input(
+        checkpoint, "Training checkpoint", require_weight=False
+    )
     curriculum_state = checkpoint.get("curriculum_state")
     if compare_playable:
         training_weights = checkpoint.get("state_dict")
@@ -693,6 +698,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         raise ValueError("Rolling backup contains an invalid model checkpoint format")
     if model.get("model_checkpoint_version") != MODEL_CHECKPOINT_VERSION:
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
+    if validate_owner_input(model, "Playable model", require_weight=False) != training_owner_input:
+        raise ValueError("Completed backup has mismatched owner input encodings")
     if model_layout_version(model, "Playable model") != training_layout:
         raise ValueError("Completed backup has mismatched model layouts")
     if compare_playable:
@@ -1645,6 +1652,9 @@ class CurriculumRunner:
                 "model_layout_version",
                 LEGACY_MODEL_LAYOUT_VERSION,
             ),
+            "owner_input_version": getattr(
+                getattr(self.trainer, "model", None), "owner_input_version", SCALAR
+            ),
             "generation_seconds": _rounded_seconds(generation_seconds),
             "play_seconds": _rounded_seconds(trajectory.play_seconds),
             "learning_seconds": _rounded_seconds(learning_seconds),
@@ -1706,6 +1716,9 @@ class CurriculumRunner:
                             migrated = {field: existing.get(field, "") for field in fields}
                             migrated["model_layout_version"] = (
                                 existing.get("model_layout_version") or LEGACY_MODEL_LAYOUT_VERSION
+                            )
+                            migrated["owner_input_version"] = (
+                                existing.get("owner_input_version") or SCALAR
                             )
                             migrated["run"] = interpreted.run
                             migrated["scenario"] = interpreted.scenario

@@ -17,6 +17,14 @@ from ai.observation_schema import (
     observation_schema_metadata,
     validate_model_observation_schema_metadata,
 )
+from ai.owner_input import (
+    SCALAR,
+    EXPANDED,
+    EXPANDED_WIDTH,
+    ExpandedOwners,
+    metadata as owner_metadata,
+    validate as validate_owner_input,
+)
 from ai.slot_alignment import (
     LEGACY_MODEL_LAYOUT_VERSION,
     MODEL_LAYOUT_VERSION,
@@ -48,7 +56,7 @@ class HansaNNOutput(NamedTuple):
 class HansaNN(nn.Module):
     """Shared trunk with Q-value and shadow policy heads for every AI seat."""
 
-    def __init__(self, model_file=None):
+    def __init__(self, model_file=None, *, owner_input_version=SCALAR):
         super().__init__()
         devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
         with torch.random.fork_rng(devices=devices):
@@ -62,6 +70,8 @@ class HansaNN(nn.Module):
             nn.init.zeros_(self.shared_layer3.bias)
         self.slot_alignment = BritanniaSlotAlignment().to(device)
         self.model_layout_version = MODEL_LAYOUT_VERSION
+        self.owner_input_version = SCALAR
+        self._configure_owner_input(owner_input_version)
         self.relu = nn.ReLU()
         self.migrated_observation_schema = False
         self.migrated_policy_head = False
@@ -71,6 +81,28 @@ class HansaNN(nn.Module):
             self.load_model(model_file)
         self.eval()
 
+    def _configure_owner_input(self, version):
+        if version == self.owner_input_version:
+            return
+        if version not in (SCALAR, EXPANDED):
+            raise ValueError("Unsupported owner input encoding")
+        self.owner_input_version = version
+        width = EXPANDED_WIDTH if version == EXPANDED else OBSERVATION_SIZE
+        devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=devices):
+            self.layer1 = nn.Linear(width, 2048).to(device)
+        self.expanded_owners = ExpandedOwners().to(device) if version == EXPANDED else None
+
+    def expand_owner_input(self):
+        """Preserve initial predictions while making owner columns independent."""
+        if self.owner_input_version != SCALAR or self.model_layout_version != MODEL_LAYOUT_VERSION:
+            raise ValueError("Only aligned scalar models can migrate to expanded owners")
+        old_layer = self.layer1
+        self._configure_owner_input(EXPANDED)
+        with torch.no_grad():
+            self.layer1.weight.copy_(self.expanded_owners.expand_weight(old_layer.weight))
+            self.layer1.bias.copy_(old_layer.bias)
+
     def _shared_features(self, observation):
         if observation.shape[-1] != OBSERVATION_SIZE:
             raise ValueError(
@@ -78,6 +110,8 @@ class HansaNN(nn.Module):
                 f"received {observation.shape[-1]}"
             )
         observation = observation.to(device)
+        if self.owner_input_version == EXPANDED:
+            observation = self.expanded_owners(observation)
         features = self.relu(self.layer1(observation))
         features = self.relu(self.layer2(features))
         return self.relu(self.shared_layer3(features))
@@ -112,14 +146,9 @@ class HansaNN(nn.Module):
 
     def _load_checkpoint_state(self, checkpoint, artifact):
         self.model_layout_version = model_layout_version(checkpoint, artifact)
+        self._configure_owner_input(validate_owner_input(checkpoint, artifact))
         state_dict = checkpoint["state_dict"]
         legacy_layer1 = state_dict.get("layer1.weight")
-        if legacy_layer1 is not None and legacy_layer1.shape[1] != checkpoint.get(
-            "observation_size"
-        ):
-            raise ValueError(
-                f"{artifact} observation metadata does not match its input-layer width"
-            )
         if (
             legacy_layer1 is not None
             and legacy_layer1.shape[0] == self.layer1.out_features
@@ -206,6 +235,7 @@ class HansaNN(nn.Module):
                     "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
                     "state_dict": self.state_dict(),
                     "model_layout_version": self.model_layout_version,
+                    **owner_metadata(self.owner_input_version),
                     **action_schema_metadata(),
                     **observation_schema_metadata(),
                 },
