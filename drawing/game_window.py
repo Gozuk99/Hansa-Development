@@ -287,7 +287,10 @@ class GameWindow:
                 if self._has_human_player():
                     self.learning_rect = pygame.Rect(panel.x + 140, panel.y + 434, 130, 26)
                     self.draw_choice_button(self.learning_rect, "Save for learning")
-            status = fit_text(self.font, reason or self.htn_status, panel.width - 20)
+            message = reason or self.htn_status
+            if message.startswith("Learning archive failed:"):
+                message = "Archive failed; see console"
+            status = fit_text(self.font, message, panel.width - 20)
             self.screen.blit(
                 self.font.render(status, True, (30, 25, 20)), (panel.x + 10, panel.y + 464)
             )
@@ -748,13 +751,33 @@ class GameWindow:
         if self.game.legacy_britannia_result:
             return
         from notation.played_archive import save_played_game
+        from notation.exact_archive import save_exact_game
+        from notation.htn import HTNError
         from training.practice_overlap import verify_practice_disjoint
 
         if not self.game.game_end or self._htn_actions is None or not self._has_human_player():
             return
         try:
             verify_practice_disjoint([self.game])
-            text, imported = self._verified_completed_htn()
+            try:
+                text, imported = self._verified_completed_htn()
+            except HTNError:
+                humans = tuple(
+                    index + 1
+                    for index, player in enumerate(self.game.players)
+                    if getattr(player, "control", None) is PlayerControl.HUMAN
+                )
+                save_exact_game(
+                    self.game,
+                    tuple(self._htn_actions),
+                    self._htn_favours,
+                    humans,
+                    timing=getattr(
+                        self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION
+                    ),
+                )
+                self.htn_status = "Exact game saved for learning"
+                return
             human_seats = tuple(
                 sorted(
                     imported.seat(index)
@@ -783,6 +806,7 @@ class GameWindow:
             )
         except (OSError, ValueError, RuntimeError) as error:
             self.htn_status = f"Learning archive failed: {error}"
+            print(self.htn_status)
         else:
             self.htn_status = "Saved in played_games (not yet trained)"
 
