@@ -382,6 +382,7 @@ class ObservationEncoderTests(unittest.TestCase):
         route_slot = 3
         not_pending = deepcopy(pending)
         pending.current_player.pending_move_claim_route_slots = frozenset({route_slot})
+        pending.current_player.visible_move_claim_route_slots = frozenset({route_slot})
 
         pending_observation = encoder.build(pending)
         plain_observation = encoder.build(not_pending)
@@ -412,12 +413,16 @@ class ObservationEncoderTests(unittest.TestCase):
         )
         self.assertEqual(unrewarded, 0)
 
-    def test_move_focus_route_flags_break_cooldown_alias_and_clear_on_claim(self):
+    def test_public_move_focus_route_flags_are_independent_of_reward_ledger(self):
         encoder = ObservationEncoder()
         available = self._active_move_state()
         route_slot = 4
         consumed = deepcopy(available)
         consumed.current_player.rewarded_move_focus_route_slots = frozenset({route_slot})
+        self.assertTrue(
+            torch.equal(encoder.build(available).features, encoder.build(consumed).features)
+        )
+        consumed.current_player.visible_move_focus_route_slots = frozenset({route_slot})
 
         available_observation = encoder.build(available)
         consumed_observation = encoder.build(consumed)
@@ -458,9 +463,13 @@ class ObservationEncoderTests(unittest.TestCase):
         player = game.current_player
         player.pending_move_claim_route_slots = frozenset({1, 2})
         player.rewarded_move_focus_route_slots = frozenset({3})
+        player.visible_move_claim_route_slots = frozenset({1, 2})
+        player.visible_move_focus_route_slots = frozenset({3})
         player.start_turn()
         self.assertEqual(player.pending_move_claim_route_slots, frozenset())
         self.assertEqual(player.rewarded_move_focus_route_slots, frozenset({3}))
+        self.assertEqual(player.visible_move_claim_route_slots, frozenset())
+        self.assertEqual(player.visible_move_focus_route_slots, frozenset({3}))
 
     def test_structural_cache_preserves_observation_contract_after_dynamic_changes(self):
         expected = {

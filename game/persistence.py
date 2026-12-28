@@ -131,6 +131,12 @@ def _remove_legacy_player_state(game: Game) -> None:
         player.rewarded_move_focus_route_slots = getattr(
             player, "rewarded_move_focus_route_slots", frozenset()
         )
+        player.visible_move_claim_route_slots = getattr(
+            player, "visible_move_claim_route_slots", frozenset()
+        )
+        player.visible_move_focus_route_slots = getattr(
+            player, "visible_move_focus_route_slots", frozenset()
+        )
 
 
 def default_save_directory() -> Path:

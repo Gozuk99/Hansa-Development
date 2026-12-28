@@ -75,7 +75,7 @@ def focused_position_key(game):
     # Their paid budgets and pre-pickup layouts affect both legality and credit.
     if game.turn_phase not in (TurnPhase.ACTIONS, TurnPhase.MOVE_PIECES):
         raise StateGenerationError("Unsupported focused decision phase")
-    return (
+    key = (
         board_fingerprint(game),
         game.current_player_index,
         game.active_player,
@@ -166,6 +166,17 @@ def focused_position_key(game):
             )
         ),
     )
+    visible_history = tuple(
+        (
+            tuple(sorted(getattr(player, "visible_move_claim_route_slots", ()))),
+            tuple(sorted(getattr(player, "visible_move_focus_route_slots", ()))),
+        )
+        for player in game.players
+    )
+    # Neutral positions retain their previous identity.
+    if any(pending or focus for pending, focus in visible_history):
+        return key + (visible_history,)
+    return key
 
 
 def _move_claim_start(slot, seed, profile):

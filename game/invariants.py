@@ -71,6 +71,15 @@ def validate_game(game):
             f"player {player.order} has an invalid rewarded Move-focus route",
         )
 
+        _require(
+            set(player.visible_move_claim_route_slots) <= route_slots,
+            f"player {player.order} has an invalid public Move->Claim route",
+        )
+        _require(
+            set(player.visible_move_focus_route_slots) <= route_slots,
+            f"player {player.order} has an invalid public Move-focus route",
+        )
+
         # Group ownership once, but inspect each player's piece shapes only
         # after their own scalar checks to preserve their diagnostic order.
         if owned_posts is None:

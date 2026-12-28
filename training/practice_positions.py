@@ -28,6 +28,12 @@ def message_neutral_position_key(game):
     """Compare loaded engine state and both RNGs, ignoring only message settings."""
     quiet = deepcopy(game)
     quiet.set_interactive_errors(False)
+    # Missing public history in a legacy save has the same meaning as empty
+    # history. Preserve existing mixed-batch position hashes for those saves.
+    for player in quiet.players:
+        for field in ("visible_move_claim_route_slots", "visible_move_focus_route_slots"):
+            if not getattr(player, field, ()):
+                vars(player).pop(field, None)
     payload = _serialize_snapshot(quiet, getattr(quiet, "_saved_controller_rng_state", None))
     return sha256(payload).hexdigest()
 

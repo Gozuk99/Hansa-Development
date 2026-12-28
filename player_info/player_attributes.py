@@ -61,6 +61,9 @@ class Player:
         self.paid_move_actions_spent_this_turn = 0
         self.pending_move_claim_route_slots = frozenset()
         self.rewarded_move_focus_route_slots = frozenset()
+        # Public engine provenance is separate from training reward bookkeeping.
+        self.visible_move_claim_route_slots = frozenset()
+        self.visible_move_focus_route_slots = frozenset()
         self.bank = 3
 
         inventory = starting_inventory(order)
@@ -85,6 +88,7 @@ class Player:
         self.paid_actions_spent_this_turn = 0
         self.paid_move_actions_spent_this_turn = 0
         self.pending_move_claim_route_slots = frozenset()
+        self.visible_move_claim_route_slots = frozenset()
         self.ending_turn = False
 
     @property
@@ -113,6 +117,7 @@ class Player:
             raise RuntimeError(f"Player {self.order} has no actions remaining")
         self.actions_remaining -= 1
         self.paid_actions_spent_this_turn += 1
+        self.visible_move_claim_route_slots = frozenset()
         if is_move:
             self.consecutive_paid_move_actions += 1
             self.paid_move_actions_spent_this_turn += 1
