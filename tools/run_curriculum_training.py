@@ -289,6 +289,15 @@ def parse_args(argv=None):
             "evaluation at or after the next 1:30 PM local cutoff"
         ),
     )
+    parser.add_argument(
+        "--search-teaching",
+        nargs="?",
+        const=100,
+        default=0,
+        type=int,
+        metavar="POSITIONS",
+        help="EXPERIMENT: bounded same-turn search lessons after each batch (100 by default, off unless enabled)",
+    )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
 
@@ -501,6 +510,19 @@ def _mixed_experiment(args):
 def main(argv=None):
     args = parse_args(argv)
     stop_after_evaluation = evaluation_sleep_callback(args.disable_evaluation_sleep)
+    if not 0 <= args.search_teaching <= 100:
+        raise SystemExit("--search-teaching must be between 0 and 100 positions.")
+    if args.search_teaching and any(
+        (
+            args.mixed_positions,
+            args.focused_curriculum,
+            args.learn_opening_placement,
+            args.learn_avoidable_move_undos,
+            args.opening_upgrade_bonus,
+            args.full_income_square_green_city,
+        )
+    ):
+        raise SystemExit("Keep search teaching separate from other experimental learning modes.")
     if args.upgrade_demonstration and any(
         (
             args.focused_curriculum,
@@ -526,6 +548,8 @@ def main(argv=None):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
+    if args.search_teaching and default_run and not args.upgrade_demonstration:
+        raise SystemExit("Use --upgrade-demonstration for search teaching on the default run.")
     if args.upgrade_demonstration:
         if not checkpoint.is_file():
             raise SystemExit("Upgrade demonstration requires an existing completed checkpoint.")
@@ -618,6 +642,16 @@ def main(argv=None):
     )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
+    if args.search_teaching and not default_run:
+        _require_opening_output_copies(
+            opening_outputs,
+            read_only_roots=(
+                DEFAULT_DIRECTORY,
+                DEFAULT_EVALUATION_SUITE,
+                args.evaluation_suite,
+                PRACTICE_ROOT,
+            ),
+        )
     if args.focused_curriculum or args.upgrade_demonstration:
         protected = (DEFAULT_EVALUATION_SUITE, args.evaluation_suite, PRACTICE_ROOT)
         if args.focused_backup is not None:
@@ -762,6 +796,14 @@ def main(argv=None):
             ),
         )
 
+    if args.search_teaching and any(
+        (
+            trainer.config.full_income_square_green_city,
+            trainer.config.learn_avoidable_move_undos,
+            trainer.config.opening_placement_preference,
+        )
+    ):
+        raise SystemExit("Search teaching requires the ordinary AI action-selection policy.")
     with _TrainingRunLog(log_directory) as report:
         config = _curriculum_config(args)
         runner_type = (
@@ -786,6 +828,10 @@ def main(argv=None):
             stop_after_evaluation_callback=stop_after_evaluation,
         )
         runner.shadow_filter_csv_path = shadow_log
+        if args.search_teaching:
+            from experiments.search_teacher import teach_batch
+
+            runner.search_teaching_callback = lambda: teach_batch(runner, args.search_teaching)
         runner.run()
         if runner.stopped_after_evaluation:
             report(
