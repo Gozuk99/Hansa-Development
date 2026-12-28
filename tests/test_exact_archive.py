@@ -84,3 +84,43 @@ class ExactArchiveTests(unittest.TestCase):
             path.write_text(json.dumps(tampered))
             with self.assertRaisesRegex(ValueError, "normal game ending"):
                 audit([path], root=root)
+
+    def test_same_history_in_both_formats_is_not_taught_twice(self):
+        from game.game_runner import FAVOUR_ACTION_TIMING_VERSION
+        from notation.export_base import export_base_game
+        from notation.played_archive import save_played_game
+        from experiments import human_teacher
+        from experiments.tests.test_human_teacher import HumanTeacherTests
+        from experiments.tests.test_search_teacher import FixedPolicy
+
+        record, played = _completed_rotation_game("mixed")
+        game = deepcopy(played)
+        humans = tuple(sorted(game.players.index(p) + 1 for p in game.end_the_game()))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            htn = save_played_game(
+                export_base_game(record),
+                map_num=record.map_num,
+                player_count=record.num_players,
+                setup_seed=record.seed,
+                human_seats=humans,
+                action_trace=record.action_trace,
+                root=root,
+                explicit_bonus_end_turn=record.explicit_bonus_end_turn,
+                britannia_rules_version=record.britannia_rules_version,
+                green_city_tribute_rules_version=record.green_city_tribute_rules_version,
+            )
+            exact = save_exact_game(
+                game,
+                record.action_trace,
+                None,
+                humans,
+                timing=FAVOUR_ACTION_TIMING_VERSION,
+                root=root,
+            )
+            with self.assertRaisesRegex(ValueError, "only once"):
+                audit([htn, exact], root=root)
+            runner = HumanTeacherTests().runner(FixedPolicy())
+            receipt = human_teacher.teach_batch(runner, root=root)
+            self.assertEqual(len(receipt["archive_ids"]), 1, receipt)
+            self.assertEqual(receipt["statuses"]["invalid_or_unsupported"], 1)
