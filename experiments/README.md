@@ -99,3 +99,8 @@ optimizer. An uninterrupted successful batch records its separate receipt;
 an interrupted pre-evaluation update is not durable and can be replayed from
 the saved ordinary training progress. No training behavior changes unless
 the new flag is supplied.
+
+Completed desktop games that cannot be represented by portable HTN can be archived as
+SHA-bound `*.exact` files. The full legal interaction history is verified against the
+finished game, retained unchanged, and eligible for the same human-winner teaching
+limits; these files are not HTN and cannot be used as portable notation.
