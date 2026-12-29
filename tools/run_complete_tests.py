@@ -1,4 +1,4 @@
-"""Run the complete unittest suite, optionally isolating the slow generator tests."""
+"""Run the complete unittest suite with independently verified parallel shards."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -15,18 +15,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TARGET_MODULE = "test_targeted_state_generator"
-TARGET_MODULES = frozenset(
-    (
-        TARGET_MODULE,
-        "test_action_validation",
-        "test_balanced_curriculum",
-        "test_near_term_win",
-        "test_prepare_evaluation_holdout",
-        "test_report_endgame_conversion",
-        "test_tactical_finish",
-        "test_upgrade_demonstrations",
+TEACHER_MODULES = frozenset(("test_search_teacher", "test_human_teacher"))
+TEACHER_DIRECTORY = ROOT / "experiments" / "tests"
+TARGET_MODULES = (
+    frozenset(
+        (
+            TARGET_MODULE,
+            "test_action_validation",
+            "test_balanced_curriculum",
+            "test_near_term_win",
+            "test_prepare_evaluation_holdout",
+            "test_report_endgame_conversion",
+            "test_tactical_finish",
+            "test_upgrade_demonstrations",
+        )
     )
+    | TEACHER_MODULES
 )
+
+# Keep entire modules together for module/class fixtures. Profiling the complete
+# suite showed these three workloads are approximately balanced; new modules
+# default to the remaining shard so they cannot be accidentally omitted.
+GENERATOR_SHARD = frozenset((TARGET_MODULE, "test_self_play_training", "test_owner_input_trial"))
+TEACHER_SHARD = (TARGET_MODULES - {TARGET_MODULE}) | {"test_policy_head_training"}
 
 
 def _cases(suite):
@@ -54,6 +65,27 @@ def _discover(directory, pattern="test*.py"):
     return suite
 
 
+def _complete_directory(directory):
+    return directory.resolve() == ROOT / "tests"
+
+
+def _discover_complete(directory):
+    suite = _discover(directory)
+    if _complete_directory(directory):
+        teachers = _discover(TEACHER_DIRECTORY)
+        teacher_ids = _ids(list(_cases(teachers)))
+        if not TEACHER_MODULES.issubset(case_id.partition(".")[0] for case_id in teacher_ids):
+            raise ValueError("Complete discovery is missing required teacher tests")
+        suite = unittest.TestSuite((suite, teachers))
+    return suite
+
+
+def _module_directory(directory, module):
+    if _complete_directory(directory) and module in TEACHER_MODULES:
+        return TEACHER_DIRECTORY
+    return directory
+
+
 def _partition(cases):
     all_ids = _ids(cases)
     targeted = [case for case in cases if case.id().partition(".")[0] in TARGET_MODULES]
@@ -64,6 +96,26 @@ def _partition(cases):
     if set(targeted_ids) & set(remaining_ids) or set(targeted_ids + remaining_ids) != set(all_ids):
         raise ValueError("Parallel partitions do not cover discovery exactly once")
     return targeted_ids, remaining, remaining_ids
+
+
+def _partition_complete(cases):
+    all_ids = _ids(cases)
+    shards = [
+        [case for case in cases if case.id().partition(".")[0] in modules]
+        for modules in (GENERATOR_SHARD, TEACHER_SHARD)
+    ]
+    remaining = [
+        case for case in cases if case.id().partition(".")[0] not in GENERATOR_SHARD | TEACHER_SHARD
+    ]
+    shard_ids = [_ids(shard) for shard in shards]
+    remaining_ids = _ids(remaining)
+    combined_ids = shard_ids[0] + shard_ids[1] + remaining_ids
+    if len(combined_ids) != len(all_ids) or set(combined_ids) != set(all_ids):
+        raise ValueError("Parallel partitions do not cover discovery exactly once")
+    for modules, ids in zip((GENERATOR_SHARD, TEACHER_SHARD), shard_ids):
+        if set(case_id.partition(".")[0] for case_id in ids) != modules:
+            raise ValueError("Complete discovery is missing required shard tests")
+    return shard_ids, remaining, remaining_ids
 
 
 def _run(suite, expected_count):
@@ -89,9 +141,15 @@ def _targeted_child(directory):
         ):
             raise ValueError("Targeted discovery differs from the full suite")
         modules = tuple(dict.fromkeys(case_id.partition(".")[0] for case_id in expected))
-        if TARGET_MODULE not in modules or not TARGET_MODULES.issuperset(modules):
+        if _complete_directory(directory):
+            valid = frozenset(modules) in (GENERATOR_SHARD, TEACHER_SHARD)
+        else:
+            valid = TARGET_MODULE in modules and TARGET_MODULES.issuperset(modules)
+        if not valid:
             raise ValueError("Targeted discovery differs from the full suite")
-        suite = unittest.TestSuite(_discover(directory, f"{module}.py") for module in modules)
+        suite = unittest.TestSuite(
+            _discover(_module_directory(directory, module), f"{module}.py") for module in modules
+        )
         actual = _ids(list(_cases(suite)))
         if actual != expected:
             raise ValueError("Targeted discovery differs from the full suite")
@@ -110,40 +168,7 @@ def _stop_child(child):
             child.wait()
 
 
-def _run_parallel(directory, suite):
-    targeted_ids, remaining, remaining_ids = _partition(list(_cases(suite)))
-    print(
-        f"Running {len(remaining_ids)} remaining tests and {len(targeted_ids)} targeted tests",
-        flush=True,
-    )
-    # Drain both pipes while the remaining tests run. No interleaved worker logs.
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--targeted-child",
-                "--start-directory",
-                str(directory),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        try:
-            communication = executor.submit(child.communicate, json.dumps(targeted_ids))
-            remaining_result = _run(unittest.TestSuite(remaining), len(remaining_ids))
-            receipt, log = communication.result()
-        finally:
-            _stop_child(child)
-    print("\n--- Targeted generator tests ---", file=sys.stderr)
-    print(log, file=sys.stderr, end="")
-    if child.returncode != 0:
-        print(f"Targeted test process exited with {child.returncode}", file=sys.stderr)
-        return 1
+def _validate_receipt(receipt, expected_ids):
     # Exit zero without an exact receipt (for example a child that exits early)
     # must never turn incomplete coverage into a successful check.
     try:
@@ -153,16 +178,78 @@ def _run_parallel(directory, suite):
     if (
         not isinstance(actual_receipt, dict)
         or set(actual_receipt) != {"ids", "count", "ok", "skipped"}
-        or actual_receipt["ids"] != targeted_ids
+        or actual_receipt["ids"] != expected_ids
         or type(actual_receipt["count"]) is not int
-        or actual_receipt["count"] != len(targeted_ids)
+        or actual_receipt["count"] != len(expected_ids)
         or actual_receipt["ok"] is not True
         or type(actual_receipt["skipped"]) is not int
         or actual_receipt["skipped"] < 0
     ):
         raise ValueError("Targeted test completion receipt does not match discovery")
-    count = remaining_result["count"] + actual_receipt["count"]
-    skipped = remaining_result["skipped"] + actual_receipt["skipped"]
+    return actual_receipt
+
+
+def _run_parallel(directory, suite):
+    cases = list(_cases(suite))
+    if _complete_directory(directory):
+        shards, remaining, remaining_ids = _partition_complete(cases)
+        print(
+            f"Running {len(remaining_ids)} remaining tests and "
+            + " + ".join(str(len(ids)) for ids in shards)
+            + " targeted tests in two independent shards",
+            flush=True,
+        )
+    else:
+        targeted_ids, remaining, remaining_ids = _partition(cases)
+        shards = [targeted_ids]
+        print(
+            f"Running {len(remaining_ids)} remaining tests and {len(targeted_ids)} targeted tests",
+            flush=True,
+        )
+    # Drain both pipes of every child concurrently while remaining tests run.
+    # A large completion receipt must not block a worker from exiting.
+    children = []
+    with ThreadPoolExecutor(max_workers=len(shards)) as executor:
+        try:
+            for ids in shards:
+                child = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(Path(__file__).resolve()),
+                        "--targeted-child",
+                        "--start-directory",
+                        str(directory),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                children.append((child, ids, executor.submit(child.communicate, json.dumps(ids))))
+            remaining_result = _run(unittest.TestSuite(remaining), len(remaining_ids))
+            outputs = [communication.result() for _, _, communication in children]
+        finally:
+            for child, _, _ in children:
+                _stop_child(child)
+    failed = False
+    count, skipped = remaining_result["count"], remaining_result["skipped"]
+    for index, ((child, ids, _), (receipt, log)) in enumerate(zip(children, outputs), start=1):
+        title = (
+            "Targeted generator tests" if len(shards) == 1 else f"Targeted tests (shard {index})"
+        )
+        print(f"\n--- {title} ---", file=sys.stderr)
+        print(log, file=sys.stderr, end="")
+        if child.returncode != 0:
+            print(f"Targeted test process exited with {child.returncode}", file=sys.stderr)
+            failed = True
+            continue
+        actual_receipt = _validate_receipt(receipt, ids)
+        count += actual_receipt["count"]
+        skipped += actual_receipt["skipped"]
+    if failed:
+        return 1
     print(f"Complete test suite: {count} tests run, {skipped} skipped", file=sys.stderr)
     return int(not remaining_result["ok"])
 
@@ -170,14 +257,14 @@ def _run_parallel(directory, suite):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--serial", action="store_true", help="Run the original suite serially")
+    mode.add_argument("--serial", action="store_true", help="Run the complete suite serially")
     mode.add_argument("--targeted-child", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--start-directory", type=Path, default=Path("tests"))
+    parser.add_argument("--start-directory", type=Path, default=ROOT / "tests")
     args = parser.parse_args(argv)
     try:
         if args.targeted_child:
             return _targeted_child(args.start_directory)
-        suite = _discover(args.start_directory)
+        suite = _discover_complete(args.start_directory)
         if args.serial:
             result = _run(suite, len(_ids(list(_cases(suite)))))
             return int(not result["ok"])

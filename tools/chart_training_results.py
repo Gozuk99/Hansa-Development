@@ -116,23 +116,6 @@ TRAINING_MOVEMENT_DIAGNOSTIC_FIELDS = {
 }
 
 
-def _run(row):
-    """Read one canonical run label while accepting historical CSV schemas."""
-    return interpret_results_row(row).run
-
-
-def _evaluation_set(row):
-    return interpret_results_row(row).evaluation_set
-
-
-def _derived_ratio(row, numerator, denominator):
-    numerator_value = _number(row.get(numerator))
-    denominator_value = _number(row.get(denominator))
-    if numerator_value is None or not denominator_value:
-        return None
-    return numerator_value / denominator_value
-
-
 def _chart_ceiling(value, interval, *, minimum, maximum=None):
     ceiling = max(minimum, (math.floor(value / interval) + 1) * interval)
     return min(ceiling, maximum) if maximum is not None else ceiling
