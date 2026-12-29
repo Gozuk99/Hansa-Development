@@ -37,7 +37,13 @@ from game.action_schema import (
     green_city_catalogue,
     special_prestige_endpoint,
 )
-from game.game_config import PlayerControl, ai_model_path, choose_ranked_ai_action
+from game.game_config import (
+    PlayerControl,
+    ai_model_path,
+    choose_ranked_ai_action,
+    model_window_caption,
+)
+from game.green_city_rules import historical_green_city_overflow
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
 from notation.recorded_action import GREEN_CITY_SKIP_INDEX, is_recorded_green_city_skip
@@ -81,7 +87,9 @@ class GameWindow:
                 )
         self.width = game.selected_map.map_width + 1100
         self.height = game.selected_map.map_height
-        self.display = ScaledDisplay((self.width + WIN_ODDS_WIDTH, self.height), "Hansa Teutonica")
+        self.display = ScaledDisplay(
+            (self.width + WIN_ODDS_WIDTH, self.height), model_window_caption("Hansa Teutonica")
+        )
         self.screen = self.display.canvas.subsurface((WIN_ODDS_WIDTH, 0, self.width, self.height))
         self.opening_odds = fresh_game
         self.live_rollouts = LiveRollouts()
@@ -182,6 +190,10 @@ class GameWindow:
         return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
+        if historical_green_city_overflow(self.game):
+            # The board and exact score are still reviewable. Do not run the
+            # fixed-size model or advance an uncapped over-capacity recording.
+            return []
         first_full_income = INCOME.start + minimum_full_income_merchants(self.game)
         indices = [
             index
@@ -210,7 +222,12 @@ class GameWindow:
         )
         self.screen.blit(heading, (panel.x + 10, panel.y + 10))
         spacing = self.font.get_linesize()
-        for row, line in enumerate(wrap_text(self.font, phase_prompt(self.game), panel.width - 20)):
+        prompt_text = (
+            "Historical uncapped green city: review only (AI capacity exceeded)."
+            if historical_green_city_overflow(self.game)
+            else phase_prompt(self.game)
+        )
+        for row, line in enumerate(wrap_text(self.font, prompt_text, panel.width - 20)):
             prompt = self.font.render(line, True, (117, 70, 42))
             self.screen.blit(prompt, (panel.x + 10, panel.y + 32 + row * spacing))
         if control.is_human and self.game.turn_phase == TurnPhase.ACTIONS:
@@ -1013,7 +1030,11 @@ class GameWindow:
 
     def draw_evaluation(self):
         status, estimate = "unavailable", None
-        if not self.opening_odds and not self.game.game_end:
+        if (
+            not self.opening_odds
+            and not self.game.game_end
+            and not historical_green_city_overflow(self.game)
+        ):
             status, estimate = self.live_rollouts.poll(self.game)
         draw_win_odds(
             self.display.canvas,

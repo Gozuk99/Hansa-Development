@@ -5,7 +5,13 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from game.action_schema import TILE_TYPES, action_schema_metadata, validate_action_schema_metadata
+from game.action_schema import (
+    TILE_TYPES,
+    action_schema_metadata,
+    validate_action_schema_metadata,
+    validate_action_trace_schema,
+    preserve_existing_action_schema,
+)
 from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, ReplayRecord
 from notation.htn import parse
 from notation.setup import BOARDS
@@ -56,7 +62,7 @@ def save_played_game(
         raise ValueError("The learning archive needs a valid Britannia rules version")
     if (
         type(green_city_tribute_rules_version) is not int
-        or green_city_tribute_rules_version not in (0, 1)
+        or green_city_tribute_rules_version not in (0, 1, 2)
         or (map_num != 2 and green_city_tribute_rules_version != 0)
     ):
         raise ValueError("The learning archive needs a valid green-city Tribute rules version")
@@ -155,7 +161,16 @@ def save_played_game(
     # If publication stops midway, retrying the same game recovers the identical
     # provenance; a future reader must pair HTN bytes with this SHA-bound record.
     _require_compatible(path, text)
-    _write_once(path.with_suffix(".json"), json.dumps(provenance, indent=2) + "\n")
+    sidecar = path.with_suffix(".json")
+    if sidecar.exists():
+        if sidecar.is_symlink():
+            raise ValueError("The learning archive cannot use linked paths")
+        with sidecar.open("rb") as source:
+            raw = source.read(MAX_PROVENANCE_BYTES + 1)
+        if len(raw) > MAX_PROVENANCE_BYTES:
+            raise ValueError("Played-game provenance exceeds the read budget")
+        preserve_existing_action_schema(provenance, json.loads(raw), action_trace, "Played game")
+    _write_once(sidecar, json.dumps(provenance, indent=2) + "\n")
     _write_once(path, text)
     return path
 
@@ -222,6 +237,7 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
         or humans != sorted(set(humans))
     ):
         raise ValueError("Invalid board, action trace or human seat provenance")
+    validate_action_trace_schema(data, trace, "Played game")
     explicit_end = data.get("explicit_bonus_end_turn", False)
     britannia_version = data.get("britannia_rules_version", 0)
     if type(britannia_version) is not int or britannia_version not in (0, 1):
@@ -229,7 +245,7 @@ def read_played_archive(path, root, *, raw=None, max_sidecar_bytes=None):
     green_city_tribute_rules_version = data.get("green_city_tribute_rules_version", 0)
     if (
         type(green_city_tribute_rules_version) is not int
-        or green_city_tribute_rules_version not in (0, 1)
+        or green_city_tribute_rules_version not in (0, 1, 2)
         or (board != 2 and green_city_tribute_rules_version != 0)
     ):
         raise ValueError("Invalid recorded green-city Tribute rules version")

@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 import tempfile
 
-from game.action_schema import action_schema_metadata, validate_action_schema_metadata
+from game.action_schema import (
+    action_schema_metadata,
+    validate_action_schema_metadata,
+    validate_action_trace_schema,
+)
 from game.persistence import load_game
 from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, configure_simulation_rules
 
@@ -112,6 +116,7 @@ def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, 
     if record.get("format") != FORMAT:
         raise ValueError("Unsupported evaluation record format")
     validate_action_schema_metadata(record, "Evaluation record")
+    validate_action_trace_schema(record, record["action_trace"], "Evaluation record")
     if not path.name.endswith(f"-{hashlib.sha256(raw).hexdigest()[:16]}.json.gz"):
         raise ValueError("Evaluation record checksum mismatch")
     start_id = record["start_sha256"]
@@ -131,7 +136,7 @@ def _load_evaluation_record(path, restore_ai_model, expected_archive_sha256, *, 
     green_city_version = record.get("green_city_tribute_rules_version", 0)
     if (
         type(green_city_version) is not int
-        or green_city_version not in (0, 1)
+        or green_city_version not in (0, 1, 2)
         or (game.map_num != 2 and green_city_version)
     ):
         raise ValueError("Evaluation Green-city Tribute rules version is invalid")

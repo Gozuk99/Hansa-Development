@@ -7,9 +7,12 @@ from game.action_schema import (
     ACTION_SPACE_SIZE,
     action_schema_metadata,
     validate_action_schema_metadata,
+    validate_action_trace_schema,
 )
 from game.game_info import Game, apply_replay_action, is_recorded_green_city_skip
 from game.invariants import validate_game
+from game.green_city_rules import GREEN_CITY_OFFICE_CAP, GreenCityCapacityError
+from map_data.constants import DARK_GREEN
 from game.turn_state import TurnPhase
 from game.structured_actions import (
     ControlInteraction,
@@ -108,6 +111,7 @@ class ReplayRecord:
     @classmethod
     def from_dict(cls, data):
         validate_action_schema_metadata(data, "Replay")
+        validate_action_trace_schema(data, data["action_trace"], "Replay")
         missions = data.get("use_mission_cards", False)
         favour = data.get("use_emperors_favour", False)
         supply = data.get("bonus_marker_supply")
@@ -123,8 +127,8 @@ class ReplayRecord:
             FAVOUR_ACTION_TIMING_VERSION,
         ):
             raise ValueError("Replay Favour action timing version must be 0, 1 or 2")
-        if type(green_city_version) is not int or green_city_version not in (0, 1):
-            raise ValueError("Replay Green-city Tribute rules version must be 0 or 1")
+        if type(green_city_version) is not int or green_city_version not in (0, 1, 2):
+            raise ValueError("Replay Green-city Tribute rules version must be 0, 1 or 2")
         if data["map_num"] != 2 and green_city_version:
             raise ValueError("Replay Green-city Tribute rules apply only to Map 2")
         if type(britannia_version) is not int or britannia_version not in (0, 1):
@@ -176,7 +180,7 @@ def create_headless_game(
     bonus_marker_supply=None,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
-    green_city_tribute_rules_version=1,
+    green_city_tribute_rules_version=2,
 ):
     game = Game(
         map_num=map_num,
@@ -195,7 +199,7 @@ def create_headless_game(
 
 
 def configure_simulation_rules(
-    game, *, explicit_bonus_end_turn, britannia_rules_version, green_city_tribute_rules_version=1
+    game, *, explicit_bonus_end_turn, britannia_rules_version, green_city_tribute_rules_version=2
 ):
     """Choose explicitly recorded or new-game rules for a starting position."""
     if type(explicit_bonus_end_turn) is not bool:
@@ -204,10 +208,23 @@ def configure_simulation_rules(
         raise ValueError("Britannia rules version must be 0 or 1")
     if type(
         green_city_tribute_rules_version
-    ) is not int or green_city_tribute_rules_version not in (0, 1):
-        raise ValueError("Green-city Tribute rules version must be 0 or 1")
+    ) is not int or green_city_tribute_rules_version not in (0, 1, 2):
+        raise ValueError("Green-city Tribute rules version must be 0, 1 or 2")
     if game.map_num != 2:
         green_city_tribute_rules_version = 0
+    elif green_city_tribute_rules_version == 2:
+        cities = [city for city in game.selected_map.cities if city.color == DARK_GREEN]
+        if any(len(city.offices) > GREEN_CITY_OFFICE_CAP for city in cities):
+            raise GreenCityCapacityError(
+                "Historical green-city position exceeds the current ten-office house-rule limit"
+            )
+        if game.waiting_for_bm_green_city and all(
+            sum(office.controller is not None for office in city.offices) >= GREEN_CITY_OFFICE_CAP
+            for city in cities
+        ):
+            raise GreenCityCapacityError(
+                "Cannot enable the green-city house rule during an exhausted pending marker"
+            )
     if (
         getattr(game, "green_city_tribute_rules_version", 0) != green_city_tribute_rules_version
         and game.current_player in game.pending_tribute_income_owners
@@ -363,7 +380,7 @@ def run_game(
     bonus_marker_supply=None,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
-    green_city_tribute_rules_version=1,
+    green_city_tribute_rules_version=2,
 ):
     """Run a deterministic legal-action baseline until terminal or a safety limit."""
     if bonus_marker_supply is not None:

@@ -205,3 +205,7 @@ For each rule, focused tests should:
 3. Apply one structured action or action index.
 4. Assert piece conservation, scores, ownership, counters, and pending phase.
 5. Assert illegal alternatives remain unavailable.
+
+## Map 2 ten-office house rule (rule identity v2)
+
+New Eastern Hanseatic League games limit each green or yellow/green city to ten occupied offices. This is an explicitly non-official house rule, not a change to the published Hansa Teutonica rules. The limit applies to the permanent green-city marker and Additional Trading Post. It does not alter city control, scoring, or the first-office completed-city condition. A completed maritime route can still be claimed when any or all green cities are full; the unavailable optional placement is not offered. Versions 0 and 1 retain their historical uncapped behavior for exact replay. An old position exceeding model capacity remains available for review without AI inference.

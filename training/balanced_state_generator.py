@@ -13,6 +13,7 @@ from game.action_validation import ActionValidationError, validate_action_state
 from game.game_config import GameConfiguration, human_players
 from game.invariants import GameInvariantError
 from game.loaded_state_validation import validate_loaded_game
+from game.green_city_rules import green_city_overflow
 from game.persistence import load_game, save_game
 from game.structured_actions import PostInteraction
 from game.turn_state import TurnPhase
@@ -851,6 +852,8 @@ def _rebalance_favour_near_markers(game, scores):
 
 
 def _is_valid_generated_state(game, request):
+    if green_city_overflow(game):
+        return False
     scores = game.projected_scores()
     if max(scores) - min(scores) > request.projected_score_spread:
         return False
@@ -1044,6 +1047,8 @@ def generate_balanced_state(request, *, max_attempts=2_000):
 
 
 def save_balanced_state(generated, output_directory, *, scenario_directory=None):
+    if green_city_overflow(generated.game):
+        raise StateGenerationError("Generated board exceeds the ten-office green-city limit")
     request = generated.request
     identity = {
         "generator_version": GENERATOR_VERSION,
@@ -1072,6 +1077,8 @@ def save_balanced_state(generated, output_directory, *, scenario_directory=None)
             _resolved_bonus_marker_setup(request),
         ),
     }
+    if generated.game.map_num == 2 and generated.game.green_city_tribute_rules_version >= 2:
+        identity["green_city_rules_version"] = generated.game.green_city_tribute_rules_version
     # Opt-in training changes board selection, not default/evaluation asset IDs.
     if request.projected_score_spread != DEFAULT_PROJECTED_SCORE_SPREAD:
         identity["projected_score_spread"] = request.projected_score_spread

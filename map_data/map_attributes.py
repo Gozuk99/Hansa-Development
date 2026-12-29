@@ -2,6 +2,8 @@
 # map_attributes.py
 import random
 
+from game.green_city_rules import green_city_cap_enabled, green_city_has_room
+
 from map_data.constants import (
     BLACK,
     BUFFER,
@@ -323,12 +325,13 @@ class City:
         pairs = self.eligible_swap_pairs(current_player, game)
         return bool(pairs and self.swap_office_pair(current_player, pairs[0], game))
 
-    def can_claim_additional_office(self, player, route, shape):
+    def can_claim_additional_office(self, player, route, shape, game=None):
         standard_offices = [
             office for office in self.offices if not office.place_adjacent_office
         ]
         return (
             bool(standard_offices)
+            and (game is None or green_city_has_room(game, self))
             and (
                 self.color == DARK_GREEN
                 or standard_offices[0].controller is not None
@@ -339,7 +342,9 @@ class City:
             )
         )
 
-    def claim_office_with_bonus_marker(self, player, shape="square"):
+    def claim_office_with_bonus_marker(self, player, shape="square", game=None):
+        if game is not None and not green_city_has_room(game, self):
+            raise ValueError("Green city has reached the ten-office house-rule limit")
         # Check if the player has the 'PlaceAdjacent' bonus marker and can't claim the next office
         # Use the bonus marker to create a new office to the left of the leftmost office
         new_office = self.create_new_office(player.color, shape)
@@ -351,7 +356,9 @@ class City:
         if self.color == DARK_GREEN:
             # Keep the printed six-slot city size while preserving every occupied office.
             num_owned_offices = sum(1 for office in self.offices if office.controller is not None)
-            if num_owned_offices < 6:
+            if game is not None and green_city_cap_enabled(game):
+                self._trim_green_city_unused_slots()
+            elif num_owned_offices < 6:
                 empty_office = next(
                     office
                     for office in reversed(self.offices)
@@ -391,12 +398,23 @@ class City:
         self.offices.insert(0, new_office)  # Insert the new office at the beginning of the list
         return new_office
 
+    def _trim_green_city_unused_slots(self):
+        """Remove redundant empty slots, never occupied offices, in current Map 2."""
+        occupied = sum(office.controller is not None for office in self.offices)
+        # Green cities have six display placeholders, but after the sixth
+        # office every occupied office is represented by exactly one slot.
+        while len(self.offices) > max(6, occupied):
+            empty_office = next(
+                office for office in reversed(self.offices) if office.controller is None
+            )
+            self.offices.remove(empty_office)
+
     def has_office_owned_by(self, player):
         return any(office.controller == player for office in self.offices)
 
     def claim_green_city(self, game, shape):
         player = game.current_player
-        if not player.has_personal_supply(shape):
+        if not player.has_personal_supply(shape) or not green_city_has_room(game, self):
             return False
         rightmost_occupied = max(
             (
@@ -417,6 +435,8 @@ class City:
             player.personal_supply_squares -= 1
         else:
             player.personal_supply_circles -= 1
+        if green_city_cap_enabled(game):
+            self._trim_green_city_unused_slots()
         self.update_city_size_based_on_offices()
         return True
 

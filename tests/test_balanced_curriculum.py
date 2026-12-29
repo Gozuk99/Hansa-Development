@@ -377,9 +377,10 @@ class BalancedCurriculumTests(unittest.TestCase):
                     request=request,
                     attempt_seed=124,
                     game=SimpleNamespace(
+                        map_num=request.map_num,
                         selected_map=SimpleNamespace(
                             routes=[SimpleNamespace(posts=[None] * route_size)]
-                        )
+                        ),
                     ),
                     move_target_route_index=0 if scenario is not None else None,
                     focus_variants=(),

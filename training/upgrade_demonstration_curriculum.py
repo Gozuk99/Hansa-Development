@@ -10,6 +10,7 @@ from random import Random
 from pathlib import Path
 
 from game.persistence import save_game
+from game.green_city_rules import green_city_overflow
 from training.balanced_state_generator import (
     BRITANNIA_END_TRAINING_SCORE_SPREAD,
     DEFAULT_PROJECTED_SCORE_SPREAD,
@@ -28,7 +29,7 @@ from training.curriculum import (
 from training.focused_plan import FOCUSED_SEED_WINDOW, focused_recovery_seed, focused_seed
 from training.legacy_partial_recovery import validate_legacy_upgrade_partial
 from training.practice_overlap import verified_holdout
-from training.targeted_state_generator import _development_total
+from training.targeted_state_generator import _development_total, StateGenerationError
 from training.training_balance import CONFIGURATIONS, configuration_at
 from training.upgrade_demonstrations import (
     UpgradeDemonstrationUnavailable,
@@ -699,6 +700,8 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                 f"{slot.map_num}/{slot.player_count}; {original} → {actual}"
             )
         game = demo.start_game
+        if green_city_overflow(game):
+            raise StateGenerationError("Generated board exceeds the ten-office green-city limit")
         if (
             game.map_num,
             len(game.players),

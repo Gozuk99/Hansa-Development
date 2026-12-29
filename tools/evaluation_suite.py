@@ -14,8 +14,11 @@ GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL = (
 )
 # Same engine rules, new selection-ticket protocol. Do not reuse old lineage
 # evaluation games under a changed policy.
-CURRENT_EVALUATION_RULES_PROTOCOL = (
+EXACT_PICKUP_EVALUATION_RULES_PROTOCOL = (
     GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL + "+exact-pickup-aliases-v1"
+)
+CURRENT_EVALUATION_RULES_PROTOCOL = (
+    EXACT_PICKUP_EVALUATION_RULES_PROTOCOL + "+green-city-cap10-v2+city-swap-slots-v3"
 )
 
 
@@ -28,6 +31,7 @@ def evaluation_rules_protocol(record):
         HISTORICAL_EVALUATION_RULES_PROTOCOL,
         PREVIOUS_EVALUATION_RULES_PROTOCOL,
         GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL,
+        EXACT_PICKUP_EVALUATION_RULES_PROTOCOL,
         CURRENT_EVALUATION_RULES_PROTOCOL,
     ):
         raise ValueError("Unknown evaluation rules protocol")

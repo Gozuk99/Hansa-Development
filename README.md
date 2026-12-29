@@ -49,6 +49,20 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
+By default, desktop AI play, suggested moves and HTN review use the root
+`hansa_nn_model.pth`. To test the isolated canonical-post model without
+copying or promoting it, launch the game with its explicit playable path:
+
+```powershell
+python hansa_game.py --model training_output/expanded_owner_post_symmetry/training_checkpoint.pth.run/hansa_nn_model.pth
+```
+
+The selected file is checked before opening the menu, and the window title
+shows the model path. Loaded saves use the selected model for AI decisions;
+the save still contains the original board, not a copy of the weights.
+The selection applies only to that desktop session. Omit the flag to return
+to the root model.
+
 To inspect a trusted save without resuming the game or loading a model:
 
 ```console
@@ -217,7 +231,8 @@ python tools/review_evaluation.py training_output/curriculum/evaluation_records 
 The summary distinguishes player turns from interactions, tracks claimless
 runs and recurring same-seat route layouts, counts legal claim opportunities
 when choosing Move or another action, and reports first observed Actions upgrades.
-The archive summary groups by batch, suite, run, map, player count and completion
+The archive summary groups by batch, suite, model layout, owner input, canonical posts,
+action-selection protocol, run, map, player count and completion
 status. Unfinished observations are lower bounds, not finished game lengths.
 Returning a piece to an earlier route is not increased total board presence.
 These are diagnostics, not judgments that every Move instead of a Claim was wrong.
@@ -237,13 +252,13 @@ python tools/validate_pr.py
 ```
 
 It parses every Python file, runs Ruff lint and formatting checks, and executes
-the complete `unittest` suite. Tests do not begin training or save model
-checkpoints.
+the complete `unittest` suite including SAVE and human teaching. Tests use
+disposable data and do not modify ongoing training or live model files.
 
 To run only the test suite:
 
 ```console
-python -m unittest discover -s tests -v
+python tools/run_complete_tests.py
 ```
 
 Pull requests run the equivalent checks through

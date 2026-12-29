@@ -148,7 +148,7 @@ def route_reasons(game, route, player):
         marker.type in ("PlaceAdjacent", "ExchangeBonusMarker") for marker in player.bonus_markers
     ):
         if any(
-            city.can_claim_additional_office(player, route, shape)
+            city.can_claim_additional_office(player, route, shape, game)
             for city in route.cities
             for shape in ("square", "circle")
         ):

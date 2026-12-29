@@ -95,7 +95,7 @@ def mask_place_adjacent(game):
     if game.turn_phase != TurnPhase.ACTIONS:
         return tensor
     if any(marker.type == "PlaceAdjacent" for marker in game.current_player.bonus_markers) and any(
-        city.can_claim_additional_office(game.current_player, route, shape)
+        city.can_claim_additional_office(game.current_player, route, shape, game)
         for route in game.selected_map.routes
         if route.is_controlled_by(game.current_player)
         for city in route.cities
@@ -310,7 +310,7 @@ def mask_claim_route(game):
                 continue
             for city_idx, city in enumerate(route.cities):
                 for shape_idx, shape in enumerate(("square", "circle")):
-                    if city.can_claim_additional_office(game.current_player, route, shape):
+                    if city.can_claim_additional_office(game.current_player, route, shape, game):
                         claim_route_for_upgrade_tensor[route_idx * 4 + city_idx * 2 + shape_idx] = 1
         return (
             claim_route_for_points_tensor

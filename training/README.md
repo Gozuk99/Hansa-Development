@@ -71,7 +71,7 @@ To open the dashboard for the default run, run this from the repository root:
 python tools/chart_training_results.py --open
 ```
 
-It always reads `training_output/curriculum/results.csv` and writes
+Without path options it reads `training_output/curriculum/results.csv` and writes
 `training_output/curriculum/results_chart.html`; it does not start training or
 search for the newest run.
 
@@ -85,10 +85,24 @@ replace `model-v6-YOUR-RUN` with the folder used by your current run:
 python tools/chart_training_results.py --input "training_output/model-v6-YOUR-RUN/results.csv" --output "training_output/model-v6-YOUR-RUN/results_chart.html" --open
 ```
 
-Changing only `--input` still writes to the default chart path and can replace
-the default dashboard. Use the run's actual results CSV, not a backup copy.
-The dashboard header shows which CSV was read. Rerun the command to include new
-results; reopening or refreshing an already generated HTML file does not reread the CSV.
+When you specify `--input` without `--output`, the chart is written beside that
+CSV, so it does not replace the default run's chart. Use the run's actual CSV,
+not a backup copy. For the canonical-post trial:
+
+```powershell
+python tools/chart_training_results.py --input training_output/expanded_owner_post_symmetry/training_checkpoint.pth.run/results.csv --open
+```
+
+The dashboard header identifies the source CSV and model representation, and
+lists the available historical cohorts. By default, it shows only the latest
+layout/owner/post/action-selection cohort, retaining original game and batch
+coordinates. To view an older cohort, pass the key displayed in the header
+(e.g. `--representation 2:2:0:legacy`). To retain the full historical chart,
+pass `--representation all`; this explicitly mixed view hides the latest-ten
+summary rather than combining different models into a current-model metric.
+No CSV rows are changed or removed.
+Rerun the command to include new results; reopening or refreshing an already
+generated HTML file does not reread the CSV.
 The dashboard calculates rolling loss statistics from the recorded `latest_loss`.
 
 Every training and evaluation row also records the raw paid-action movement
@@ -177,9 +191,13 @@ two paid actions entirely on normal Move gives each of those Move workflows a
 local negative target. The small same-route concentration reward can be earned
 only once per player and route until that route is claimed. Paid normal-Move
 workflows do not inherit terminal credit by default. When the next non-Move
-paid action claims a route completed by an uninterrupted same-turn Move chain,
-every Move in that chain that contributed to the claimed route regains terminal
-credit. Immediate movement rewards still apply; small normal-Move efficiency
+paid action usefully claims a route completed by an uninterrupted same-turn
+Move chain, every Move in that chain that contributed to the claimed route
+regains terminal credit. The same realized-benefit gate applies to immediate
+and delayed retained Move claims; an unproductive claim does not regain
+winner credit simply because it follows a Move immediately. Actual score,
+upgrade, marker and other reward deltas remain unchanged.
+Immediate movement rewards still apply; small normal-Move efficiency
 penalties adjust only their offending grouped workflow target. Permanent
 Move Any 2 is unaffected.
 `--batch-size` controls how many collected

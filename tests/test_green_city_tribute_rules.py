@@ -225,7 +225,7 @@ class GreenCityTributeRulesTests(TestCase):
     def test_version_default_and_scope(self):
         for map_num in (1, 2, 3):
             game = Game(map_num, 3, seed=124, interactive_errors=False)
-            self.assertEqual(game.green_city_tribute_rules_version, int(map_num == 2))
-        for invalid in (True, -1, 2, "1"):
+            self.assertEqual(game.green_city_tribute_rules_version, 2 * int(map_num == 2))
+        for invalid in (True, -1, 3, "1"):
             with self.assertRaises(ValueError):
                 Game(2, 3, green_city_tribute_rules_version=invalid)

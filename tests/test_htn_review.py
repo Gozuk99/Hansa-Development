@@ -27,12 +27,31 @@ class HTNReviewTests(unittest.TestCase):
             patch("drawing.htn_review.ScaledDisplay", return_value=display),
             patch("drawing.htn_review.MODEL_PATH") as path,
             patch("ai.ai_model.HansaNN", return_value=self.model) as loader,
+            patch.object(self.model, "load_model") as load,
         ):
             path.is_file.return_value = available
             window = ReviewWindow(review)
             if not available:
                 loader.assert_not_called()
+            else:
+                load.assert_called_once_with(path)
         return window
+
+    def test_model_disappearing_during_load_does_not_offer_random_suggestions(self):
+        review = HTNReview.open(HEADER)
+        display = Mock()
+        display.canvas = pygame.Surface((3180, 1255))
+        with (
+            patch("drawing.htn_review.ScaledDisplay", return_value=display),
+            patch("drawing.htn_review.MODEL_PATH") as path,
+            patch("ai.ai_model.HansaNN", return_value=self.model),
+            patch.object(self.model, "load_model", side_effect=FileNotFoundError("gone")),
+        ):
+            path.is_file.return_value = True
+            window = ReviewWindow(review)
+        self.assertIsNone(window.model)
+        self.assertEqual(window.choices, [])
+        self.assertIn("gone", window.error)
 
     def test_import_and_cancel(self):
         menu = object.__new__(NewGameMenu)

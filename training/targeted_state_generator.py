@@ -14,6 +14,7 @@ from pathlib import Path
 from game.action_validation import ActionValidationError, validate_action_state
 from game.game_config import GameConfiguration, human_players
 from game.invariants import validate_game
+from game.green_city_rules import green_city_overflow
 from game.loaded_state_validation import validate_loaded_game
 from game.persistence import load_game, save_game
 from map_data.constants import (
@@ -1143,6 +1144,8 @@ def _build_once(request, attempt_seed):
         or game.pending_bonus_markers
     ):
         return None
+    if green_city_overflow(game):
+        return None
     validate_game(game)
     validate_loaded_game(game)
     if game.game_end or not game.get_legal_actions():
@@ -1233,6 +1236,8 @@ def _state_id(generated):
         "prepared_route_full": generated.prepared_route_full,
         "development_range": generated.development_range,
     }
+    if generated.game.map_num == 2 and generated.game.green_city_tribute_rules_version >= 2:
+        identity["green_city_rules_version"] = generated.game.green_city_tribute_rules_version
     if generated.game.use_emperors_favour:
         identity["favour_payment_layout_version"] = FAVOUR_PAYMENT_LAYOUT_VERSION
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
@@ -1242,6 +1247,8 @@ def _state_id(generated):
 def save_generated_state(generated: GeneratedState, output_directory=DEFAULT_OUTPUT_DIRECTORY):
     """Save a generated exact game and a small searchable metadata sidecar."""
     game = generated.game
+    if green_city_overflow(game):
+        raise StateGenerationError("Generated board exceeds the ten-office green-city limit")
     state_id = _state_id(generated)
     directory = (
         Path(output_directory)

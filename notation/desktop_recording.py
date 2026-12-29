@@ -3,6 +3,7 @@
 from game.action_schema import (
     action_schema_metadata,
     validate_action_schema_metadata,
+    validate_action_trace_schema,
 )
 from game.game_runner import (
     FAVOUR_ACTION_TIMING_VERSION,
@@ -58,7 +59,7 @@ def restore_recording(game, saved):
     green_city_version = saved.get("green_city_tribute_rules_version", 0)
     if (
         type(green_city_version) is not int
-        or green_city_version not in (0, 1)
+        or green_city_version not in (0, 1, 2)
         or green_city_version != getattr(game, "green_city_tribute_rules_version", 0)
     ):
         return None
@@ -98,6 +99,7 @@ def restore_recording(game, saved):
 
     try:
         validate_action_schema_metadata(saved, "Desktop HTN recording")
+        validate_action_trace_schema(saved, actions, "Desktop HTN recording")
         replayed = create_headless_game(
             game.map_num,
             len(game.players),

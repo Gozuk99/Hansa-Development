@@ -15,6 +15,7 @@ from pathlib import Path
 
 from game.action_schema import action_schema_metadata, validate_action_schema_metadata
 from game.game_info import Game
+from game.green_city_rules import historical_green_city_overflow
 from game.game_runner import clear_favour_replay_timing
 from game.loaded_state_validation import validate_loaded_game
 
@@ -294,7 +295,7 @@ def load_game(
     game.green_city_tribute_rules_version = getattr(game, "green_city_tribute_rules_version", 0)
     if (
         type(game.green_city_tribute_rules_version) is not int
-        or game.green_city_tribute_rules_version not in (0, 1)
+        or game.green_city_tribute_rules_version not in (0, 1, 2)
         or (game.map_num != 2 and game.green_city_tribute_rules_version)
     ):
         raise SaveGameError("Saved game contains an invalid Green-city Tribute rules version")
@@ -340,6 +341,9 @@ def load_game(
         if not allow_legacy_terminal_review:
             raise SaveGameError("Historical Britannia results require read-only review")
         vars(game).pop("_saved_desktop_htn", None)
+        game.ai_model = None
+        return game
+    if historical_green_city_overflow(game):
         game.ai_model = None
         return game
     configuration = getattr(game, "configuration", None)

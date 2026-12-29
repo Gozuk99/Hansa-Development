@@ -539,7 +539,9 @@ function renderEvaluationPanel(container) {
     ? `${latestWindow.batchCount} fully recorded batch${latestWindow.batchCount === 1 ? '' : 'es'}, `
       + `batches ${latestWindow.firstBatch}&ndash;${latestWindow.lastBatch}`
     : 'No fully recorded batches match these filters';
-  const latestSummary = '<section class="latest-window"><h3>Latest 10 fully recorded batches</h3>'
+  const latestSummary = datasets.mixedRepresentations
+    ? '<p class="scope-note">Latest-window metrics are hidden in this explicitly mixed historical view. Generate the latest representation report for comparable measurements.</p>'
+    : '<section class="latest-window"><h3>Latest 10 fully recorded batches</h3>'
     + `<p class="hint">${windowScope}. Ratios use summed numerators and denominators. Win and score metrics use completed games only. Paid actions and movement include incomplete games; missing counts leave gaps.</p>`
     + '<div class="statistics latest-window-statistics">'
     + `<div><strong>Tier 1 win share</strong><span>${windowDisplay('tierOneWinShare',true)}</span></div>`
@@ -734,9 +736,10 @@ class Series:
 
 def _number(value: str | None) -> float | None:
     try:
-        return float(value) if value not in (None, "") else None
-    except ValueError:
+        parsed = float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
         return None
+    return parsed if parsed is not None and math.isfinite(parsed) else None
 
 
 def _row_value(row: dict[str, str], column: str) -> float | None:
@@ -764,7 +767,54 @@ def _json_list(value: str | None):
     return result if isinstance(result, list) else []
 
 
-def read_results(path: Path, max_points: int):
+def _representation(row):
+    """Missing columns are the historical scalar/native/legacy layout."""
+    return ":".join(
+        (str(row.get(key) or "").strip() or default)
+        for key, default in (
+            ("model_layout_version", "1"),
+            ("owner_input_version", "1"),
+            ("post_symmetry_version", "0"),
+            ("action_selection_protocol", "legacy"),
+        )
+    )
+
+
+def _valid_run(row):
+    return bool(row.get("run")) or (row.get("run_type") or "").strip().lower() in (
+        "training",
+        "training_timeout",
+        "evaluation",
+    )
+
+
+def _representations(path):
+    """Record historical cohorts; the highest batch/game identifies the latest."""
+    inventory = {}
+    latest = None
+    newest = (-1, -1, -1)
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        for index, row in enumerate(csv.DictReader(source)):
+            if not _valid_run(row):
+                continue
+            key = _representation(row)
+            batch = int(_number(row.get("batch#")) or 0)
+            order = (batch, _number(row.get("game#")) or 0, index)
+            if order > newest:
+                newest, latest = order, key
+            entry = inventory.setdefault(key, {"rows": 0, "first": batch, "last": batch})
+            entry["rows"] += 1
+            entry["first"] = min(entry["first"], batch)
+            entry["last"] = max(entry["last"], batch)
+    return latest, inventory
+
+
+def read_results(path: Path, max_points: int, representation="latest"):
+    latest, inventory = _representations(path)
+    selected = latest if representation == "latest" else representation
+    if selected not in (None, "all") and selected not in inventory:
+        raise ValueError(f"Unknown representation {selected!r}; available: {', '.join(inventory)}")
+    selected_rows = 0
     series = {
         (column, run_type): Series(max_points)
         for column, _title in CHART_COLUMNS
@@ -812,16 +862,10 @@ def read_results(path: Path, max_points: int):
             raise ValueError("Missing required CSV column(s): game# and run (or legacy run_type)")
 
         for row_count, row in enumerate(reader, start=1):
-            legacy_run_type = row.get("run_type", "").strip().lower()
-            if not row.get("run") and legacy_run_type not in (
-                "training",
-                "training_timeout",
-                "evaluation",
-            ):
+            if not _valid_run(row):
                 continue
             interpreted = interpret_results_row(row)
             run_type = interpreted.run_type
-            counts["run"][interpreted.run] += 1
             if interpreted.completion_reason != row.get("completion_reason", ""):
                 row["completion_reason"] = interpreted.completion_reason
             completion_reason = row.get("completion_reason", "normal") or "normal"
@@ -832,13 +876,18 @@ def read_results(path: Path, max_points: int):
                 "engine_dead_end",
                 "no_replacement_route",
             }
+            # Maintain the original training-game coordinate across cohort filters.
+            if run_type == "training" and completed:
+                training_game_number += 1
+            if selected not in (None, "all") and _representation(row) != selected:
+                continue
+            selected_rows += 1
+            counts["run"][interpreted.run] += 1
             if run_type == "training" and not completed:
                 counts["completion_reason"][completion_reason] += 1
                 continue
             counts["run_type"][run_type] += 1
             game_number = _number(row.get("game#")) or float(row_count)
-            if run_type == "training":
-                training_game_number += 1
             chart_game_number = (
                 float(training_game_number) if run_type == "training" else game_number
             )
@@ -1014,6 +1063,13 @@ def read_results(path: Path, max_points: int):
         latest = fresh_versions[latest_version]
         counts["current_fresh_evaluation_suite_version"] = latest_version
         counts["fresh_evaluation_map_player_batches"] = latest["map_player_batches"]
+    counts["representation"] = {
+        "selected": selected,
+        "latest": latest,
+        "inventory": inventory,
+        "selected_rows": selected_rows,
+        "mixed": selected == "all" and len(inventory) > 1,
+    }
     return row_count, series, counts
 
 
@@ -1523,16 +1579,18 @@ def _training_turn_dashboard(counts):
 def _evaluation_dashboard(counts):
     standard_records = _evaluation_records(counts["evaluation_map_player_batches"])
     fresh_records = _evaluation_records(counts["fresh_evaluation_map_player_batches"])
+    mixed = counts.get("representation", {}).get("mixed", False)
     datasets = {
+        "mixedRepresentations": mixed,
         "standard": {
             "suiteVersion": counts["current_evaluation_suite_version"],
             "records": standard_records,
-            "latestSummaries": _evaluation_filter_summaries(standard_records),
+            "latestSummaries": {} if mixed else _evaluation_filter_summaries(standard_records),
         },
         "fresh": {
             "suiteVersion": counts["current_fresh_evaluation_suite_version"],
             "records": fresh_records,
-            "latestSummaries": _evaluation_filter_summaries(fresh_records),
+            "latestSummaries": {} if mixed else _evaluation_filter_summaries(fresh_records),
         },
         "trainingMovementRecords": _training_readiness_records(
             counts["training_movement_readiness_batches"]
@@ -1560,6 +1618,30 @@ def _evaluation_dashboard(counts):
         Use the filters to compare evaluation types, boards, and player counts.</p>
     </section>
     """
+
+
+def _representation_scope(counts):
+    scope = counts.get("representation", {})
+    if not scope:
+        return ""
+    inventory = scope["inventory"]
+    selected = scope["selected"]
+    label = (
+        "Mixed historical overview (not current-model measurements)"
+        if scope["mixed"]
+        else selected or "No recorded representation"
+    )
+    cohorts = " · ".join(
+        f"{html.escape(key)}: batches {entry['first']}–{entry['last']} ({entry['rows']:,} rows)"
+        for key, entry in inventory.items()
+    )
+    return (
+        f"<p><strong>Representation:</strong> {html.escape(label)} "
+        f"({scope['selected_rows']:,} selected rows). "
+        "Key: layout : owner input : canonical posts : action-selection protocol.</p>"
+        f'<p class="hint">Available history: {cohorts}. '
+        "Use --representation KEY to view one cohort, or --representation all for mixed history.</p>"
+    )
 
 
 def build_dashboard(row_count, series, counts, source_path):
@@ -1644,6 +1726,7 @@ border-radius:8px; background:#172033; }}
 </style></head><body>
 <h1>Hansa training results</h1>
 <p>{row_count:,} rows read from {html.escape(str(source_path))}</p>
+{_representation_scope(counts)}
 <p class="legend"><span style="color:{COLORS["training"]}">Training</span>
 <span style="color:{COLORS["evaluation"]}">Evaluation</span></p>
 {summary}
@@ -1661,7 +1744,12 @@ metrics above are the primary model-quality views.</p></section>
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="results CSV path")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="HTML output path")
+    parser.add_argument("--output", type=Path, help="HTML output path (default: next to input CSV)")
+    parser.add_argument(
+        "--representation",
+        default="latest",
+        help="latest (default), all (mixed history), or layout:owner:posts:protocol",
+    )
     parser.add_argument(
         "--max-points",
         type=int,
@@ -1678,7 +1766,9 @@ def main():
         raise SystemExit("--max-points must be at least 10")
     if not args.input.is_file():
         raise SystemExit(f"Results file not found: {args.input}")
-    row_count, series, counts = read_results(args.input, args.max_points)
+    row_count, series, counts = read_results(args.input, args.max_points, args.representation)
+    if args.output is None:
+        args.output = args.input.with_name(DEFAULT_OUTPUT.name)
     dashboard = build_dashboard(row_count, series, counts, args.input)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(dashboard, encoding="utf-8")

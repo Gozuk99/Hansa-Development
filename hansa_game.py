@@ -7,9 +7,33 @@ import sys
 
 def main(argv=()) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--inspect-save", type=Path, help="Open one trusted .hansa file read-only")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--inspect-save", type=Path, help="Open one trusted .hansa file read-only"
+    )
+    selection.add_argument(
+        "--model", type=Path, help="Trusted playable .pth for games and HTN review"
+    )
     args = parser.parse_args(argv)
 
+    from game.game_config import GameConfiguration, ai_model_path, use_ai_model
+
+    with use_ai_model(args.model):
+        if args.model is not None:
+            try:
+                # Check explicit selections even for an all-human game or review.
+                model = GameConfiguration._load_ai_model()
+                print(
+                    f"Selected AI model: {ai_model_path()} "
+                    f"(owner {model.owner_input_version}, posts {model.post_symmetry_version})"
+                )
+                del model
+            except ValueError as error:
+                parser.error(str(error))
+        return _run(args, parser)
+
+
+def _run(args, parser):
     import pygame
 
     pygame.init()

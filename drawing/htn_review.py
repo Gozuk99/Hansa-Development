@@ -10,6 +10,7 @@ from drawing.action_ui import fit_text, phase_prompt
 from drawing.drawing_utils import redraw_window
 from drawing.scaled_display import ScaledDisplay
 from game.action_codec import DEFAULT_ACTION_CODEC
+from game.game_config import model_window_caption, selected_ai_model_path
 from game.structured_actions import PostInteraction, RouteInteraction
 from map_data.constants import COLOR_NAMES
 from notation.htn import HTNError, Record, parse
@@ -211,7 +212,9 @@ class ReviewWindow:
         board = review.result.game.selected_map
         self.x = board.map_width + 810
         self.height = board.map_height
-        self.display = ScaledDisplay((self.x + 570, self.height), "Hansa Teutonica | HTN review")
+        self.display = ScaledDisplay(
+            (self.x + 570, self.height), model_window_caption("Hansa Teutonica | HTN review")
+        )
         self.screen = self.display.canvas
         self.title = pygame.font.Font(None, 46)
         self.font = pygame.font.Font(None, 34)
@@ -232,9 +235,13 @@ class ReviewWindow:
             if self.model is None:
                 from ai.ai_model import HansaNN
 
-                if not MODEL_PATH.is_file():
-                    raise FileNotFoundError(f"Missing {MODEL_PATH.name}")
-                self.model = HansaNN(model_file=MODEL_PATH)
+                model_path = selected_ai_model_path(MODEL_PATH)
+                if not model_path.is_file():
+                    raise FileNotFoundError(f"Missing {model_path}")
+                # Never let a vanished file fall back to the constructor's random weights.
+                model = HansaNN()
+                model.load_model(model_path)
+                self.model = model
             self.choices = [
                 (group[0], choice_label(result, group[0]), score)
                 for group, score in suggestions(game, self.model, 5)

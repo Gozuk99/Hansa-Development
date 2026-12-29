@@ -100,7 +100,7 @@ def main() -> int:
     check_syntax()
     run([sys.executable, "-m", "ruff", "check", "."])
     check_format()
-    run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
+    run([sys.executable, "tools/run_complete_tests.py"])
     return 0
 
 

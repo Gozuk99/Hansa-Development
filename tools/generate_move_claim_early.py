@@ -87,7 +87,7 @@ def start_board(
     *,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
-    green_city_tribute_rules_version=1,
+    green_city_tribute_rules_version=2,
 ):
     """Use one identical standard setup for generation and verification."""
     game = GameConfiguration(

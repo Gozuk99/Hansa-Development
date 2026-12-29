@@ -22,6 +22,7 @@ from game.structured_actions import (
 )
 from game.turn_state import TurnPhase
 from game.loaded_state_validation import validate_loaded_game
+from game.green_city_rules import green_city_overflow
 from map_data.constants import (
     ACTIONS_MAX_VALUES,
     BANK_MAX_VALUES,
@@ -274,6 +275,8 @@ def _finalize(
     if trial.game_end or trial.game_end_pending_immediate_resolution or after != before + 1:
         return None
     if not records or records[-1][0] != actor or not records[-1][2]:
+        return None
+    if green_city_overflow(start) or green_city_overflow(trial):
         return None
     validate_loaded_game(start)
     return UpgradeDemonstration(
@@ -663,6 +666,8 @@ def _keys_board(seed, map_num, player_count, profile, network_size, rng, dual_up
         ),
         actor,
     )
+    if green_city_overflow(game):
+        raise StateGenerationError("Generated board exceeds the ten-office green-city limit")
     validate_loaded_game(game)
     return game
 
@@ -1063,6 +1068,10 @@ def _extended_setup_witness(start, actor, approach, hole, shape, donor, claim, r
             if preparation is None:
                 continue
         try:
+            if green_city_overflow(candidate):
+                raise StateGenerationError(
+                    "Generated board exceeds the ten-office green-city limit"
+                )
             validate_loaded_game(candidate)
             prepared = deepcopy(candidate)
             records = []
@@ -1227,6 +1236,10 @@ def _generated(
             )
             for candidate, secondary_ability, secondary_action in candidates:
                 try:
+                    if green_city_overflow(candidate):
+                        raise StateGenerationError(
+                            "Generated board exceeds the ten-office green-city limit"
+                        )
                     validate_loaded_game(candidate)
                     result = _finish_witness(
                         candidate, actor, approach, hole, shape, donor, claim, rng, extra_place

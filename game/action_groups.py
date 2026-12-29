@@ -12,7 +12,7 @@ ACTIONS_BY_INDEX = tuple(
 )
 
 
-ACTION_SELECTION_PROTOCOL = "exact-pickup-aliases-v1"
+ACTION_SELECTION_PROTOCOL = "exact-pickup-aliases-v1+green-city-cap10-v2+city-swap-slots-v3"
 
 
 class ExactPickupAliases(tuple):

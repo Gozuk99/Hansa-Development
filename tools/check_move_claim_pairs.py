@@ -148,7 +148,7 @@ def _verify_pair(
     *,
     explicit_bonus_end_turn=True,
     britannia_rules_version=1,
-    green_city_tribute_rules_version=1,
+    green_city_tribute_rules_version=2,
 ):
     board, seats, seed, phase, prefix, suffix = case
     game = start_board(

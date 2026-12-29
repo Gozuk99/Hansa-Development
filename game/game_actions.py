@@ -1,6 +1,7 @@
 from functools import cache
 
 from map_data.constants import DARK_GREEN
+from game.green_city_rules import has_green_city_destination
 from player_info.player_attributes import valid_region_transition
 
 
@@ -681,7 +682,8 @@ def queue_office_tribute(game, city, *, claimed_route=None):
     if (
         claimed_route is not None
         and claimed_route.has_permanent_bm_type == "ClaimGreenCity"
-        and getattr(game, "green_city_tribute_rules_version", 0) == 1
+        and getattr(game, "green_city_tribute_rules_version", 0) >= 1
+        and has_green_city_destination(game)
         and game.current_player in game.pending_tribute_income_owners
     ):
         game.waiting_for_bm_green_city = True
@@ -701,10 +703,10 @@ def claim_route_for_office(game, city, route):
 
 def claim_route_for_additional_office(game, city, route, shape):
     player = game.current_player
-    if not city.can_claim_additional_office(player, route, shape):
+    if not city.can_claim_additional_office(player, route, shape, game):
         raise ValueError("Additional Trading Post choice is no longer legal")
     score_route(route)
-    city.claim_office_with_bonus_marker(player, shape)
+    city.claim_office_with_bonus_marker(player, shape, game)
     game.mark_observation_structure_changed()
     finalize_route_claim(game, route, shape)
     queue_office_tribute(game, city, claimed_route=route)
@@ -770,7 +772,7 @@ def handle_bonus_marker(game, player, route, reset_pieces):
         elif perm_bm_type == "+1Priv":
             game.current_player.perform_upgrade("Privilege")
         elif perm_bm_type == "ClaimGreenCity":
-            if (
+            if has_green_city_destination(game) and (
                 game.current_player.personal_supply_squares > 0
                 or game.current_player.personal_supply_circles > 0
             ):

@@ -3654,6 +3654,11 @@ class SelfPlayTrainingTests(unittest.TestCase):
                             useful_reward if useful and marker_type == "+1Priv" else -100,
                         )
                         self.assertEqual(result.decisions[-1].player_reward_deltas[1], 100)
+                        self.assertEqual(
+                            [d.receives_terminal_credit for d in result.decisions[:4]],
+                            [useful and marker_type == "+1Priv"] * 4,
+                        )
+                        self.assertTrue(result.decisions[-1].receives_terminal_credit)
 
     def test_britannia_place_two_claim_combo_requires_feasible_destinations(self):
         for player_count in (3, 4, 5):
@@ -4039,6 +4044,85 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(result.decisions[-2].immediate_reward, expected)
                 self.assertEqual(result.move_claim_conversions, 0)
 
+    def test_same_turn_claim_restores_terminal_credit_only_for_realized_benefit(self):
+        # Three complete, rules-valid wins: pointless claim, maxed upgrade
+        # points-only with zero gain, and the same maxed route yielding a VP.
+        # The final winning claim always retains its legitimate score/reward;
+        # only the preceding useless Move loses the separate winner credit.
+        for maxed, points, claim, claim_reward, expected_terminal, expected_move in (
+            (False, False, 260, -200, 2450, -50),
+            (True, False, 256, 0, 2850, 150),
+            (True, True, 256, 100, 3050, 3150),
+        ):
+            with self.subTest(maxed=maxed, points=points):
+                game = Game(1, 3, seed=124, interactive_errors=False)
+                player = game.players[0]
+                player.perform_upgrade("privilege")
+                player.perform_upgrade("book")
+                if maxed:
+                    while player.book != 5:
+                        player.perform_upgrade("book")
+                player.perform_upgrade("actions")
+                player.start_turn()
+                for route_index, post_index in ((1, 0), (1, 1), (1, 2), (2, 0), (2, 1)):
+                    game.selected_map.routes[route_index].posts[post_index].claim(player, "square")
+                    player.general_stock_squares -= 1
+                scoring_city = game.selected_map.routes[2].cities[0]
+                office = scoring_city.offices[0]
+                office.controller = player
+                office.owner_piece_shape = "square"
+                office.color = player.color
+                player.personal_supply_squares -= 1
+                if points:
+                    endpoint = next(
+                        city
+                        for city in game.selected_map.routes[0].cities
+                        if city is not scoring_city
+                    )
+                    office = endpoint.offices[0]
+                    self.assertEqual(office.shape, "square")
+                    office.controller = player
+                    office.owner_piece_shape = "square"
+                    office.color = player.color
+                    player.general_stock_squares -= 1
+                player.score = 19
+                validate_game(game)
+                # Book5 must pick up both remaining traders and restore that
+                # pre-existing scoring route to comply with Move scaffolding.
+                move = (3, 4, 5, 7, 8, 0, 1, 2, 7, 8) if maxed else (3, 4, 5, 12, 13, 14)
+                script = move + ((claim,) if points else (claim, 258))
+                replay = deepcopy(game)
+                for action in script:
+                    self.assertTrue(replay.ai_action_mask()[action])
+                    replay.apply_ai_action(action)
+                    validate_game(replay)
+                self.assertTrue(replay.game_end)
+                with mock.patch(
+                    "training.self_play.grant_movement_workflow_terminal_credit",
+                    wraps=grant_movement_workflow_terminal_credit,
+                ) as grant:
+                    result = self._collect_scripted_reward_trace(
+                        game, script, completed=True, evaluation=False
+                    )
+                self.assertEqual(result.winner_indices, (0,))
+                self.assertEqual(result.terminal_rewards, (float(expected_terminal), 0.0, 0.0))
+                self.assertEqual(result.move_claim_conversions, 0)
+                self.assertEqual(result.decisions[len(move)].immediate_reward, claim_reward)
+                self.assertTrue(result.decisions[len(move)].receives_terminal_credit)
+                self.assertEqual(grant.call_count, int(points))
+                self.assertEqual(
+                    [d.receives_terminal_credit for d in result.decisions[: len(move)]],
+                    [points] * len(move),
+                )
+                self.assertEqual(
+                    [d.reward_to_go for d in result.decisions[: len(move)]],
+                    [float(expected_move)] * len(move),
+                )
+                self.assertEqual(
+                    result.decisions[-1].reward_to_go,
+                    expected_terminal + (100 if points else 150),
+                )
+
     def test_retained_move_cannot_award_terminal_bonus_to_loser(self):
         game = self._retained_move_credit_game(score=0)
         opponent = game.players[1]
@@ -4267,8 +4351,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(trajectory.move_action_count, 1)
                 self.assertEqual(trajectory.move_claim_conversions, int(expected != -50))
                 self.assertEqual(trajectory.move_claim_reward_awarded, int(expected != -50))
-                self.assertTrue(
-                    all(item.receives_terminal_credit for item in trajectory.decisions[:4])
+                self.assertEqual(
+                    [item.receives_terminal_credit for item in trajectory.decisions[:4]],
+                    [expected != -50] * 4,
                 )
                 self.assertEqual(trajectory.decisions[-2].immediate_reward, 0)
                 self.assertEqual(trajectory.decisions[-1].immediate_reward, expected)
@@ -4329,7 +4414,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             (frozenset(), 0.0),
         )
 
-    def test_move_claim_bonus_requires_useful_outcome_without_removing_terminal_credit(self):
+    def test_move_claim_bonus_and_terminal_credit_require_useful_outcome(self):
         game = create_headless_game(1, 3, seed=124)
         game.set_interactive_errors(False)
         player = game.current_player
@@ -4358,7 +4443,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(trajectory.move_claim_reward_awarded, int(useful))
                 self.assertEqual(
                     [item.receives_terminal_credit for item in trajectory.decisions[:4]],
-                    [True] * 4,
+                    [useful] * 4,
                 )
                 self.assertTrue(trajectory.decisions[4].receives_terminal_credit)
 

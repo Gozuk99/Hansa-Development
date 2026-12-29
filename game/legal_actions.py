@@ -11,6 +11,7 @@ from game.action_legality import (
     mask_post_action,
     mask_replace_bm,
 )
+from game.green_city_rules import green_city_has_room
 from game.action_schema import (
     ADDITIONAL_TRADING_POST_SLOT,
     BONUS_MARKER_PAYMENT_TYPES,
@@ -124,8 +125,8 @@ def _city_actions(game):
             if choice in eligible:
                 yield CityInteraction(slot)
     elif game.waiting_for_bm_green_city:
-        for slot, (_, shape) in enumerate(green_city_catalogue(game.selected_map.cities)):
-            if game.current_player.has_personal_supply(shape):
+        for slot, (city, shape) in enumerate(green_city_catalogue(game.selected_map.cities)):
+            if game.current_player.has_personal_supply(shape) and green_city_has_room(game, city):
                 yield CityInteraction(GREEN_CITY_SLOT_START + slot)
 
 
