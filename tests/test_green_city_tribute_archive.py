@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from game.game_runner import create_headless_game, run_game
+from game.action_schema import LEGACY_ACTION_SCHEMA_VERSION, LEGACY_ACTION_SCHEMA_FINGERPRINT
 from notation.desktop_recording import capture_recording, restore_recording
 from notation.export_base import export_base_game
 from notation.game_archive import read_game_archive
@@ -40,6 +41,15 @@ class GreenCityTributeArchiveTests(TestCase):
             )
             historical = save_played_game(text, **options)
             self.assertEqual(historical.stem, identity)
+            # Simulate an existing genuine v2 sidecar; re-saving the same
+            # history after the compatible slot activation retains its bytes.
+            sidecar = historical.with_suffix(".json")
+            legacy = json.loads(sidecar.read_bytes())
+            legacy.update(
+                action_schema_version=LEGACY_ACTION_SCHEMA_VERSION,
+                action_schema_fingerprint=LEGACY_ACTION_SCHEMA_FINGERPRINT,
+            )
+            sidecar.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8")
             original = (historical.read_bytes(), historical.with_suffix(".json").read_bytes())
             self.assertNotIn("green_city_tribute_rules_version", json.loads(original[1]))
             self.assertEqual(
@@ -78,7 +88,7 @@ class GreenCityTributeArchiveTests(TestCase):
             self.assertEqual(historical.read_bytes(), original[0])
 
     def test_desktop_recording_missing_mode_is_historical_only(self):
-        for version in (0, 1):
+        for version in (0, 1, 2):
             with self.subTest(version=version):
                 game = create_headless_game(2, 3, 124, green_city_tribute_rules_version=version)
                 recording = capture_recording(game, (), None)

@@ -16,7 +16,7 @@ class ActionSchemaTests(unittest.TestCase):
         ("income", 576, 16, 5, "IncomeInteraction"),
         ("bonus_marker", 592, 48, 41, "BonusMarkerInteraction"),
         ("tile", 640, 16, 6, "TileInteraction"),
-        ("city", 656, 64, 52, "CityInteraction"),
+        ("city", 656, 64, 64, "CityInteraction"),
         ("ability", 720, 8, 5, "AbilityInteraction"),
         ("supply", 728, 2, 1, "SupplyInteraction"),
         ("player", 730, 6, 5, "PlayerInteraction"),
@@ -25,7 +25,7 @@ class ActionSchemaTests(unittest.TestCase):
     )
 
     def test_version_size_and_registry(self):
-        self.assertEqual(ACTION_SCHEMA_VERSION, 2)
+        self.assertEqual(ACTION_SCHEMA_VERSION, 3)
         self.assertEqual(ACTION_SPACE_SIZE, 768)
         self.assertEqual(
             tuple(
@@ -53,11 +53,12 @@ class ActionSchemaTests(unittest.TestCase):
     def test_padding_is_distributed_inside_families(self):
         active = sum(item.active_capacity for item in ACTION_RANGES)
         reserved = sum(item.reserved_capacity for item in ACTION_RANGES)
-        self.assertEqual(active, 639)
-        self.assertEqual(reserved, 129)
+        self.assertEqual(active, 651)
+        self.assertEqual(reserved, 117)
         for item in ACTION_RANGES[:-1]:
             with self.subTest(family=item.name):
-                self.assertGreater(item.reserved_capacity, 0)
+                self.assertGreaterEqual(item.reserved_capacity, 0)
+                self.assertEqual(item.reserved_capacity == 0, item.name == "city")
 
     def test_documented_allocation_matches_registry(self):
         document = (Path(__file__).resolve().parents[1] / "docs" / "action-schema-v2.md").read_text(

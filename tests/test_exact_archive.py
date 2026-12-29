@@ -12,6 +12,7 @@ from unittest.mock import patch
 from drawing.game_window import GameWindow
 from experiments.human_teacher import eligible_actions, sample_archives
 from game.game_config import PlayerControl
+from game.action_schema import LEGACY_ACTION_SCHEMA_VERSION, LEGACY_ACTION_SCHEMA_FINGERPRINT
 from notation.exact_archive import digest, save_exact_game
 from tests.test_htn_rotation_export import _completed_rotation_game
 from tools.audit_played_archive import audit, verified_archive_examples
@@ -39,7 +40,21 @@ class ExactArchiveTests(unittest.TestCase):
                 window.save_completed_for_learning()
             (path,) = root.rglob("*.exact")
             self.assertFalse(list(root.rglob("*.htn")))
+            legacy = json.loads(path.read_bytes())
+            legacy["payload"]["recording"].update(
+                action_schema_version=LEGACY_ACTION_SCHEMA_VERSION,
+                action_schema_fingerprint=LEGACY_ACTION_SCHEMA_FINGERPRINT,
+            )
+            legacy["sha256"] = digest(legacy["payload"])
+            path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8")
             original = path.read_bytes()
+            with patch(
+                "notation.exact_archive.save_exact_game",
+                side_effect=partial(save_exact_game, root=root),
+            ):
+                window.save_completed_for_learning()
+            self.assertEqual(window.htn_status, "Exact game saved for learning")
+            self.assertEqual(path.read_bytes(), original)
             self.assertEqual(
                 json.loads(original)["payload"]["recording"]["action_trace"],
                 list(record.action_trace),

@@ -854,7 +854,7 @@ def human_import_positions(args):
                     copied,
                     explicit_bonus_end_turn=True,
                     britannia_rules_version=1,
-                    green_city_tribute_rules_version=1,
+                    green_city_tribute_rules_version=2,
                 )
             except ValueError:
                 # A midturn under historical rules may not safely convert for training.

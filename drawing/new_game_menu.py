@@ -19,6 +19,7 @@ from game.game_config import (
     GameConfiguration,
     PlayerControl,
     human_players,
+    model_window_caption,
 )
 from game.game_info import Game
 from game.persistence import load_game
@@ -96,7 +97,7 @@ class NewGameMenu:
         self.state = state or NewGameMenuState()
         self.display = ScaledDisplay(
             WINDOW_SIZE,
-            "Hansa Teutonica — New Game",
+            model_window_caption("Hansa Teutonica — New Game"),
             initial_scale=INITIAL_WINDOW_SCALE,
         )
         self.screen = self.display.canvas

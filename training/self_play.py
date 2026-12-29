@@ -68,6 +68,7 @@ from game.action_schema import (
     validate_action_schema_metadata,
 )
 from game.game_actions import InvalidActionError
+from game.green_city_rules import GreenCityCapacityError
 from game.game_info import GREEN_CITY_SKIP_INDEX
 from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
@@ -4415,7 +4416,7 @@ class SelfPlayTrainer:
         opening_upgrade_bonus=0,
         explicit_bonus_end_turn=True,
         britannia_rules_version=1,
-        green_city_tribute_rules_version=1,
+        green_city_tribute_rules_version=2,
         upgrade_demonstration_actions=(),
         upgrade_demonstration_goal=None,
         upgrade_demonstration_secondary=None,
@@ -4584,12 +4585,19 @@ class SelfPlayTrainer:
                     "Upgrade demonstration start track did not match its proof"
                 )
         # This is a new simulation from a position, not a replay of its history.
-        configure_simulation_rules(
-            game,
-            explicit_bonus_end_turn=explicit_bonus_end_turn,
-            britannia_rules_version=britannia_rules_version,
-            green_city_tribute_rules_version=green_city_tribute_rules_version,
-        )
+        try:
+            configure_simulation_rules(
+                game,
+                explicit_bonus_end_turn=explicit_bonus_end_turn,
+                britannia_rules_version=britannia_rules_version,
+                green_city_tribute_rules_version=green_city_tribute_rules_version,
+            )
+        except GreenCityCapacityError as error:
+            if evaluation:
+                raise
+            # A generated or historical start outside the current house-rule
+            # cap is recoverable setup failure, never a training example.
+            raise IncompleteGameError(str(error)) from error
         start_turn = game.turn_number
         if opening_upgrade_bonus and (
             game.game_end
@@ -5647,6 +5655,11 @@ class SelfPlayTrainer:
                         adjusted = list(player_reward_deltas)
                         adjusted[observation.observer_index] += route_claim_penalty
                         player_reward_deltas = tuple(adjusted)
+                move_claim_terminal_credit_eligible = (
+                    realized_claim_benefit
+                    and not route_claim_penalty
+                    and not isolated_office_without_benefit
+                )
                 retained_claim_workflow = None
                 if retained_move_claims:
                     # A paid claim consumes the completed route. Credit its Move only
@@ -5657,9 +5670,7 @@ class SelfPlayTrainer:
                         if (
                             candidate is not None
                             and candidate[0] is acting_player
-                            and realized_claim_benefit
-                            and not route_claim_penalty
-                            and not isolated_office_without_benefit
+                            and move_claim_terminal_credit_eligible
                         ):
                             retained_claim_workflow = candidate[1]
                     for route_slot, (owner, workflow_id, shapes) in tuple(
@@ -5990,11 +6001,18 @@ class SelfPlayTrainer:
                             if _is_paid_route_claim(action, action_phase)
                             else None
                         )
-                        credited = credited_movement_workflows(
-                            pending_terminal_move_workflows,
-                            pending_terminal_completed_routes,
-                            claimed_route,
-                            claimed_shapes_before,
+                        # A same-turn claim must meet the same useful-outcome
+                        # requirement as a delayed claim before restoring winner
+                        # credit. Actual score/reward deltas remain unchanged.
+                        credited = (
+                            credited_movement_workflows(
+                                pending_terminal_move_workflows,
+                                pending_terminal_completed_routes,
+                                claimed_route,
+                                claimed_shapes_before,
+                            )
+                            if move_claim_terminal_credit_eligible
+                            else ()
                         )
                         if (
                             retained_claim_workflow is not None

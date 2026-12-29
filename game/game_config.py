@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -20,12 +22,34 @@ EMPERORS_FAVOUR_TILES = TILE_TYPES
 AI_MODEL_PATH = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
 
 
+_SELECTED_AI_MODEL = ContextVar("selected_ai_model", default=None)
+
+
+@contextmanager
+def use_ai_model(path):
+    """Select a trusted playable model for this desktop session only."""
+    token = _SELECTED_AI_MODEL.set(Path(path).resolve() if path is not None else None)
+    try:
+        yield
+    finally:
+        _SELECTED_AI_MODEL.reset(token)
+
+
+def selected_ai_model_path(default=None):
+    override = _SELECTED_AI_MODEL.get()
+    return override if override is not None else (AI_MODEL_PATH if default is None else default)
+
+
 def ai_model_path():
-    if not AI_MODEL_PATH.is_file():
-        raise ValueError(
-            f"Missing AI model: {AI_MODEL_PATH.name}. Choose Human or install your model."
-        )
-    return AI_MODEL_PATH
+    path = selected_ai_model_path()
+    if not path.is_file():
+        raise ValueError(f"Missing AI model: {path}. Choose Human or install your model.")
+    return path
+
+
+def model_window_caption(title):
+    """Show the selected source even when all players are human (suggestions use it)."""
+    return f"{title} | AI model: {selected_ai_model_path()}"
 
 
 class PlayerControl(str, Enum):

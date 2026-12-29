@@ -29,6 +29,8 @@ from game.game_runner import ReplayRecord, load_replay, save_replay
 from game.action_schema import (
     ACTION_SCHEMA_FINGERPRINT,
     ACTION_SCHEMA_VERSION,
+    LEGACY_ACTION_SCHEMA_FINGERPRINT,
+    LEGACY_ACTION_SCHEMA_VERSION,
     ACTION_SPACE_SIZE,
     ActionSchemaCompatibilityError,
     action_schema_metadata,
@@ -45,6 +47,41 @@ class TestActionSchemaVersioning(unittest.TestCase):
         )
         fingerprint = hashlib.sha256("\n".join(assigned).encode()).hexdigest()
         self.assertEqual(fingerprint, ACTION_SCHEMA_FINGERPRINT)
+
+    def test_v3_only_activates_reserved_city_slots_without_remapping_v2(self):
+        legacy = (
+            f"{index}:{DEFAULT_ACTION_CODEC.decode(index)!r}"
+            for index in range(ACTION_SPACE_SIZE)
+            if not DEFAULT_ACTION_CODEC.is_reserved(index) and not 708 <= index < 720
+        )
+        self.assertEqual(
+            hashlib.sha256("\n".join(legacy).encode()).hexdigest(), LEGACY_ACTION_SCHEMA_FINGERPRINT
+        )
+        self.assertEqual(
+            [DEFAULT_ACTION_CODEC.decode(index).city_interaction_slot for index in range(708, 720)],
+            list(range(52, 64)),
+        )
+        old = {
+            "action_schema_version": LEGACY_ACTION_SCHEMA_VERSION,
+            "action_space_size": ACTION_SPACE_SIZE,
+            "action_schema_fingerprint": LEGACY_ACTION_SCHEMA_FINGERPRINT,
+        }
+        validate_action_schema_metadata(old, "known v2")
+        record = ReplayRecord(1, 3, 124, (1, 2, 3))
+        self.assertEqual(ReplayRecord.from_dict({**record.to_dict(), **old}), record)
+        with self.assertRaisesRegex(ActionSchemaCompatibilityError, "reserved"):
+            ReplayRecord.from_dict({**record.to_dict(), **old, "action_trace": [708]})
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "model.pth"
+            model = HansaNN()
+            model.save_model(p)
+            checkpoint = torch.load(p, map_location="cpu", weights_only=True)
+            checkpoint.update(old)
+            torch.save(checkpoint, p)
+            restored = HansaNN(model_file=p)
+            self.assertEqual(set(restored.state_dict()), set(checkpoint["state_dict"]))
+            for key, value in restored.state_dict().items():
+                self.assertTrue(torch.equal(value.cpu(), checkpoint["state_dict"][key]), key)
 
     def test_current_metadata_is_compatible(self):
         validate_action_schema_metadata(action_schema_metadata(), "test artifact")

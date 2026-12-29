@@ -53,14 +53,14 @@ class Game:
         randomize_starting_bonus_marker_locations=False,
         explicit_bonus_end_turn=True,
         britannia_rules_version=1,
-        green_city_tribute_rules_version=1,
+        green_city_tribute_rules_version=2,
     ):
         if type(britannia_rules_version) is not int or britannia_rules_version not in (0, 1):
             raise ValueError("Unsupported Britannia rules version")
         if type(
             green_city_tribute_rules_version
-        ) is not int or green_city_tribute_rules_version not in (0, 1):
-            raise ValueError("Unsupported green-city Tribute rules version")
+        ) is not int or green_city_tribute_rules_version not in (0, 1, 2):
+            raise ValueError("Unsupported green-city rules version")
         if type(explicit_bonus_end_turn) is not bool:
             raise ValueError("Explicit bonus end-turn policy must be boolean")
         validate_game_configuration(map_num, num_players)

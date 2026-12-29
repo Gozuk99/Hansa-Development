@@ -4,7 +4,12 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-from game.action_schema import TILE_TYPES, validate_action_schema_metadata
+from game.action_schema import (
+    TILE_TYPES,
+    validate_action_schema_metadata,
+    validate_action_trace_schema,
+    preserve_existing_action_schema,
+)
 from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, ReplayRecord
 from notation.desktop_recording import capture_recording, restore_recording
 from notation.export_base import _public_outcome
@@ -75,7 +80,6 @@ def save_exact_game(game, actions, tiles, humans, *, timing, root=None):
     from tools.audit_played_archive import _verified_decisions
 
     _verified_decisions(payload["outcome"], None, record, tiles, humans=humans)
-    document = {"payload": payload, "sha256": digest(payload)}
     folder = (
         Path(PRACTICE_ROOT if root is None else root)
         / "played_games"
@@ -86,6 +90,21 @@ def save_exact_game(game, actions, tiles, humans, *, timing, root=None):
     if any(p.is_symlink() for p in (path, folder, *folder.parents)):
         raise ValueError("The learning archive cannot use linked paths")
     folder.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        with path.open("rb") as source:
+            raw = source.read(MAX_PROVENANCE_BYTES + 1)
+        if len(raw) > MAX_PROVENANCE_BYTES:
+            raise ValueError("Played-game provenance exceeds the read budget")
+        old = json.loads(raw)
+        try:
+            if old["sha256"] != digest(old["payload"]):
+                raise ValueError("Invalid exact archive integrity")
+            preserve_existing_action_schema(
+                recording, old["payload"]["recording"], actions, "Exact played game"
+            )
+        except (KeyError, TypeError) as error:
+            raise ValueError("Invalid exact archive integrity") from error
+    document = {"payload": payload, "sha256": digest(payload)}
     _write_once(path, json.dumps(document, indent=2) + "\n")
     return path
 
@@ -128,7 +147,7 @@ def read_exact_archive(path, root):
         or britannia not in (0, 1)
         or (board != 3 and britannia)
         or type(green) is not int
-        or green not in (0, 1)
+        or green not in (0, 1, 2)
         or (board != 2 and green)
         or type(timing) is not int
         or timing not in (0, 1, FAVOUR_ACTION_TIMING_VERSION)
@@ -155,6 +174,7 @@ def read_exact_archive(path, root):
         or (not ef and (tiles is not None or "favour_action_timing_version" in saved))
     ):
         raise ValueError("Invalid exact played-game provenance")
+    validate_action_trace_schema(saved, trace, "Exact played game")
     record = ReplayRecord(
         board,
         count,

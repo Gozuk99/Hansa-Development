@@ -6,11 +6,15 @@ from map_data.constants import DARK_GREEN
 
 
 ACTION_SPACE_SIZE = 768
-ACTION_SCHEMA_VERSION = 2
+ACTION_SCHEMA_VERSION = 3
+LEGACY_ACTION_SCHEMA_VERSION = 2
+LEGACY_ACTION_SCHEMA_FINGERPRINT = (
+    "f0ef36c33722b35380463b4309e09ddbed40ce8c37a2c1d48fb7a6aecacca16d"
+)
 # SHA-256 of every assigned ``index:decoded-action`` pair in index order.
 # The compatibility test fails if an assigned index or meaning changes without
 # an intentional schema-version/fingerprint update.
-ACTION_SCHEMA_FINGERPRINT = "f0ef36c33722b35380463b4309e09ddbed40ce8c37a2c1d48fb7a6aecacca16d"
+ACTION_SCHEMA_FINGERPRINT = "af04c95ae79acf5383c50ccf7ddf3597d9d3cc1f6181806b5febcfdb5ac17198"
 
 BONUS_MARKER_TYPES = (
     "SwapOffice",
@@ -88,6 +92,18 @@ def validate_action_schema_metadata(metadata, artifact="artifact") -> None:
         raise ActionSchemaCompatibilityError(
             f"{artifact} is missing action-schema metadata: {', '.join(missing)}"
         )
+    # v3 only activates twelve formerly reserved City slots. All v2 action
+    # meanings, dimensions and model/optimizer tensor positions remain identical.
+    legacy = {
+        "action_schema_version": LEGACY_ACTION_SCHEMA_VERSION,
+        "action_space_size": ACTION_SPACE_SIZE,
+        "action_schema_fingerprint": LEGACY_ACTION_SCHEMA_FINGERPRINT,
+    }
+    if all(
+        type(metadata.get(key)) is type(value) and metadata.get(key) == value
+        for key, value in legacy.items()
+    ):
+        return
     mismatches = [
         f"{key}={metadata.get(key)!r} (expected {value!r})"
         for key, value in expected.items()
@@ -98,6 +114,28 @@ def validate_action_schema_metadata(metadata, artifact="artifact") -> None:
             f"{artifact} uses an incompatible action schema: {'; '.join(mismatches)}. "
             "Use an explicit migration or the matching runtime."
         )
+
+
+def validate_action_trace_schema(metadata, trace, artifact="artifact"):
+    """An exact old trace cannot contain City actions formerly reserved in v2."""
+    if metadata.get("action_schema_version") == LEGACY_ACTION_SCHEMA_VERSION and (
+        not isinstance(trace, (list, tuple))
+        or any(type(event) is int and 708 <= event < 720 for event in trace)
+    ):
+        raise ActionSchemaCompatibilityError(
+            f"{artifact} uses a City action reserved by its recorded v2 schema"
+        )
+
+
+def preserve_existing_action_schema(current, existing, trace, artifact="archive"):
+    """Idempotent archive publication keeps the existing exact schema bytes."""
+    if not isinstance(existing, dict):
+        raise ActionSchemaCompatibilityError(f"{artifact} has invalid schema metadata")
+    validate_action_schema_metadata(existing, artifact)
+    validate_action_trace_schema(existing, trace, artifact)
+    if existing.get("action_schema_version") == LEGACY_ACTION_SCHEMA_VERSION:
+        for key in action_schema_metadata():
+            current[key] = existing[key]
 
 
 @dataclass(frozen=True)
@@ -140,7 +178,7 @@ ROUTE = ActionRange("route", 256, 320, 280, "RouteInteraction")
 INCOME = ActionRange("income", 576, 16, 5, "IncomeInteraction")
 BONUS_MARKER = ActionRange("bonus_marker", 592, 48, 41, "BonusMarkerInteraction")
 TILE = ActionRange("tile", 640, 16, 6, "TileInteraction")
-CITY = ActionRange("city", 656, 64, 52, "CityInteraction")
+CITY = ActionRange("city", 656, 64, 64, "CityInteraction")
 ABILITY = ActionRange("ability", 720, 8, 5, "AbilityInteraction")
 SUPPLY = ActionRange("supply", 728, 2, 1, "SupplyInteraction")
 PLAYER = ActionRange("player", 730, 6, 5, "PlayerInteraction")

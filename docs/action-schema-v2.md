@@ -1,13 +1,13 @@
-# Hansa Interaction Schema Version 2
+# Hansa Interaction Schema Version 3 (compatible with Version 2)
 
 ## Status
 
 This document defines the active 768-entry AI interaction schema.
 
-- `ACTION_SCHEMA_VERSION = 2`
+- `ACTION_SCHEMA_VERSION = 3`
 - `ACTION_SPACE_SIZE = 768`
-- assigned interaction slots: 639
-- reserved family capacity: 129
+- assigned interaction slots: 651
+- reserved family capacity: 117
 - registry: `game/action_schema.py`
 
 AI, headless play, and the GUI all use this schema. Structured actions execute
@@ -41,14 +41,14 @@ Examples:
 | `INCOME` | `576–591` | 16 | 5 | 11 | Resource composition |
 | `BONUS_MARKER` | `592–639` | 48 | 41 | 7 | Owned marker or opponent-used marker |
 | `TILE` | `640–655` | 16 | 6 | 10 | Tile choice or Favour response |
-| `CITY` | `656–719` | 64 | 52 | 12 | Adjacent-office boundary or green-city/shape |
+| `CITY` | `656–719` | 64 | 64 | 0 | Adjacent-office boundary or green-city/shape |
 | `ABILITY` | `720–727` | 8 | 5 | 3 | Player-board ability box |
 | `SUPPLY` | `728–729` | 2 | 1 | 1 | Optional same-shape displacement piece source |
 | `PLAYER` | `730–735` | 6 | 5 | 1 | Fixed player seat, including Exchange target |
 | `CONTROL` | `736–743` | 8 | 2 | 6 | Finish current workflow or end turn |
 | `EXPANSION` | `744–767` | 24 | 0 | 24 | Future interaction family |
 
-The 129 reserved slots are distributed inside permanent family boundaries.
+The 117 reserved slots are distributed inside permanent family boundaries.
 Activating padding in one family cannot shift a later family.
 
 Emperor's Favour payment reuses the existing bonus-marker interactions. The
@@ -82,20 +82,21 @@ selects a route, so a second 40-entry route numbering is unnecessary.
 
 ## City interactions
 
-City slots are assigned from static map topology, never from the filtered legal
-list:
+City selections use mutually exclusive workflows. In Swap Office, all adjacent
+office pairs are enumerated in map city order and left-office position,
+including any additional offices already established (not just currently legal
+pairs). In the permanent green-city placement workflow, local slots 46–51
+remain the fixed green-city/shape choices.
 
-- local `0–45`: each adjacent pair of standard printed offices, enumerated by
-  map city order and left-office position;
-- local `46–51`: each `(green city, Trader)` and
-  `(green city, Merchant)` location on the Eastern map;
-- local `52–63`: reserved city capacity.
-
-Map 2/3 has the maximum 46 printed adjacent-office boundaries and three green
-cities, requiring six shape-specific green-city interactions. A city alone is
-insufficient for Swap Office because one city can have multiple eligible
-adjacent pairs. A shape-neutral green-city slot is also insufficient when both
-piece shapes are legally available.
+Version 3 activates City slots 52–63 (global indices 708–719), previously
+reserved in version 2. The model still has 768 interaction outputs; no existing
+index or tensor position changes. Exact version 2 schema fingerprints remain
+accepted for old model, save, and replay metadata; old recorded traces cannot
+contain newly activated slots. New Map 2 games have an explicit ten-office
+house rule, yielding at most 45 printed adjacent pairs + 12 green city growth
++ 6 additional trading posts (four initial/standard uses and two exchanges)
+= 63 pairs. All are representable in the existing family. Historical uncapped
+green cities remain reviewable without pretending the house rule was in effect.
 
 ## Control interactions
 

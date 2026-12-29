@@ -1,3 +1,7 @@
+from game.green_city_rules import GREEN_CITY_OFFICE_CAP, green_city_cap_enabled
+from map_data.constants import DARK_GREEN
+
+
 class GameInvariantError(AssertionError):
     """Raised when the mutable game graph enters an internally inconsistent state."""
 
@@ -185,7 +189,13 @@ def validate_game(game):
                 "piece violates a post's required shape",
             )
 
+    capped_green_cities = green_city_cap_enabled(game)
     for city in game.selected_map.cities:
+        if capped_green_cities and city.color == DARK_GREEN:
+            _require(
+                len(city.offices) <= GREEN_CITY_OFFICE_CAP,
+                f"{city.name} exceeds the ten-office green-city house-rule limit",
+            )
         for office in city.offices:
             _require(
                 office.controller is None or office.controller in known_players,

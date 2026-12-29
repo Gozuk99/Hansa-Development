@@ -11,8 +11,14 @@ does not itself give the entire Move a negative training target; it is recorded,
 and a separate final-placement preference can teach a different finish.
 Paid normal-Move workflows begin without terminal credit. They regain it only
 when the next non-Move paid action claims a route completed by their
-uninterrupted same-turn Move chain, and only for workflows that contributed to
-that route through a changed destination still occupied at Move completion.
+uninterrupted same-turn Move chain **and the claim has a realized useful
+outcome**, using the same useful-claim gate as a delayed retained Move claim.
+Only workflows that contributed to that route through a changed destination
+still occupied at Move completion regain credit. A pointless claim, an inert
+permanent claim without a realized benefit, or an isolated additional office
+does not restore winner credit merely because it follows a Move immediately.
+Actual score, upgrade, marker and other reward deltas and the claim's own
+terminal eligibility remain unchanged.
 A transient visit or identical restoration is not a contribution; a retained
 shape change can be. Permanent Move Any 2 does not use this restriction.
 When a saved Move has already started placing pieces or lacks its original

@@ -64,10 +64,10 @@ class GreenCityTributeProvenanceTests(unittest.TestCase):
             configure_simulation_rules(
                 corrected, explicit_bonus_end_turn=True, britannia_rules_version=0
             )
-            self.assertEqual(corrected.green_city_tribute_rules_version, 1)
+            self.assertEqual(corrected.green_city_tribute_rules_version, 2)
             new_path = save_game(corrected, root / "new.hansa")
             corrected = load_game(new_path, restore_ai_model=False)
-            self.assertEqual(corrected.green_city_tribute_rules_version, 1)
+            self.assertEqual(corrected.green_city_tribute_rules_version, 2)
             for index in (303, 576):
                 self.assertIn(index, legal_action_indices(corrected))
                 apply_replay_action(corrected, index)
@@ -150,7 +150,7 @@ class GreenCityTributeProvenanceTests(unittest.TestCase):
                     self.assertEqual(start.read_bytes(), original)
 
     def test_indexed_provenance_is_explicit_and_typed(self):
-        for version in (0, 1):
+        for version in (0, 1, 2):
             record = ReplayRecord(
                 2,
                 3,
@@ -165,6 +165,6 @@ class GreenCityTributeProvenanceTests(unittest.TestCase):
             restored = ReplayRecord.from_dict(data)
             self.assertEqual(restored.green_city_tribute_rules_version, version)
             self.assertEqual(restored.replay().green_city_tribute_rules_version, version)
-            for invalid in (True, -1, 2, "1"):
+            for invalid in (True, -1, 3, "1"):
                 with self.assertRaisesRegex(ValueError, "Green-city Tribute"):
                     ReplayRecord.from_dict({**data, "green_city_tribute_rules_version": invalid})

@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from game.persistence import _serialize_snapshot, load_game, save_game
+from game.green_city_rules import green_city_overflow
 from game.turn_state import TurnPhase
 
 _GENERATED = Path(__file__).resolve().parents[1] / "training_data" / "generated"
@@ -90,6 +91,8 @@ def _settings(game):
 
 
 def _require_playable(game):
+    if green_city_overflow(game):
+        raise ValueError("Historical green-city position exceeds the ten-office training limit")
     if game.game_end or game.turn_phase is not TurnPhase.ACTIONS:
         raise ValueError("Save a practice position during a playable turn, not during a response")
 

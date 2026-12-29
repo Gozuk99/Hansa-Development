@@ -512,7 +512,10 @@ def summarize(path):
         "scenario": record.get("scenario"),
         "seat_tiers": record.get("seat_tiers"),
         "suite_version": record.get("suite_version"),
-        "model_layout_version": record.get("model_layout_version"),
+        "model_layout_version": record.get("model_layout_version", 1),
+        "owner_input_version": record.get("owner_input_version", 1),
+        "post_symmetry_version": record.get("post_symmetry_version", 0),
+        "action_selection_protocol": record.get("action_selection_protocol", "legacy"),
         "completion_reason": record["completion_reason"],
         "censored": record["completion_reason"] == "action_limit",
         "interactions": len(interactions),
@@ -533,6 +536,9 @@ def summarize_archive(directory):
         "batch",
         "suite_version",
         "model_layout_version",
+        "owner_input_version",
+        "post_symmetry_version",
+        "action_selection_protocol",
         "run",
         "map",
         "player_count",
@@ -633,7 +639,7 @@ def summarize_archive(directory):
         "interpretation": (
             "Separate completed and censored cohorts. Censored observed lengths are lower "
             "bounds, not finished turn counts. Saved-state games can begin mid-game; "
-            "run and suite remain separate. All seats and scenarios within each run are "
+            "run, suite and model representation/protocol remain separate. All seats and scenarios within each run are "
             "combined, not Tier 1 alone. Opportunity does not imply optimal choice."
         ),
     }
