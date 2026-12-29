@@ -195,11 +195,7 @@ paid action usefully claims a route completed by an uninterrupted same-turn
 Move chain, every Move in that chain that contributed to the claimed route
 regains terminal credit. The same realized-benefit gate applies to immediate
 and delayed retained Move claims; an unproductive claim does not regain
-winner credit simply because it follows a Move immediately. A verified later
-useful claim consuming an exact retained completed route converts only its
-Move's sole all-Move-turn hard target into an additive `-500` adjustment;
-the penalty applies once and other independent hard targets and sampling
-priority are retained. Actual score,
+winner credit simply because it follows a Move immediately. Actual score,
 upgrade, marker and other reward deltas remain unchanged.
 Immediate movement rewards still apply; small normal-Move efficiency
 penalties adjust only their offending grouped workflow target. Permanent
