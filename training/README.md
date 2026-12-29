@@ -805,3 +805,19 @@ canonical posts (1). This is an explicit experiment, not an automatic upgrade
 of historical or active models. Old weights are not generally invariant to the
 new representation, so initial predictions may change; verify isolated gameplay
 and training measurements before promotion. No additional reward is awarded.
+
+
+### Independently earned ability upgrades
+
+Completed-game CSV rows record `earned_upgrades_by_seat` as an array ordered
+by player seat, each containing five counts in Actions, Bank, Book, Privilege,
+Keys order. These are positive track-index advances actually executed during
+the game, including bonus-marker upgrades and duplicate displayed Actions/Keys
+steps. Generated starting tracks, scripted demonstrations (including filler),
+and forced practice first actions are not counted. A maxed track does not count.
+Missing telemetry on old or unfinished rows remains blank (unknown), never zero.
+
+The HTML results chart reports measured totals, per-player-game averages,
+per-batch trends, and starting-stage, tier and seat breakdowns separately for
+training and fixed evaluations. This is observational only: rewards, masks,
+selection, training losses, and checkpoint/model schemas are unchanged.
