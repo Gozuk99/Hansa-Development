@@ -362,8 +362,14 @@ class ObservationEncoder:
         circles = special.circle_data if special is not None else []
         for index, circle in enumerate(circles[:4]):
             features[start + 8 + index * 3] = owner_ids.get(circle["owner"], 0)
+        # Zero paid actions can enter this phase before the player commits to
+        # ending their turn; usable bonus markers may still grant more actions.
+        # Replacement draws stay facedown until that commitment is made.
         visible_pending_markers = (
-            game.pending_bonus_markers if game.turn_phase == TurnPhase.REPLACE_BONUS_MARKERS else ()
+            game.pending_bonus_markers
+            if game.turn_phase == TurnPhase.REPLACE_BONUS_MARKERS
+            and game.current_player.ending_turn
+            else ()
         )
         features[start + 18 : start + 33] = self._pad(
             (self.BONUS_MARKER_TYPE_TO_ID[value] for value in visible_pending_markers),
