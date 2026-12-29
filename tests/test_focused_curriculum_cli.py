@@ -77,6 +77,45 @@ class FocusedCurriculumCLITests(unittest.TestCase):
             teach.assert_called_once_with(upgrade.return_value, 200)
             self.loader.assert_called_once_with(self.checkpoint)
 
+    def test_targeted_teacher_opt_in_shares_search_budget(self):
+        self.assertFalse(cli.parse_args([]).targeted_search_teaching)
+        for arguments in (
+            ["--targeted-search-teaching"],
+            ["--search-teaching", "--targeted-search-teaching"],
+            ["--upgrade-demonstration", "--targeted-search-teaching"],
+        ):
+            with self.subTest(arguments=arguments):
+                with self.assertRaisesRegex(SystemExit, "requires --search-teaching"):
+                    cli.main(arguments)
+        with (
+            patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as upgrade,
+            patch("experiments.search_teacher.teach_batch") as teach,
+        ):
+            upgrade.return_value.run.side_effect = RuntimeError("stop before games")
+            upgrade.return_value.trainer = self.trainer
+            with self.assertRaisesRegex(RuntimeError, "stop before games"):
+                cli.main(
+                    [
+                        "--checkpoint",
+                        str(self.checkpoint),
+                        "--iterations",
+                        "10",
+                        "--upgrade-demonstration",
+                        "--search-teaching",
+                        "200",
+                        "--targeted-search-teaching",
+                    ]
+                )
+            upgrade.return_value.search_teaching_callback()
+            teach.assert_called_once_with(
+                upgrade.return_value,
+                200,
+                final_placement_pool=self.trainer.final_placement_pool,
+                setup_pool=self.trainer.setup_witness_pool,
+            )
+            self.assertEqual(self.trainer.final_placement_pool.capacity, 40)
+            self.assertEqual(self.trainer.setup_witness_pool.capacity, 20)
+
     def test_human_teaching_opt_in_and_combines_with_save(self):
         self.assertFalse(cli.parse_args([]).human_teaching)
         with self.assertRaisesRegex(SystemExit, "requires --upgrade-demonstration"):

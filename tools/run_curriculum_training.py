@@ -303,6 +303,11 @@ def parse_args(argv=None):
         help="EXPERIMENT: bounded strategic search lessons after each batch (200 by default, off unless enabled)",
     )
     parser.add_argument(
+        "--targeted-search-teaching",
+        action="store_true",
+        help="EXPERIMENT: reserve existing search positions for verified setup and final Move lessons.",
+    )
+    parser.add_argument(
         "--human-teaching",
         action="store_true",
         help="Teach a bounded sample of verified human winning choices after each upgrade-demonstration batch",
@@ -535,6 +540,10 @@ def _run(args):
     stop_after_evaluation = schedule.stop_after_batch if schedule is not None else None
     if args.human_teaching and not args.upgrade_demonstration:
         raise SystemExit("Human teaching requires --upgrade-demonstration.")
+    if args.targeted_search_teaching and not (args.search_teaching and args.upgrade_demonstration):
+        raise SystemExit(
+            "Targeted search teaching requires --search-teaching and --upgrade-demonstration."
+        )
     if not 0 <= args.search_teaching <= 200:
         raise SystemExit("--search-teaching must be between 0 and 200 positions.")
     if args.search_teaching and any(
@@ -919,7 +928,22 @@ def _run(args):
         if args.search_teaching:
             from experiments.search_teacher import teach_batch
 
-            runner.search_teaching_callback = lambda: teach_batch(runner, args.search_teaching)
+            pool = None
+            setup_pool = None
+            if args.targeted_search_teaching:
+                from experiments.targeted_search_teacher import FinalPlacementPool
+
+                pool = FinalPlacementPool(min(40, max(1, args.search_teaching // 5)))
+                runner.trainer.final_placement_pool = pool
+                from experiments.setup_search_teacher import SetupWitnessPool
+
+                setup_pool = SetupWitnessPool(min(20, args.search_teaching // 10))
+                runner.trainer.setup_witness_pool = setup_pool
+                runner.search_teaching_callback = lambda: teach_batch(
+                    runner, args.search_teaching, final_placement_pool=pool, setup_pool=setup_pool
+                )
+            else:
+                runner.search_teaching_callback = lambda: teach_batch(runner, args.search_teaching)
         if args.human_teaching:
             from experiments.human_teacher import teach_batch as teach_human_batch
 

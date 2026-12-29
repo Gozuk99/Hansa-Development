@@ -4648,6 +4648,18 @@ class SelfPlayTrainer:
             else NORMAL_EXPLORATION_MODE
         )
         decisions = []
+        final_placement_pool = (
+            getattr(self, "final_placement_pool", None)
+            if not evaluation and not saved_practice and map2_practice_first_action is None
+            else None
+        )
+        pending_final_placements = []
+        setup_pool = (
+            getattr(self, "setup_witness_pool", None) if demonstration and not evaluation else None
+        )
+        pending_setup_witnesses = []
+        pending_setup_witness = None
+        attempted_setup_turn = None
         opening_seen = set()
         teach_opening = (
             self.config.opening_placement_preference
@@ -5440,6 +5452,56 @@ class SelfPlayTrainer:
                             snapshot=snapshot,
                             post_route_indices=post_route_indices,
                         )
+                    # Only the first paid taught setup of each learner turn is
+                    # eligible. Retain the earliest in the current/next-own-turn
+                    # horizon of the proved final goal, never scripted filler.
+                    if (
+                        setup_pool is not None
+                        and demonstrated
+                        and action_phase is TurnPhase.ACTIONS
+                        and action_number < len(demonstration)
+                        and observation.observer_index == learner
+                        and isinstance(action, (IncomeInteraction, PostInteraction))
+                        and attempted_setup_turn != game.turn_number
+                    ):
+                        attempted_setup_turn = game.turn_number
+                        pending_setup_witnesses = [
+                            witness
+                            for witness in pending_setup_witnesses
+                            if game.turn_number - witness.game.turn_number <= len(game.players)
+                        ]
+                        if selection.model_rank != 1:
+                            try:
+                                witness = setup_pool.capture(
+                                    game,
+                                    action_index,
+                                    ability.title(),
+                                    track_after,
+                                    restrict_fresh_opening=restrict_fresh_opening,
+                                )
+                                if witness is not None:
+                                    pending_setup_witnesses.append(witness)
+                            except Exception:
+                                setup_pool.capture_errors += 1
+                    placement_witness = None
+                    if (
+                        final_placement_pool is not None
+                        and scripted_step is None
+                        and selection.model_rank == 1
+                        and pointless_final_selected_type == "exact_restoration"
+                        and pointless_final_nonpointless_action_groups
+                    ):
+                        try:
+                            placement_witness = final_placement_pool.capture(
+                                game,
+                                action_index,
+                                pointless_final_nonpointless_action_groups,
+                                post_contexts,
+                                pending_final_placements,
+                            )
+                        except Exception:
+                            # Optional capture must never interrupt ordinary training.
+                            final_placement_pool.capture_errors += 1
                     general_stock_before = (
                         acting_player.general_stock_squares + acting_player.general_stock_circles
                     )
@@ -5514,6 +5576,18 @@ class SelfPlayTrainer:
                         failure_callback(game, tuple(action_trace), seat_tiers, error)
                     raise
                 if scripted_step is not None:
+                    if action_number == len(demonstration):
+                        pending_setup_witness = next(
+                            (
+                                witness
+                                for witness in pending_setup_witnesses
+                                if witness.game.current_player_index == learner
+                                and observation.observer_index == learner
+                                and 0 <= turn_before - witness.game.turn_number <= len(game.players)
+                            ),
+                            None,
+                        )
+                        pending_setup_witnesses.clear()
                     expected_track = (
                         track_after if action_number == len(demonstration) else track_before
                     )
@@ -5710,6 +5784,8 @@ class SelfPlayTrainer:
                         snapshot=snapshot,
                         post_route_indices=post_route_indices,
                     )
+                    if placement_witness is not None and no_change_type == "exact_restoration":
+                        pending_final_placements.append(placement_witness)
                     no_change_penalty = (
                         float(POINTLESS_MOVEMENT_LOCAL_TARGET) if no_change_type else 0.0
                     )
@@ -6247,6 +6323,16 @@ class SelfPlayTrainer:
 
         if credited_opening_upgrades:
             trajectory = replace(trajectory, credited_opening_upgrades=credited_opening_upgrades)
+        if final_placement_pool is not None:
+            try:
+                final_placement_pool.add_completed_game(pending_final_placements)
+            except Exception:
+                final_placement_pool.capture_errors += 1
+        if setup_pool is not None:
+            try:
+                setup_pool.add_completed_game(pending_setup_witness)
+            except Exception:
+                setup_pool.capture_errors += 1
         return trajectory
 
     @staticmethod

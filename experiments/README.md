@@ -73,6 +73,32 @@ SAVE planner. The experiment teacher tests are included in the standard complete
 They can also be run separately using
 `python -m unittest discover -s experiments/tests -v`.
 
+### Targeted setup and final-placement teaching (opt-in)
+
+Add `--targeted-search-teaching` to the existing upgrade-demonstration command
+with `--search-teaching`. The unchanged command does not capture positions or
+use this experimental mode. Within the same requested positions and cooperative
+180-second teacher budget, up to 40 of 200 positions may use actual normal Move
+final-placement witnesses and up to 20 may use actual upgrade setup witnesses.
+Unused targeted slots remain available to the existing generated-board teacher.
+
+Only completed ordinary training trajectories publish witnesses, with per-cell
+caps and duplicate tactical comparisons suppressed. No evaluation or human
+archive enters this pool. A final placement must be the model's highest-ranked
+exact restoration; the alternative must legally complete and actually claim a
+useful route with a verified benefit. A setup witness supplies only the first
+paid setup action leading to a proved upgrade within the current and next own
+turn. Later actions and opponents still use the ordinary model without any
+forced demonstration suffix. Each accepted comparison needs three fresh paired
+confirmations and existing outcome/resource/terminal safeguards. All accepted
+pairs share the existing single optional Q update and model/Adam rollback.
+
+The bounded witness pool is temporary during a batch. Restarting from ordinary
+partial progress may discard those optional examples, rather than replaying
+uncertain or evaluation records. The completed receipt reports captured,
+attempted, refused and accepted lessons. This tests a way to learn better
+decisions; a preference improvement alone does not establish stronger gameplay.
+
 ### Human game teaching (opt-in)
 
 Add `--human-teaching` to the existing `--upgrade-demonstration` command (with
