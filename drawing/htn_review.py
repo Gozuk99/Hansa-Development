@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pygame
 
+from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable
 from drawing.action_ui import fit_text, phase_prompt
 from drawing.drawing_utils import redraw_window
 from drawing.scaled_display import ScaledDisplay
@@ -203,7 +204,8 @@ GREEN = (36, 92, 76)
 MUTED = (105, 84, 63)
 ERROR = (160, 45, 45)
 GOLD = (255, 196, 61)
-MODEL_PATH = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
+
+MODEL_PATH = WIDE_PLAYABLE_PATH
 
 
 class ReviewWindow:
@@ -240,6 +242,7 @@ class ReviewWindow:
                     raise FileNotFoundError(f"Missing {model_path}")
                 # Never let a vanished file fall back to the constructor's random weights.
                 model = HansaNN()
+                verify_default_playable(model_path)
                 model.load_model(model_path)
                 self.model = model
             self.choices = [

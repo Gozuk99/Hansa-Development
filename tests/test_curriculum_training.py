@@ -1483,6 +1483,35 @@ class CurriculumTrainingTests(unittest.TestCase):
                 DETAILED_PROFILING_FIELDS,
             )
 
+    def test_reward_protocol_migration_retains_legacy_rows_and_new_link_totals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "results.csv"
+            path.write_text(
+                "game#,batch#,run_type,latest_loss\n1,1,training,123\n", encoding="utf-8"
+            )
+            runner = self.runner(root, FakeTrainer())
+            runner._append_csv(
+                (
+                    {
+                        "game#": 2,
+                        "batch#": 2,
+                        "run": "training_end",
+                        "reward_attribution_protocol": "immediate-linked-setup-v1",
+                        "linked_setup_claim_count": 3,
+                        "linked_setup_credit_total": 75,
+                    },
+                )
+            )
+            with path.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(rows[0]["latest_loss"], "123")
+            self.assertEqual(rows[0]["reward_attribution_protocol"], "legacy-reward-to-go")
+            self.assertEqual(rows[0]["linked_setup_credit_total"], "")
+            self.assertEqual(rows[1]["reward_attribution_protocol"], "immediate-linked-setup-v1")
+            self.assertEqual(rows[1]["linked_setup_claim_count"], "3")
+            self.assertEqual(rows[1]["linked_setup_credit_total"], "75")
+
     def test_appending_unprofiled_rows_preserves_historical_detailed_timings(self):
         for legacy in (False, True):
             with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as directory:

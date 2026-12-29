@@ -68,7 +68,10 @@ def verified_holdout(additional_suites=(), *, pin_assets=False):
     ):
         assets = [] if pin_assets else None
         held_out.update(_held_out_origins(directory, assets=assets))
-        if assets is not None:
+        if assets is not None and assets not in suites:
+            # Separate code worktrees may carry an exact immutable copy of a
+            # suite. Verify each directory above, then count identical named
+            # asset digests once; different bytes still change the fingerprint.
             suites.append(assets)
     fingerprint = hashlib.sha256(json.dumps(suites).encode()).hexdigest() if pin_assets else None
     return frozenset(held_out), fingerprint

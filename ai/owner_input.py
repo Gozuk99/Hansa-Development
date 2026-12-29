@@ -5,6 +5,7 @@ import hashlib
 import torch
 from torch import nn
 
+from ai.hidden_width import validate as validate_hidden_width, widths as hidden_widths
 from ai.observation_schema import OBSERVATION_SIZE, OBSERVATION_SCHEMA_VERSION
 from ai.slot_alignment import MODEL_LAYOUT_VERSION
 
@@ -71,12 +72,16 @@ def validate(checkpoint, artifact="Model checkpoint", *, require_weight=True):
             raise ValueError(f"{artifact} expanded owners require aligned v6 observations")
     else:
         raise ValueError(f"{artifact} has an unsupported or incomplete owner input encoding")
+    hidden_version = validate_hidden_width(checkpoint, artifact)
+    first_hidden_width = hidden_widths(hidden_version)[0]
     state_dict = checkpoint.get("state_dict")
     weight = state_dict.get("layer1.weight") if isinstance(state_dict, dict) else None
     if isinstance(weight, torch.Tensor) and weight.ndim == 2 and weight.shape[1] != width:
         raise ValueError(f"{artifact} observation metadata does not match its input-layer width")
     if (require_weight or version == EXPANDED) and (
-        not isinstance(weight, torch.Tensor) or weight.ndim != 2 or weight.shape != (2048, width)
+        not isinstance(weight, torch.Tensor)
+        or weight.ndim != 2
+        or weight.shape != (first_hidden_width, width)
     ):
         raise ValueError(f"{artifact} observation metadata does not match its input-layer width")
     return version

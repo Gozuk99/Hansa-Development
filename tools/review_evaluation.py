@@ -515,7 +515,10 @@ def summarize(path):
         "model_layout_version": record.get("model_layout_version", 1),
         "owner_input_version": record.get("owner_input_version", 1),
         "post_symmetry_version": record.get("post_symmetry_version", 0),
+        "hidden_width_version": record.get("hidden_width_version", 0),
         "action_selection_protocol": record.get("action_selection_protocol", "legacy"),
+        "reward_attribution_protocol": record.get("reward_attribution_protocol")
+        or "legacy-reward-to-go",
         "completion_reason": record["completion_reason"],
         "censored": record["completion_reason"] == "action_limit",
         "interactions": len(interactions),
@@ -538,7 +541,9 @@ def summarize_archive(directory):
         "model_layout_version",
         "owner_input_version",
         "post_symmetry_version",
+        "hidden_width_version",
         "action_selection_protocol",
+        "reward_attribution_protocol",
         "run",
         "map",
         "player_count",
@@ -552,7 +557,14 @@ def summarize_archive(directory):
     for path in paths:
         try:
             row = summarize(path)
-            key = tuple(row[field] for field in fields)
+            key = tuple(
+                row.get(field, "legacy-reward-to-go")
+                if field == "reward_attribution_protocol"
+                else row.get(field, 0)
+                if field == "hidden_width_version"
+                else row[field]
+                for field in fields
+            )
             groups.setdefault(key, []).append(row)
         except (
             EOFError,
@@ -840,7 +852,9 @@ def main(argv=None):
         help="Review an interaction-limit failure directory without loading a model",
     )
     parser.add_argument("--top", type=int, default=0, help="Show N legal next choices")
-    parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
+    parser.add_argument(
+        "--model", type=Path, help="Explicit model (default: verified wide playable)"
+    )
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top must be nonnegative")
@@ -868,11 +882,20 @@ def main(argv=None):
     game = review(args.record, step=args.step)
     if args.top and not game.game_end:
         from ai.ai_model import HansaNN
+        from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable
 
-        if not args.model.is_file():
-            parser.error(f"Missing model: {args.model}")
-        print(f"Next choices for seat {game.active_player + 1} using {args.model}:")
-        for group, score in suggestions(game, HansaNN(model_file=args.model), args.top):
+        try:
+            model_path = (
+                args.model
+                if args.model is not None
+                else verify_default_playable(WIDE_PLAYABLE_PATH)
+            )
+            model = HansaNN()
+            model.load_model(model_path)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        print(f"Next choices for seat {game.active_player + 1} using {model_path}:")
+        for group, score in suggestions(game, model, args.top):
             print(f"  Q {score:.3f}: {describe_choice(game, group[0])}")
 
 

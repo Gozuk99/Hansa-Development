@@ -209,7 +209,15 @@ class FocusedCurriculumCLITests(unittest.TestCase):
             patch.object(cli, "DEFAULT_CHECKPOINT", self.root / "missing.pth"),
             self.assertRaisesRegex(SystemExit, "existing completed checkpoint"),
         ):
-            cli.main(["--focused-curriculum", "--iterations", "500"])
+            cli.main(
+                [
+                    "--checkpoint",
+                    str(self.root / "missing.pth"),
+                    "--focused-curriculum",
+                    "--iterations",
+                    "500",
+                ]
+            )
         with self.assertRaisesRegex(SystemExit, "exactly 500"):
             cli.main([*self.first, "--iterations", "250"])
         with self.assertRaisesRegex(SystemExit, "separate from undo and opening"):
@@ -233,7 +241,7 @@ class FocusedCurriculumCLITests(unittest.TestCase):
                 csv_path=self.csv,
             )
 
-    def test_default_focused_transition_and_resume_use_canonical_outputs(self):
+    def test_explicit_historical_focused_transition_and_resume_use_original_outputs(self):
         default_directory = self.checkpoint.parent
         default_backup = default_directory.parent / "backups"
         default_backup.mkdir()
@@ -247,7 +255,13 @@ class FocusedCurriculumCLITests(unittest.TestCase):
             patch.object(cli, "DEFAULT_PLAYABLE_MODEL", self.playable),
             patch.object(cli, "DEFAULT_CSV", self.csv),
         ):
-            args = ["--focused-curriculum", "--iterations", "500"]
+            args = [
+                "--checkpoint",
+                str(self.checkpoint),
+                "--focused-curriculum",
+                "--iterations",
+                "500",
+            ]
             first = [*args, "--focused-backup", str(nested)]
             with self.assertRaisesRegex(SystemExit, "--focused-backup"):
                 cli.main(args)

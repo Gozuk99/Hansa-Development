@@ -3518,6 +3518,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
                         result.terminal_rewards, (4550.0,) + (0.0,) * (player_count - 1)
                     )
                     self.assertEqual(result.decisions[0].immediate_reward, 0)
+                    self.assertTrue(result.decisions[0].receives_terminal_credit)
+                    self.assertEqual(result.decisions[0].reward_to_go, 4550)
                     self.assertEqual(result.decisions[1].immediate_reward, 1200)
                     if tribute:
                         self.assertEqual(result.decisions[2].acting_player_index, 1)
@@ -3658,7 +3660,13 @@ class SelfPlayTrainingTests(unittest.TestCase):
                             [d.receives_terminal_credit for d in result.decisions[:4]],
                             [useful and marker_type == "+1Priv"] * 4,
                         )
-                        self.assertTrue(result.decisions[-1].receives_terminal_credit)
+                        # Pending deferred permission is not proof of a benefit.
+                        # A resolved upgrade is; other marker effects gain credit
+                        # only on their actual subsequent resolution.
+                        self.assertEqual(
+                            result.decisions[-1].receives_terminal_credit,
+                            useful and marker_type == "+1Priv",
+                        )
 
     def test_britannia_place_two_claim_combo_requires_feasible_destinations(self):
         for player_count in (3, 4, 5):
@@ -3929,7 +3937,10 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     [d.reward_to_go for d in result.decisions[:4]],
-                    [d.immediate_reward + result.terminal_rewards[0] for d in result.decisions[:4]],
+                    [
+                        d.immediate_reward + result.terminal_rewards[0] + 6.25
+                        for d in result.decisions[:4]
+                    ],
                 )
 
     def _retained_move_credit_game(self, *, extra_action=False, score=19):
@@ -3977,9 +3988,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     all(d.receives_terminal_credit for d in result.decisions[move_slice])
                 )
                 self.assertEqual(
-                    [d.reward_to_go for d in result.decisions[move_slice]], [expected] * 4
+                    [d.reward_to_go for d in result.decisions[move_slice]], [expected + 6.25] * 4
                 )
-        self.assertEqual(place.decisions[0].reward_to_go, 2425.5)
+        self.assertEqual(place.decisions[0].reward_to_go, 2438.0)
 
     def test_retained_move_does_not_duplicate_immediate_combo_or_terminal_credit(self):
         with mock.patch(
@@ -4060,7 +4071,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         # Three complete, rules-valid wins: pointless claim, maxed upgrade
         # points-only with zero gain, and the same maxed route yielding a VP.
         # The final winning claim always retains its legitimate score/reward;
-        # only the preceding useless Move loses the separate winner credit.
+        # the preceding useless Move and its useless claim lose separate winner credit.
         for maxed, points, claim, claim_reward, expected_terminal, expected_move in (
             (False, False, 260, -200, 2450, 0),
             (True, False, 256, 0, 2850, 0),
@@ -4120,7 +4131,11 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(result.terminal_rewards, (float(expected_terminal), 0.0, 0.0))
                 self.assertEqual(result.move_claim_conversions, 0)
                 self.assertEqual(result.decisions[len(move)].immediate_reward, claim_reward)
-                self.assertTrue(result.decisions[len(move)].receives_terminal_credit)
+                self.assertEqual(result.decisions[len(move)].receives_terminal_credit, points)
+                self.assertEqual(
+                    result.decisions[len(move)].reward_to_go,
+                    claim_reward + (expected_terminal if points else 0),
+                )
                 self.assertEqual(grant.call_count, int(points))
                 self.assertEqual(
                     [d.receives_terminal_credit for d in result.decisions[: len(move)]],
@@ -4157,7 +4172,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(result.winner_indices, (1,))
         self.assertEqual(result.terminal_rewards, (0.0, 2450.0, 0.0))
         self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[1:5]))
-        self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [0.0] * 4)
+        self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [6.25] * 4)
 
     def test_retained_move_credit_does_not_override_all_move_turn_hard_target(self):
         game = self._retained_move_credit_game()
@@ -4457,7 +4472,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     [item.receives_terminal_credit for item in trajectory.decisions[:4]],
                     [useful] * 4,
                 )
-                self.assertTrue(trajectory.decisions[4].receives_terminal_credit)
+                self.assertEqual(trajectory.decisions[4].receives_terminal_credit, useful)
 
     def test_move_block_reward_requires_a_new_block_still_present_at_completion(self):
         # Kampen–Osnabruck's post 7 is owned by the next player. Post 8 can
@@ -7626,7 +7641,22 @@ class SelfPlayTrainingTests(unittest.TestCase):
             checkpoint = Path(directory) / "model.pth"
             curriculum_state = {"stage_index": 2, "configuration_signature": "test"}
             trainer.save_checkpoint(checkpoint, (STATE,), curriculum_state=curriculum_state)
+            payload = torch.load(checkpoint, weights_only=True)
+            self.assertEqual(
+                payload.pop("reward_attribution_protocol"), "immediate-linked-setup-v1"
+            )
+            # Actual historical checkpoint: missing descriptive protocol must
+            # not invalidate or reset the existing model, Adam, or RNG.
+            torch.save(payload, checkpoint)
             restored = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(restored.loaded_reward_attribution_protocol, "legacy-reward-to-go")
+            old_adam = payload["optimizer_state_dict"]["state"]
+            new_adam = restored.optimizer.state_dict()["state"]
+            self.assertEqual(old_adam.keys(), new_adam.keys())
+            for key, states in old_adam.items():
+                for name, value in states.items():
+                    if torch.is_tensor(value):
+                        self.assertTrue(torch.equal(value, new_adam[key][name].cpu()))
 
             self.assertEqual(restored.progress.completed_games, 1)
             self.assertEqual(restored.progress.training_updates, 1)
@@ -7674,6 +7704,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
             self.assertEqual(restored.progress.training_updates, 2)
             restored.save_checkpoint(checkpoint, (STATE,))
             reloaded = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(
+                reloaded.loaded_reward_attribution_protocol, "immediate-linked-setup-v1"
+            )
             self.assertEqual(reloaded.curriculum_state, curriculum_state)
             self.assertEqual(reloaded.progress.training_updates, 2)
             self.assertEqual(reloaded.rng.getstate(), restored.rng.getstate())

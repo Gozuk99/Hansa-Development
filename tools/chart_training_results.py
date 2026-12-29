@@ -18,14 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ai.current_model import WIDE_RESULTS_PATH, verify_default_results  # noqa: E402
 from training.results_schema import (  # noqa: E402
     EARNED_UPGRADE_ABILITIES,
     interpret_results_row,
     maturity_from_stage_name,
 )
 
-DEFAULT_INPUT = Path("training_output/curriculum/results.csv")
-DEFAULT_OUTPUT = Path("training_output/curriculum/results_chart.html")
+DEFAULT_INPUT = WIDE_RESULTS_PATH
+DEFAULT_OUTPUT = WIDE_RESULTS_PATH.with_name("results_chart.html")
 CHART_COLUMNS = (("latest_loss", "Latest training loss"),)
 COLORS = {"training": "#2563eb", "evaluation": "#f97316"}
 NORMAL_MOVE_CAPACITY_FIELDS = tuple(
@@ -837,7 +838,7 @@ def _record_earned_upgrade_row(counts, row, interpreted, tiers):
 
 def _representation(row):
     """Missing columns are the historical scalar/native/legacy layout."""
-    return ":".join(
+    representation = ":".join(
         (str(row.get(key) or "").strip() or default)
         for key, default in (
             ("model_layout_version", "1"),
@@ -846,6 +847,11 @@ def _representation(row):
             ("action_selection_protocol", "legacy"),
         )
     )
+    representation += ":wide" if str(row.get("hidden_width_version") or "0") == "1" else ""
+    reward_protocol = str(row.get("reward_attribution_protocol") or "").strip()
+    if reward_protocol and reward_protocol != "legacy-reward-to-go":
+        return f"{representation}:{reward_protocol}"
+    return representation
 
 
 def _valid_run(row):
@@ -1712,7 +1718,7 @@ def _representation_scope(counts):
     return (
         f"<p><strong>Representation:</strong> {html.escape(label)} "
         f"({scope['selected_rows']:,} selected rows). "
-        "Key: layout : owner input : canonical posts : action-selection protocol.</p>"
+        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised).</p>"
         f'<p class="hint">Available history: {cohorts}. '
         "Use --representation KEY to view one cohort, or --representation all for mixed history.</p>"
     )
@@ -1948,7 +1954,7 @@ metrics above are the primary model-quality views.</p></section>
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="results CSV path")
+    parser.add_argument("--input", type=Path, help="Results CSV path (default: current wide model)")
     parser.add_argument("--output", type=Path, help="HTML output path (default: next to input CSV)")
     parser.add_argument(
         "--representation",
@@ -1969,6 +1975,11 @@ def main():
     args = parse_args()
     if args.max_points < 10:
         raise SystemExit("--max-points must be at least 10")
+    if args.input is None:
+        try:
+            args.input = verify_default_results(DEFAULT_INPUT)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
     if not args.input.is_file():
         raise SystemExit(f"Results file not found: {args.input}")
     row_count, series, counts = read_results(args.input, args.max_points, args.representation)

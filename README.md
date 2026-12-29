@@ -49,8 +49,8 @@ Mission Cards, Emperor's Favour tiles, and replacement bonus-marker supply
 before constructing the game. It can also load an exact `.hansa` saved game.
 Press Enter to start or Escape to close the menu.
 
-By default, desktop AI play, suggested moves and HTN review use the root
-`hansa_nn_model.pth`. To test the isolated canonical-post model without
+By default, desktop AI play, suggested moves and HTN review use the verified
+wide playable model in `training_output/expanded_owner_wide/training_checkpoint.pth.run/`. To test the isolated canonical-post model without
 copying or promoting it, launch the game with its explicit playable path:
 
 ```powershell
@@ -61,7 +61,7 @@ The selected file is checked before opening the menu, and the window title
 shows the model path. Loaded saves use the selected model for AI decisions;
 the save still contains the original board, not a copy of the weights.
 The selection applies only to that desktop session. Omit the flag to return
-to the root model.
+to the verified wide model.
 
 To inspect a trusted save without resuming the game or loading a model:
 
@@ -99,8 +99,8 @@ Choose an ordinary folder or the app's `played_games` folder, with at most
 player-count subfolders are scanned. Native saved games and training results
 are not included.
 
-AI seats need a trusted `hansa_nn_model.pth` in the project folder. The model
-is not bundled; without it, choose Human seats. Only open model and training
+AI seats need the verified default wide model or an explicit trusted
+`--model PATH`. The model is not bundled; without one, choose Human seats. Only open model and training
 checkpoints from sources you trust. Schema checks do not make an unknown
 checkpoint safe.
 
@@ -216,7 +216,7 @@ The first Python command replays the recorded interactions and verifies scores
 and winners without loading a model. The second uses the model to rank up to
 five distinct legal next choices at the starting position without applying one.
 `--step N` stops after N interactions (a Move can take several). Q scores
-come from `hansa_nn_model.pth` in the repository root or a trusted `--model PATH`,
+come from the verified default wide playable or a trusted `--model PATH`,
 not necessarily the original evaluator. Neither command trains the model.
 Post numbers follow this engine's route order.
 

@@ -102,6 +102,16 @@ def main(argv=None):
             or output.exists()
             or output.is_symlink()
             or output.resolve() == (ROOT / "hansa_nn_model.pth").resolve()
+            or any(
+                output.resolve().is_relative_to((ROOT / "training_output" / name).resolve())
+                for name in (
+                    "expanded_owner_wide",
+                    "expanded_owner_input",
+                    "expanded_owner_post_symmetry",
+                    "archive",
+                    "backups",
+                )
+            )
         ):
             raise ValueError("Choose a new .pth path, not the game's default model")
         if args.pool:

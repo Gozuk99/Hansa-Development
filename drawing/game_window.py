@@ -574,7 +574,7 @@ class GameWindow:
                     except ValueError:
                         self.suggestion = (
                             "Suggested moves unavailable",
-                            "Add hansa_nn_model.pth to Hansa.",
+                            "Restore the wide model or launch with --model.",
                         )
                         return
                     model = HansaNN()

@@ -178,7 +178,7 @@ class CurriculumCLIPathTests(unittest.TestCase):
             ):
                 trainer.from_checkpoint.return_value.config = cli.TrainingConfig()
                 runner.return_value.stopped_after_evaluation = False
-                self.assertEqual(cli.main(["--csv", str(csv)]), 0)
+                self.assertEqual(cli.main(["--checkpoint", str(checkpoint), "--csv", str(csv)]), 0)
             trainer.from_checkpoint.assert_called_once_with(checkpoint)
             trainer.assert_not_called()
             model.assert_not_called()

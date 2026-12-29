@@ -328,3 +328,20 @@ Tests must verify:
 - interactions within one player turn do not discount each other;
 - gamma is configurable and checkpointed; and
 - model weights do not change during an active game.
+
+
+### Claim-linked setup credit (immediate-linked-setup-v1)
+
+One useful actual paid route claim may add a +25 **learning-only** pool split
+among distinct prior voluntary paid actions that installed pieces still present
+on that claimed route. The pool is divided again within a contributing Move's
+actual pickup/placement interactions, not multiplied by pieces or aliases.
+Consumed, displaced, or moved-away pieces cannot credit their earlier placement.
+Forced responses, speculative deferred permanent effects, maxed upgrade-only
+claims (even actual VP on those routes still keeps its ordinary reward), scripted
+filler, and existing hard local targets receive no linked pool. No Income credit
+is implied. Distinct genuine claims may each allocate a pool to their own
+retained contributions from a single Move. A clearly useless route claim does
+not inherit winner terminal credit itself; eligible useful claims and purposeful
+winning end triggers retain it. Ordinary projected score and immediate penalties
+are not changed by this teaching mechanism.
