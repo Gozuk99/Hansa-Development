@@ -18,6 +18,8 @@ from experiments.save_search import _clone, _HansaBatchAdapter, _validate_snapsh
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import (
     ai_swap_office_indices,
+    group_q_score,
+    representative_action,
     move_workflow_exploration_categories,
     post_contexts_by_slot,
     unmasked_action_groups,
@@ -36,6 +38,7 @@ from training.targeted_state_generator import StateGenerationError
 from training.self_play import (
     apply_full_income_square_green_city_policy,
     legal_normal_move_pickup_post_slots,
+    semantic_group_q_value,
     training_move_scaffold_action_families,
 )
 
@@ -175,12 +178,12 @@ def _tradeoff_paid_off(better, baseline):
 
 def _ranked_groups(board, decision, values):
     groups = unmasked_action_groups(board, ai_swap_office_indices(board, decision.legal))
-    return sorted(groups, key=lambda g: -sum(values[a] for a in g) / len(g))
+    return sorted(groups, key=lambda g: -group_q_score(values, g))
 
 
-def _first_action(group):
-    # Same semantic group treatment in both paired alternatives.
-    return group[0]
+def _first_action(group, values):
+    # Keep original ordinary-post representative; exact aliases use highest Q.
+    return representative_action(group, values)
 
 
 def _normal_move_capacity(board, state, action_index):
@@ -335,7 +338,7 @@ def _rollouts(
                 if greedy
                 else rng.choices(ranked, weights=(1.0, 1.0 / math.sqrt(2))[: len(ranked)])[0]
             )
-            jobs[index][2] = _first_action(group)
+            jobs[index][2] = _first_action(group, values)
         pending = next_pending
     return outcomes, interactions
 
@@ -405,7 +408,7 @@ def find_preference(
         choice = rng.choices(remaining, weights=[1 / math.sqrt(i) for i, _ in remaining])[0]
         selected.append(choice[1])
         remaining.remove(choice)
-    actions = [_first_action(group) for group in selected]
+    actions = [_first_action(group, values) for group in selected]
     results, interactions = _rollouts(
         game,
         adapter,
@@ -487,7 +490,7 @@ def find_preference(
 
 
 def optimize_preferences(trainer, preferences, *, margin=1.0):
-    """One Q-only update; group averages prevent post alias inflation."""
+    """One Q-only update; each semantic group contributes one shared lesson."""
     preferences = tuple(preferences)
     if not preferences:
         return 0.0
@@ -502,9 +505,9 @@ def optimize_preferences(trainer, preferences, *, margin=1.0):
             values = trainer.model.forward_q(observations)
             losses = []
             for row, preference in zip(values, chunk, strict=True):
-                difference = (
-                    row[list(preference.baseline)].mean() - row[list(preference.better)].mean()
-                )
+                difference = semantic_group_q_value(
+                    row, preference.baseline
+                ) - semantic_group_q_value(row, preference.better)
                 # Preference loss, not a made-up return equal to VP or reward.
                 losses.append(torch.relu(difference + margin))
             contribution = torch.stack(losses).sum() / len(preferences)
@@ -529,7 +532,12 @@ def preference_margins(model, preferences):
             chunk = preferences[start : start + 16]
             values = model.forward_q(torch.stack([p.observation for p in chunk]).float())
             margins.extend(
-                float((row[list(p.better)].mean() - row[list(p.baseline)].mean()).item())
+                float(
+                    (
+                        semantic_group_q_value(row, p.better)
+                        - semantic_group_q_value(row, p.baseline)
+                    ).item()
+                )
                 for row, p in zip(values, chunk, strict=True)
             )
     return margins

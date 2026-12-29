@@ -7449,11 +7449,26 @@ class SelfPlayTrainingTests(unittest.TestCase):
             self.assertEqual(resumed.seat_tiers, uninterrupted.seat_tiers)
             self.assertEqual(resumed.final_scores, uninterrupted.final_scores)
             self.assertEqual(resumed.terminal_rewards, uninterrupted.terminal_rewards)
-            restored.train((STATE,), episodes=1, batch_size=1)
+            # Exercise the actual next optimizer update using the matched,
+            # completed game just verified above. A third independent stochastic
+            # rollout can legitimately hit the interaction cap when policy
+            # grouping changes; its length is not a checkpoint-resume contract.
+            self.assertTrue(uninterrupted.completed)
+            self.assertTrue(resumed.completed)
+            restored.update_model((resumed,))
+            self.assertEqual(restored.progress.training_updates, 2)
             restored.save_checkpoint(checkpoint, (STATE,))
-            self.assertEqual(
-                SelfPlayTrainer.from_checkpoint(checkpoint).curriculum_state,
-                curriculum_state,
+            reloaded = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(reloaded.curriculum_state, curriculum_state)
+            self.assertEqual(reloaded.progress.training_updates, 2)
+            self.assertEqual(reloaded.rng.getstate(), restored.rng.getstate())
+            self.assertTrue(
+                all(
+                    torch.equal(first, second)
+                    for first, second in zip(
+                        reloaded.model.parameters(), restored.model.parameters(), strict=True
+                    )
+                )
             )
 
     def test_checkpoint_with_previous_default_top_k_uses_new_normal_tiers(self):

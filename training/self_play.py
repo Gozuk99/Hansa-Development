@@ -44,10 +44,14 @@ from game.action_legality import minimum_full_income_merchants
 from game.action_groups import (
     ACTIONS_BY_INDEX as _ACTIONS_BY_INDEX,
     SWAP_OFFICE_ACTIVATION_INDEX,
+    ACTION_SELECTION_PROTOCOL,
+    ExactPickupAliases,
     action_phase_selection_groups,
+    displacement_selection_groups,
     ai_swap_office_indices,
     group_mean_scores,
     move_workflow_exploration_categories,
+    representative_action,
     post_contexts_by_slot as _post_contexts_by_slot,
     rank_group_positions,
 )
@@ -2709,8 +2713,10 @@ def undo_initial_preference_loss(q_values, sample):
     """Lower the wasted initial pickup relative to a detached legal alternative."""
     selected = sample.equivalent_action_indices or (sample.action_index,)
     with torch.no_grad():
-        alternative = semantic_group_logits(q_values, sample.undo_initial_alternative_groups).max()
-    selected_q = semantic_group_logits(q_values, (selected,))[0]
+        alternative = semantic_group_q_values(
+            q_values, sample.undo_initial_alternative_groups
+        ).max()
+    selected_q = semantic_group_q_value(q_values, selected)
     return functional.relu(selected_q - alternative + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
@@ -2723,8 +2729,8 @@ def upgrade_demonstration_preference_loss(q_values, sample):
     if any(not group or set(selected).intersection(group) for group in alternatives):
         raise TrainingRunError("Demonstration alternatives must exclude the taught action group")
     with torch.no_grad():
-        reference = semantic_group_logits(q_values, alternatives).max()
-    selected_q = semantic_group_logits(q_values, (selected,))[0]
+        reference = semantic_group_q_values(q_values, alternatives).max()
+    selected_q = semantic_group_q_value(q_values, selected)
     return functional.relu(reference - selected_q + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
@@ -3135,6 +3141,25 @@ def semantic_group_logits(logits, groups):
             for group in groups
         ]
     )
+
+
+def semantic_group_q_value(q_values, group):
+    """Rank identical pickup labels by max Q, distribute one lesson across both.
+
+    The forward value matches selection. A shared mean gradient prevents the
+    lower-valued alias from being ignored or multiplying the lesson's weight.
+    Ordinary equivalent-post groups retain their original differentiable mean.
+    """
+    member_values = q_values[list(group)]
+    mean = member_values.mean()
+    if isinstance(group, ExactPickupAliases):
+        # Exactly the max in the forward pass (even when means differ greatly).
+        return member_values.max().detach() + (mean - mean.detach())
+    return mean
+
+
+def semantic_group_q_values(q_values, groups):
+    return torch.stack([semantic_group_q_value(q_values, group) for group in groups])
 
 
 def _policy_semantic_groups(sample):
@@ -4156,8 +4181,11 @@ class SelfPlayTrainer:
         )
         self._validate_action_groups(legal_list, groups, "Action groups")
         group_count = len(groups)
+        # The common path already transfers Q once for ranking. Reuse those
+        # values to choose an exact alias instead of synchronizing the GPU again.
+        score_values = scores.tolist() if semantic_q_scores is None else scores
         group_scores = (
-            self._group_mean_scores(scores, groups)
+            group_mean_scores(score_values, groups)
             if semantic_q_scores is None
             else tuple(semantic_q_scores)
         )
@@ -4165,7 +4193,7 @@ class SelfPlayTrainer:
             raise ValueError("Semantic Q scores must match the supplied action groups")
         if group_count == 1:
             group = groups[0]
-            selected = group[0] if len(group) == 1 else group[self.rng.randrange(len(group))]
+            selected = representative_action(group, score_values, self.rng)
             return ActionSelection(
                 selected,
                 False,
@@ -4190,11 +4218,7 @@ class SelfPlayTrainer:
             used_epsilon = False
             model_rank = selected_rank + 1
         selected_group = groups[selected_position]
-        selected = (
-            selected_group[0]
-            if len(selected_group) == 1
-            else selected_group[self.rng.randrange(len(selected_group))]
-        )
+        selected = representative_action(selected_group, score_values, self.rng)
         return ActionSelection(
             selected,
             used_epsilon,
@@ -4932,7 +4956,7 @@ class SelfPlayTrainer:
                             ranks = self._rank_legal_positions(group_scores, saved_practice_rank)
                             group = semantic_action_groups[ranks[-1]]
                             selection = ActionSelection(
-                                group[0],
+                                representative_action(group, scores),
                                 False,
                                 saved_practice_rank,
                                 len(group_scores),
@@ -5059,6 +5083,11 @@ class SelfPlayTrainer:
                                 any_pickups=game.waiting_for_bm_move_any_2,
                                 post_contexts=post_contexts,
                             )
+                        elif game.turn_phase is TurnPhase.DISPLACEMENT:
+                            fallback_groups = displacement_selection_groups(
+                                game, legal_action_indices, post_contexts
+                            )
+                            exploration_categories = (fallback_groups,) if fallback_groups else None
                         else:
                             exploration_categories = None
                         semantic_action_groups = (
@@ -7617,6 +7646,7 @@ class SelfPlayTrainer:
         checkpoint = {
             "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
             "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
+            "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
             "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
             "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
             "state_dict": self.model.state_dict(),

@@ -9,7 +9,14 @@ ACTIVE_EVALUATION_SETS = frozenset(("mid_late_end", "fresh"))
 EVALUATION_STRATA = tuple((board, seats) for board in (1, 2, 3) for seats in (3, 4, 5))
 HISTORICAL_EVALUATION_RULES_PROTOCOL = "legacy-v0"
 PREVIOUS_EVALUATION_RULES_PROTOCOL = "explicit-bonus-end-turn+britannia-v1"
-CURRENT_EVALUATION_RULES_PROTOCOL = "explicit-bonus-end-turn+britannia-v1+green-city-tribute-v1"
+GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL = (
+    "explicit-bonus-end-turn+britannia-v1+green-city-tribute-v1"
+)
+# Same engine rules, new selection-ticket protocol. Do not reuse old lineage
+# evaluation games under a changed policy.
+CURRENT_EVALUATION_RULES_PROTOCOL = (
+    GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL + "+exact-pickup-aliases-v1"
+)
 
 
 def evaluation_rules_protocol(record):
@@ -20,6 +27,7 @@ def evaluation_rules_protocol(record):
     if protocol not in (
         HISTORICAL_EVALUATION_RULES_PROTOCOL,
         PREVIOUS_EVALUATION_RULES_PROTOCOL,
+        GREEN_CITY_TRIBUTE_EVALUATION_RULES_PROTOCOL,
         CURRENT_EVALUATION_RULES_PROTOCOL,
     ):
         raise ValueError("Unknown evaluation rules protocol")
