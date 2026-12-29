@@ -2008,37 +2008,37 @@ def opening_preference_penalty(q_values, placement_groups, incomes):
 
 
 def assign_reward_to_go(decisions, terminal_rewards, gamma):
-    """Discount reward streams once per player turn, not once per interaction."""
+    """Keep immediate rewards local; discount only the winner terminal credit."""
     if not decisions:
         return ()
-    running = [float(reward) for reward in terminal_rewards]
     terminal_credit = [float(reward) for reward in terminal_rewards]
     latest_turns = [None] * len(terminal_rewards)
     completed = list(decisions)
     for index in range(len(decisions) - 1, -1, -1):
         decision = decisions[index]
         player_count = len(terminal_rewards)
-        for player_index, reward in enumerate(decision.player_reward_deltas):
+        for player_index in range(player_count):
             turns_started = max(
                 0,
                 (decision.game_turn_number - (player_index + 1)) // player_count + 1,
             )
             if latest_turns[player_index] is not None:
                 discount = gamma ** (latest_turns[player_index] - turns_started)
-                running[player_index] *= discount
                 terminal_credit[player_index] *= discount
-            running[player_index] += reward
             latest_turns[player_index] = turns_started
         player_index = decision.acting_player_index
-        reward_to_go = running[player_index]
-        if not decision.receives_terminal_credit:
-            reward_to_go -= terminal_credit[player_index]
+        # Keep other seats' immediate deltas in the event ledger, never in
+        # another decision's learning target. There is no invented action to
+        # which we could assign a passive score or reward event.
+        reward_to_go = decision.immediate_reward
+        if decision.receives_terminal_credit:
+            reward_to_go += terminal_credit[player_index]
         completed[index] = replace(decision, reward_to_go=reward_to_go)
     return tuple(completed)
 
 
 def assign_training_targets(decisions, terminal_rewards, gamma):
-    """Assign game returns, then override only explicitly local movement mistakes."""
+    """Assign immediate and terminal credit, then apply explicit local movement targets."""
     completed = assign_reward_to_go(decisions, terminal_rewards, gamma)
     return apply_local_training_targets(completed)
 
@@ -4279,7 +4279,7 @@ class SelfPlayTrainer:
             )
             training_decisions = apply_local_training_targets(reward_to_go_decisions)
             if completed and any(decision.upgrade_demonstration for decision in decisions):
-                # The verified lesson uses exactly the ordinary training target.
+                # The verified lesson uses the ordinary immediate and terminal target.
                 # A hard movement policy override would conflict with teaching a
                 # productive sequence; leave that decision out of the teacher loss.
                 training_decisions = tuple(

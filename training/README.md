@@ -701,7 +701,15 @@ capacity. Full-capacity Income and Bank `C/all` receive no penalty. The default
 penalty scale is `100` and is stored in `TrainingConfig` and the checkpoint.
 The curriculum CLI does not expose a flag for changing this scale.
 
-Training calculates discounted reward-to-go separately for each player instead of assigning one whole-game total to every decision. Gamma is applied once when that player begins another turn, not between interactions within the same turn. Gamma defaults to `0.99`, is stored in `TrainingConfig` and the checkpoint, and has no curriculum CLI flag.
+Training uses each acting decision’s own immediate reward plus eligible
+discounted winner terminal credit. Only terminal credit propagates backward;
+ordinary rewards and penalties stay on the decision that earned them. Other
+players’ deltas remain in the event ledger and official scoring without
+reassignment. Gamma is applied once each time the player begins another turn,
+not between interactions within a turn. Gamma defaults to `0.99`, is stored in
+`TrainingConfig` and the checkpoint, and has no curriculum CLI flag. Existing
+checkpoints can resume, but historical loss and reward-to-go averages reflect
+the objective used when recorded and should not be directly compared.
 
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than

@@ -65,7 +65,7 @@ The engine owns legality through `Game.get_legal_actions()`. The central codec m
 - an optional hard local target for a grouped movement mistake (a paid normal Move undo alone does not impose one);
 - an optional additive local adjustment for a completed Move's small efficiency penalty; and
 - whether the decision may inherit terminal credit. Paid normal-Move workflows
-  gain that credit only through an immediate claim of a route they helped complete.
+  gain that credit only through a verified useful claim of a route they helped complete.
 
 `CompletedTrajectory` adds terminal rewards, final scores, winners, and the replayable action trace. This is separate from `ReplayRecord`, which remains a compact deterministic action trace rather than a training record.
 
@@ -73,7 +73,11 @@ The engine owns legality through `Game.get_legal_actions()`. The central codec m
 
 The authoritative design is in `docs/rl/reward_structure.md`.
 
-Every player's reward stream remains separate. If Green acts and Blue receives a route point, the point enters Blue's reward stream; it is not credited to Green. When Green's decision is trained, its target is Green's discounted reward-to-go.
+Every player’s event ledger and terminal credit remain separate. If Green acts
+and Blue receives a route point, the point remains in Blue’s ledger and
+official score without being reassigned to a learning decision. Green’s target
+contains only Green’s immediate reward and eligible discounted winner terminal
+credit; ordinary rewards and penalties do not propagate.
 
 After a game, samples from all seats may be combined because ownership is already correct and every sample trains the same shared model.
 

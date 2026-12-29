@@ -1,4 +1,4 @@
-"""Opt-in sequence credit for the first early route upgrade of each winning seat."""
+"""Opt-in immediate bonus for the first early route upgrade of each winning seat."""
 
 from dataclasses import dataclass, replace
 
@@ -53,7 +53,7 @@ def opening_upgrade_succeeded(attempt, player):
 
 
 def credit_opening_upgrades(decisions, events, winners, bonus):
-    """Add the small reward to the actual action, before standard sequence discounting."""
+    """Add the small reward only to the actual upgrade decision."""
     if not bonus or not winners:
         return ()
     credited = []

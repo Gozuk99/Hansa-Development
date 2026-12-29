@@ -602,7 +602,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(is_immediate_one_piece_q_undo(penalty, selections))
         completed = assign_training_targets(decisions, (0,), gamma=1.0)
 
-        self.assertEqual(completed[0].reward_to_go, 300)
+        self.assertEqual(completed[0].reward_to_go, 0)
         self.assertEqual(completed[1].reward_to_go, 300)
         self.assertIsNone(completed[0].local_training_target)
         self.assertIsNone(completed[1].local_training_target)
@@ -635,7 +635,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertTrue(is_immediate_one_piece_q_undo(penalty, selections))
                 completed = assign_training_targets(decisions, (0,), gamma=1.0)
 
-                self.assertEqual([item.reward_to_go for item in completed], [250, 250])
+                self.assertEqual([item.reward_to_go for item in completed], [0, 250])
 
     def test_multi_piece_pointless_move_no_longer_gets_workflow_wide_hard_target(self):
         non_undo = (
@@ -2228,7 +2228,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         completed = assign_training_targets(decisions, (0,), gamma=1.0)
 
         self.assertIsNone(role)
-        self.assertEqual([item.reward_to_go for item in completed], [250, 250])
+        self.assertEqual([item.reward_to_go for item in completed], [0, 250])
         self.assertEqual(decisions[1].local_training_adjustment, 0)
         self.assertIsNone(decisions[1].move1_utilization_penalty_role)
 
@@ -2240,7 +2240,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         completed = assign_training_targets(decisions, (0,), gamma=1.0)
 
-        self.assertEqual([item.reward_to_go for item in completed], [200, 200])
+        self.assertEqual([item.reward_to_go for item in completed], [0, 200])
         self.assertTrue(all(item.local_training_adjustment == 0 for item in decisions))
 
     def test_move1_telemetry_counts_only_hard_targets_present_in_final_targets(self):
@@ -3918,7 +3918,19 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(response.immediate_reward, 0)
                 self.assertEqual(response.player_reward_deltas, (25.0, 0.0, 0.0))
                 self.assertEqual(response.reward_to_go, 0)
-                self.assertGreater(result.decisions[4].reward_to_go, 0)
+                # The delayed defense delta is still recorded but is not
+                # retroactively added to the earlier displace or Move targets.
+                displace = result.decisions[4]
+                self.assertTrue(displace.receives_terminal_credit)
+                self.assertGreater(result.terminal_rewards[0], 0)
+                self.assertEqual(
+                    displace.reward_to_go,
+                    displace.immediate_reward + result.terminal_rewards[0],
+                )
+                self.assertEqual(
+                    [d.reward_to_go for d in result.decisions[:4]],
+                    [d.immediate_reward + result.terminal_rewards[0] for d in result.decisions[:4]],
+                )
 
     def _retained_move_credit_game(self, *, extra_action=False, score=19):
         game = Game(1, 3, seed=124, interactive_errors=False)
@@ -3947,8 +3959,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
             evaluation=False,
         )
         for same_turn, script, move_slice, expected in (
-            (True, (0, 1, 7, 8, 576, 258), slice(0, 4), 2600.0),
-            (False, (576, 0, 1, 7, 8, 3, 4, 5, 6, 258), slice(1, 5), 2574.0),
+            (True, (0, 1, 7, 8, 576, 258), slice(0, 4), 2450.0),
+            (False, (576, 0, 1, 7, 8, 3, 4, 5, 6, 258), slice(1, 5), 2425.5),
         ):
             with self.subTest(same_turn=same_turn):
                 result = self._collect_scripted_reward_trace(
@@ -3967,7 +3979,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(
                     [d.reward_to_go for d in result.decisions[move_slice]], [expected] * 4
                 )
-        self.assertEqual(place.decisions[0].reward_to_go, 2574.0)
+        self.assertEqual(place.decisions[0].reward_to_go, 2425.5)
 
     def test_retained_move_does_not_duplicate_immediate_combo_or_terminal_credit(self):
         with mock.patch(
@@ -4050,9 +4062,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
         # The final winning claim always retains its legitimate score/reward;
         # only the preceding useless Move loses the separate winner credit.
         for maxed, points, claim, claim_reward, expected_terminal, expected_move in (
-            (False, False, 260, -200, 2450, -50),
-            (True, False, 256, 0, 2850, 150),
-            (True, True, 256, 100, 3050, 3150),
+            (False, False, 260, -200, 2450, 0),
+            (True, False, 256, 0, 2850, 0),
+            (True, True, 256, 100, 3050, 3050),
         ):
             with self.subTest(maxed=maxed, points=points):
                 game = Game(1, 3, seed=124, interactive_errors=False)
@@ -4145,7 +4157,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertEqual(result.winner_indices, (1,))
         self.assertEqual(result.terminal_rewards, (0.0, 2450.0, 0.0))
         self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[1:5]))
-        self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [148.5] * 4)
+        self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [0.0] * 4)
 
     def test_retained_move_credit_does_not_override_all_move_turn_hard_target(self):
         game = self._retained_move_credit_game()
@@ -7313,9 +7325,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         completed = assign_reward_to_go(decisions, (1000, 0), gamma=0.5)
 
-        self.assertEqual([item.reward_to_go for item in completed], [575, 200, 950, 0])
+        self.assertEqual([item.reward_to_go for item in completed], [600, 200, 950, 0])
 
-    def test_decisions_in_same_player_turn_do_not_decay_each_other(self):
+    def test_only_terminal_credit_is_shared_by_decisions_in_same_player_turn(self):
         decisions = (
             training_decision(1, 0, (100, 0), 100, turn=1),
             training_decision(2, 0, (200, 0), 200, turn=1),
@@ -7327,8 +7339,44 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         self.assertEqual(
             [item.reward_to_go for item in completed],
-            [1300, 1200, 1000, 1400],
+            [600, 700, 800, 1400],
         )
+
+    def test_losing_setup_and_claim_rewards_stay_local_even_with_passive_deltas(self):
+        decisions = (
+            training_decision(1, 0, (0, 0), 0, turn=1),
+            training_decision(2, 0, (5, 0), 5, turn=1),
+            training_decision(3, 0, (450, 100), 450, turn=1),
+            training_decision(4, 1, (25, -50), -50, turn=2),
+        )
+        completed = assign_training_targets(decisions, (0, 0), gamma=0.99)
+        self.assertEqual([d.reward_to_go for d in completed], [0, 5, 450, -50])
+        # Keep passive score and delayed defense outcomes in the exact event ledger.
+        self.assertEqual(
+            [d.player_reward_deltas for d in completed],
+            [d.player_reward_deltas for d in decisions],
+        )
+        self.assertEqual([d.immediate_reward for d in completed], [0, 5, 450, -50])
+        self.assertTrue(all(d.reward_to_go is None for d in decisions))
+
+    def test_winning_terminal_eligibility_and_local_overrides_remain_independent(self):
+        decisions = (
+            training_decision(1, 0, (0, 0), 0, turn=1, receives_terminal_credit=False),
+            replace(
+                training_decision(2, 0, (5, 0), 5, turn=1),
+                local_training_adjustment=-20,
+            ),
+            replace(
+                training_decision(3, 0, (100, 0), 100, turn=1),
+                local_training_target=-500,
+            ),
+            training_decision(4, 0, (450, 100), 450, turn=1),
+            training_decision(5, 1, (100, -50), -50, turn=2),
+            training_decision(6, 0, (100, 0), 100, turn=3),
+        )
+        completed = assign_training_targets(decisions, (1000, 0), gamma=0.5)
+        self.assertEqual([d.reward_to_go for d in completed], [0, 485, -500, 950, -50, 1100])
+        self.assertEqual([d.immediate_reward for d in completed], [0, 5, 100, 450, -50, 100])
 
     def test_other_players_decisions_do_not_discount_winner_reward(self):
         decisions = (
@@ -7375,9 +7423,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
                 completed = assign_training_targets(decisions, (0,), gamma=1.0)
 
-                self.assertEqual(completed[0].reward_to_go, 300)
-                self.assertEqual(completed[1].reward_to_go, 300 + penalty)
-                self.assertEqual(completed[2].reward_to_go, 300 + penalty)
+                self.assertEqual(completed[0].reward_to_go, 0)
+                self.assertEqual(completed[1].reward_to_go, penalty)
+                self.assertEqual(completed[2].reward_to_go, penalty)
                 self.assertEqual(completed[3].reward_to_go, 300)
                 self.assertEqual(
                     [decision.player_reward_deltas for decision in completed],
@@ -7436,7 +7484,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         completed = assign_training_targets(decisions, (5000,), gamma=0.99)
 
-        self.assertEqual([decision.reward_to_go for decision in completed], [110, 5100])
+        self.assertEqual([decision.reward_to_go for decision in completed], [10, 5100])
 
     def test_immediate_claim_restores_terminal_credit_to_contributing_moves(self):
         decisions = [

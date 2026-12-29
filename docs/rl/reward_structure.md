@@ -111,7 +111,7 @@ contains too few pieces:
 The default scale is `100`. A full-capacity Income has no penalty, and Bank
 `C/all` is exempt because it always takes every available piece. The adjustment
 belongs only to that Income decision and does not change Income legality, piece
-movement, or later reward-to-go.
+movement, or any other decision’s learning target.
 
 ### Current training-only adjustments
 
@@ -206,13 +206,13 @@ The winner reward uses the full official final score, independently of already
 recorded projected-score rewards. Earlier score rewards are not subtracted.
 For example, an ending winner on 44 official points receives `4400 + 150 = 4550`.
 
-Normal decisions retain their immediate and terminal rewards. A losing player
-keeps legitimate reward from the final decision even though their terminal
-reward is zero. Paid normal-Move workflows retain their immediate and later
-non-terminal rewards but receive terminal credit only through the immediate
-Move-to-claim chain described above. Undoing a paid Move can still inherit
-later non-terminal rewards unless an independent local target applies.
-Permanent Move Any 2 restoration retains its negative local target.
+Normal decisions retain their own immediate rewards and eligible terminal rewards.
+A losing player keeps legitimate immediate rewards for each action even though
+their terminal reward is zero. Paid normal-Move workflow interactions retain
+only their own immediate rewards and receive terminal credit only through the
+verified Move-to-Claim rules above. Later ordinary rewards or penalties do
+not flow into an earlier Move, whether useful or pointless. Permanent Move
+Any 2 restoration retains its negative local target.
 
 ## Per-Decision Credit Assignment
 
@@ -235,29 +235,46 @@ Paid action counts come from the original turn owner's counter, not the remainin
 actions. A free terminal response can forfeit unused actions without spending
 one; the last mandatory displacement response charges the original turn owner.
 
-Recording the full reward vector matters when completing a route awards a point to a non-acting city controller. That point remains in the receiving player's reward stream and can reinforce their earlier decisions; it is not reassigned to the player who completed the route.
+The full reward vector remains the authoritative event ledger for diagnostics.
+For example, Green claiming a route may award Blue a point. Blue’s recorded
+delta is not assigned to an earlier Blue decision, nor is it treated as
+Green’s reward. Any explicit penalty already charged to Green on that claim
+remains Green’s immediate training reward. Likewise, a defense reward
+recorded for the displacer on a later opponent response is retained in the
+ledger but is not assigned to an invented or earlier learning decision.
+Official scores, winners, and all recorded deltas remain unchanged.
 
-After terminal rewards are known, training processes the global decision sequence backward while retaining a separate running return for every player. Terminal rewards are added to the final environment decision, then reward-to-go is calculated with:
+Only the winner terminal reward is propagated backward. Training discounts
+each seat’s terminal credit once per own turn; an eligible decision’s target
+is:
 
 ```text
-return = immediate reward + gamma × later return for the same player
+target = acting player's immediate reward + discounted winner terminal reward
 ```
 
-All interactions within one player turn have the same discount distance to later
-rewards. Gamma is applied only when that player begins another turn. Decisions by
-other players do not discount, receive, erase, or replace that return. The initial
-discount is `gamma = 0.99`, stored in the training configuration and checkpoint.
+A decision ineligible for terminal credit uses its own immediate reward only.
+All interactions within a player turn have the same terminal discount; other
+players’ decisions cannot receive or replace that terminal credit. Gamma is
+`0.99` by default, stored in the training configuration and checkpoint.
+Immediate rewards and penalties never propagate backward, including within
+the same turn. Thus a losing Place (+0), Place (+5), Claim (+450) sequence
+trains on `0, 5, 450`; if the same player wins and eligible terminal credit is
+`2,000` at that turn, the targets are `2,000, 2,005, 2,450`.
+Verified demonstration ranking preferences are unchanged and their return
+targets follow this same rule. Existing checkpoints may resume without a
+schema migration; previously recorded losses and reward-to-go averages are
+not directly comparable across the objective change.
 
 After normal reward-to-go is calculated, small Move-efficiency penalties are
 added only to the offending grouped workflow's target. Explicitly flagged hard
 movement mistakes instead replace that workflow's calculated target. Neither
-kind enters the player's chronological reward stream, so earlier productive
-non-Move decisions keep their score and terminal credit. Normal Move still uses
+kind changes any other workflow’s target, so earlier productive non-Move
+decisions keep their own immediate score and terminal credit. Normal Move still uses
 the narrower Move-to-claim terminal-credit rule above.
 
 ## Worked Route Example
 
-These examples are immediate training rewards, before later reward-to-go:
+These examples are immediate training rewards, before eligible terminal credit:
 
 | Claim outcome | Calculation | Reward |
 | --- | --- | ---: |
@@ -272,8 +289,9 @@ These examples are immediate training rewards, before later reward-to-go:
 
 Unless stated, assume no extra gains, opponent prestige, or Move-to-Claim bonus.
 If a plain pointless claim awards Blue one point, Red receives `+50 − 250 − 100 = −300`.
-Blue's `+100` belongs to Blue's reward stream, not Red's. If Red later wins,
-Red's winner reward can still flow back to that earlier sacrifice. A paid
+Blue's `+100` stays in Blue's event ledger and official score, not Red's
+learning target or an unrelated Blue decision. If Red later wins, Red's
+eligible winner reward can still flow back to that earlier sacrifice. A paid
 normal Move receives terminal credit only under the retained-contribution
 rule, independently of the immediate combination reward.
 
@@ -286,10 +304,11 @@ the model avoid a strategically correct sacrifice. Training therefore evaluates
 fixed games by win rate, final score, and game length in addition to loss. A
 falling loss alone is not evidence that the policy is improving.
 
-Reward leakage is controlled by recording a reward vector for every interaction
-and maintaining a separate return for every player. Opponent rewards never enter
-the acting player's return unless an explicit training rule, such as paying for
-prestige awarded during a route completion, intentionally does so.
+Reward leakage is controlled by recording a reward vector for every interaction,
+using only the acting player’s immediate reward, and maintaining separate
+terminal credit for each player. Opponent rewards never enter another player’s
+learning target. Explicit penalties, such as giving an opponent prestige during
+a route completion, remain part of the acting player’s immediate reward.
 
 ## Safety and Testing
 
@@ -303,7 +322,9 @@ Tests must verify:
 - terminal rewards go only to winners;
 - the end-game trigger bonus goes only to a triggering winner;
 - losing players retain legitimate immediate rewards;
-- per-player reward-to-go does not leak between seats;
+- ordinary rewards and penalties remain local, even within a turn;
+- passive score/reward deltas remain in the event ledger without reassignment;
+- only eligible terminal credit propagates, and never between seats;
 - interactions within one player turn do not discount each other;
 - gamma is configurable and checkpointed; and
 - model weights do not change during an active game.

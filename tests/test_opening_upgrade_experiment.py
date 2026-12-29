@@ -70,7 +70,7 @@ class OpeningUpgradeExperimentTests(unittest.TestCase):
         game.round_number = 4
         self.assertIsNone(opening_upgrade_attempt(game, action))
 
-    def test_extra_sequence_credit_goes_only_to_winner_on_real_decision(self):
+    def test_extra_upgrade_bonus_goes_only_to_winner_on_real_decision(self):
         decisions = [decision(0, 1), decision(1, 2), decision(0, 4), decision(1, 5)]
         events = {
             0: (2, OpeningUpgrade(0, 2, "A to B", "actions", 2)),
@@ -81,7 +81,7 @@ class OpeningUpgradeExperimentTests(unittest.TestCase):
         self.assertEqual(credit_opening_upgrades(decisions, events, (0,), 25), (events[0][1],))
         treatment = assign_reward_to_go(decisions, terminal, 0.5)
         self.assertEqual(
-            [a.reward_to_go - b.reward_to_go for a, b in zip(treatment, baseline)], [12.5, 0, 25, 0]
+            [a.reward_to_go - b.reward_to_go for a, b in zip(treatment, baseline)], [0, 0, 25, 0]
         )
         self.assertEqual(decisions[2].immediate_reward, 25)
         self.assertEqual(terminal, (150.0, 0.0, 0.0))
