@@ -377,6 +377,7 @@ class BalancedCurriculumTests(unittest.TestCase):
                     request=request,
                     attempt_seed=124,
                     game=SimpleNamespace(
+                        map_num=request.map_num,
                         selected_map=SimpleNamespace(
                             routes=[SimpleNamespace(posts=[None] * route_size)]
                         )
