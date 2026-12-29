@@ -1017,9 +1017,12 @@ class DrawingTests(unittest.TestCase):
         window = GameWindow.__new__(GameWindow)
         window.game = GameConfiguration(map_num=1, seed=124).create_game()
         window.suggestion_model = None
-        expected = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
+        from ai.current_model import WIDE_PLAYABLE_PATH
+
+        expected = WIDE_PLAYABLE_PATH
         with (
             patch("game.game_config.Path.is_file", autospec=True, return_value=True) as exists,
+            patch("game.game_config.verify_default_playable", side_effect=lambda path: path),
             patch("drawing.game_window.HansaNN") as construct,
             patch.object(window, "_rank_legal_actions", return_value=[(1, 5.0)]) as rank,
         ):
@@ -1070,7 +1073,7 @@ class DrawingTests(unittest.TestCase):
                 window.suggestion,
                 (
                     "Suggested moves unavailable",
-                    "Add hansa_nn_model.pth to Hansa.",
+                    "Restore the wide model or launch with --model.",
                 ),
             )
             game.current_player.control = PlayerControl.EASY

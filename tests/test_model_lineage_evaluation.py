@@ -847,7 +847,11 @@ class ModelLineageEvaluationTests(unittest.TestCase):
             ):
                 output = root / "output"
                 with self.assertRaisesRegex(RuntimeError, "Failure records:"):
-                    run_lineage_evaluation(evaluation_suite=suite, output_directory=output)
+                    run_lineage_evaluation(
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        output_directory=output,
+                    )
                 (run,) = output.iterdir()
                 folder = run / STANDARD_FAILURE_DIRECTORY / "current"
                 records = sorted(folder.glob("*/diagnostics.json"))
@@ -868,7 +872,11 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     self.assertEqual(list(csv.DictReader(source)), [])
                 before = {record: record.read_bytes() for record in records}
                 with self.assertRaisesRegex(RuntimeError, "Failure records:"):
-                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                    run_lineage_evaluation(
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        resume_directory=run,
+                    )
                 self.assertEqual(len(list(folder.glob("*/diagnostics.json"))), len(records) * 2)
                 self.assertEqual({record: record.read_bytes() for record in records}, before)
 
@@ -883,7 +891,11 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                         RuntimeError, f"{EVALUATION_RETRY_LIMIT + 1} incomplete attempts"
                     ),
                 ):
-                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                    run_lineage_evaluation(
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        resume_directory=run,
+                    )
                 self.assertCountEqual(folder.glob("*/diagnostics.json"), retained)
                 with (run / "model_summary.csv").open(encoding="utf-8") as source:
                     self.assertEqual(list(csv.DictReader(source)), [])
@@ -928,7 +940,11 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 ),
             ):
                 with self.assertRaisesRegex(RuntimeError, "current: 0/1 completed fixture results"):
-                    run_lineage_evaluation(evaluation_suite=suite, output_directory=root / "output")
+                    run_lineage_evaluation(
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        output_directory=root / "output",
+                    )
                 run_directory = next((root / "output").iterdir())
                 with (run_directory / "model_summary.csv").open(encoding="utf-8") as source:
                     self.assertEqual([row["model"] for row in csv.DictReader(source)], ["v1"])
@@ -938,7 +954,11 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     RuntimeError, "Standard evaluation incomplete for current"
                 ):
-                    run_lineage_evaluation(evaluation_suite=suite, resume_directory=run_directory)
+                    run_lineage_evaluation(
+                        current_model=root / "current.pth",
+                        evaluation_suite=suite,
+                        resume_directory=run_directory,
+                    )
                 evaluate_standard.assert_called_once()
                 self.assertEqual(evaluate_standard.call_args.args[0], current)
 
@@ -1042,7 +1062,9 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 ) as paired,
             ):
                 run, _, _ = run_lineage_evaluation(
-                    evaluation_suite=suite, output_directory=root / "output"
+                    current_model=root / "current.pth",
+                    evaluation_suite=suite,
+                    output_directory=root / "output",
                 )
                 self.assertEqual(paired.call_count, 2)
                 with (run / "model_summary.csv").open(encoding="utf-8") as source:
@@ -1065,7 +1087,9 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 # standard fixtures or treat censored mirrors as completed wins.
                 standard.reset_mock()
                 paired.reset_mock()
-                run_lineage_evaluation(evaluation_suite=suite, resume_directory=run)
+                run_lineage_evaluation(
+                    current_model=root / "current.pth", evaluation_suite=suite, resume_directory=run
+                )
                 standard.assert_not_called()
                 paired.assert_not_called()
 
@@ -1409,6 +1433,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 ) as evaluate,
             ):
                 clean, _, _ = run_lineage_evaluation(
+                    current_model=root / "current.pth",
                     evaluation_suite=suite,
                     output_directory=root / "clean",
                     progress_callback=None,
@@ -1426,6 +1451,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     self.assertRaisesRegex(OSError, "interrupted before committing the summary"),
                 ):
                     run_lineage_evaluation(
+                        current_model=root / "current.pth",
                         evaluation_suite=suite,
                         output_directory=root / "interrupted",
                         progress_callback=None,
@@ -1452,6 +1478,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                         )
                         evaluate.reset_mock()
                         run_lineage_evaluation(
+                            current_model=root / "current.pth",
                             evaluation_suite=suite,
                             resume_directory=run,
                             progress_callback=None,
@@ -1473,6 +1500,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                     self.assertRaisesRegex(OSError, "interrupted before committing the summary"),
                 ):
                     run_lineage_evaluation(
+                        current_model=root / "current.pth",
                         evaluation_suite=suite,
                         resume_directory=run,
                         progress_callback=None,
@@ -1483,6 +1511,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 )
                 evaluate.reset_mock()
                 run_lineage_evaluation(
+                    current_model=root / "current.pth",
                     evaluation_suite=suite,
                     resume_directory=run,
                     progress_callback=None,
@@ -1502,6 +1531,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
                 evaluate.reset_mock()
                 with self.assertRaisesRegex(RuntimeError, "incomplete or incompatible"):
                     run_lineage_evaluation(
+                        current_model=root / "current.pth",
                         evaluation_suite=suite,
                         resume_directory=run,
                         progress_callback=None,
@@ -1527,6 +1557,7 @@ class ModelLineageEvaluationTests(unittest.TestCase):
 
             def resume(**settings):
                 return run_lineage_evaluation(
+                    current_model=root / "current.pth",
                     evaluation_suite=suite,
                     resume_directory=run_directory,
                     progress_callback=None,

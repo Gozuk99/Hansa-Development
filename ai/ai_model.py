@@ -8,6 +8,15 @@ import warnings
 import torch
 import torch.nn as nn
 
+from ai.current_model import WIDE_PLAYABLE_PATH
+from ai.hidden_width import (
+    NARROW,
+    WIDE,
+    metadata as hidden_width_metadata,
+    validate as validate_hidden_width,
+    widths as hidden_widths,
+)
+
 from ai.observation_schema import (
     LEGACY_OBSERVATION_SIZE,
     LEGACY_OBSERVATION_SIZE_V3,
@@ -63,7 +72,7 @@ class HansaNNOutput(NamedTuple):
 class HansaNN(nn.Module):
     """Shared trunk with Q-value and shadow policy heads for every AI seat."""
 
-    def __init__(self, model_file=None, *, owner_input_version=SCALAR):
+    def __init__(self, model_file=None, *, owner_input_version=SCALAR, hidden_width_version=NARROW):
         super().__init__()
         devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
         with torch.random.fork_rng(devices=devices):
@@ -80,14 +89,22 @@ class HansaNN(nn.Module):
         self.post_symmetry_version = NATIVE_POSTS
         self.model_layout_version = MODEL_LAYOUT_VERSION
         self.owner_input_version = SCALAR
+        self.hidden_width_version = NARROW
         self._configure_owner_input(owner_input_version)
+        self._configure_hidden_width(hidden_width_version)
         self.relu = nn.ReLU()
         self.migrated_observation_schema = False
         self.migrated_policy_head = False
         self.migrated_shared_layer = False
 
-        if model_file and Path(model_file).is_file():
-            self.load_model(model_file)
+        if model_file:
+            path = Path(model_file)
+            if path.is_file():
+                self.load_model(model_file)
+            elif path.resolve() == WIDE_PLAYABLE_PATH.resolve():
+                raise ValueError(
+                    f"Missing current wide model: {path}. Restore the verified playable model."
+                )
         self.eval()
 
     def _configure_owner_input(self, version):
@@ -99,8 +116,52 @@ class HansaNN(nn.Module):
         width = EXPANDED_WIDTH if version == EXPANDED else OBSERVATION_SIZE
         devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
         with torch.random.fork_rng(devices=devices):
-            self.layer1 = nn.Linear(width, 2048).to(device)
+            self.layer1 = nn.Linear(width, hidden_widths(self.hidden_width_version)[0]).to(device)
         self.expanded_owners = ExpandedOwners().to(device) if version == EXPANDED else None
+
+    def _configure_hidden_width(self, version):
+        if version == self.hidden_width_version:
+            return
+        if version == WIDE and (
+            self.owner_input_version != EXPANDED or self.post_symmetry_version != NATIVE_POSTS
+        ):
+            raise ValueError("Wide model requires expanded native-post owner input")
+        a, b, c = hidden_widths(version)
+        width = self.layer1.in_features
+        devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=devices):
+            torch.manual_seed(492355)
+            self.layer1 = nn.Linear(width, a).to(device)
+            self.layer2 = nn.Linear(a, b).to(device)
+            self.layer3 = nn.Linear(c, ACTION_SPACE_SIZE).to(device)
+            self.policy_head = nn.Linear(c, ACTION_SPACE_SIZE).to(device)
+            self.shared_layer3 = nn.Linear(b, c).to(device)
+        self.hidden_width_version = version
+
+    def widen_hidden(self):
+        """Retain original network exactly; new hidden neurons are initially isolated."""
+        if self.hidden_width_version != NARROW or self.owner_input_version != EXPANDED:
+            raise ValueError("Only a narrow expanded-owner model can widen")
+        previous = {
+            name: layer
+            for name, layer in (
+                ("layer1", self.layer1),
+                ("layer2", self.layer2),
+                ("shared_layer3", self.shared_layer3),
+                ("layer3", self.layer3),
+                ("policy_head", self.policy_head),
+            )
+        }
+        self._configure_hidden_width(WIDE)
+        with torch.no_grad():
+            for name, source in previous.items():
+                target = getattr(self, name)
+                # Preserve raw old features and every old-to-old weight.
+                # Added neurons receive random inputs but cannot alter old
+                # units or either head until learning changes these zeros.
+                target.weight[: source.out_features].zero_()
+                target.weight[: source.out_features, : source.in_features].copy_(source.weight)
+                target.bias[: source.out_features].copy_(source.bias)
 
     def expand_owner_input(self):
         """Preserve initial predictions while making owner columns independent."""
@@ -137,6 +198,8 @@ class HansaNN(nn.Module):
 
     def enable_post_symmetry(self):
         """Explicitly opt an aligned model into canonical post inputs."""
+        if self.hidden_width_version != NARROW:
+            raise ValueError("Wide model requires native posts")
         if self.model_layout_version != MODEL_LAYOUT_VERSION:
             raise ValueError("Post symmetry requires the aligned model layout")
         self.post_symmetry_version = CANONICAL_POSTS
@@ -176,6 +239,7 @@ class HansaNN(nn.Module):
         self.model_layout_version = model_layout_version(checkpoint, artifact)
         self.post_symmetry_version = validate_post_symmetry(checkpoint, artifact)
         self._configure_owner_input(validate_owner_input(checkpoint, artifact))
+        self._configure_hidden_width(validate_hidden_width(checkpoint, artifact))
         state_dict = checkpoint["state_dict"]
         legacy_layer1 = state_dict.get("layer1.weight")
         if (
@@ -249,6 +313,14 @@ class HansaNN(nn.Module):
             and checkpoint.get("model_checkpoint_format") != MODEL_CHECKPOINT_FORMAT
         ):
             raise ValueError(f"Model checkpoint {model_file} has an incompatible model format")
+        if (
+            isinstance(model_file, (str, Path))
+            and Path(model_file).resolve() == WIDE_PLAYABLE_PATH.resolve()
+        ):
+            if validate_hidden_width(checkpoint, "Current playable model") != WIDE:
+                raise ValueError(
+                    "Current playable path must contain the wider model; restore the verified wide checkpoint."
+                )
         self._load_checkpoint_state(checkpoint, f"Model checkpoint {model_file}")
 
     def save_model(self, model_file=SHARED_MODEL_FILE) -> Path:
@@ -266,6 +338,7 @@ class HansaNN(nn.Module):
                     "model_layout_version": self.model_layout_version,
                     **post_symmetry_metadata(self.post_symmetry_version),
                     **owner_metadata(self.owner_input_version),
+                    **hidden_width_metadata(self.hidden_width_version),
                     **action_schema_metadata(),
                     **observation_schema_metadata(),
                 },

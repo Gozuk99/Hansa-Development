@@ -319,7 +319,7 @@ class OwnerInputTrialTests(unittest.TestCase):
     def test_cli_rejects_custom_and_conflicting_trial_paths_before_writes(self):
         with patch.object(cli, "prepare_trial") as prepare:
             for args in (
-                ["--expanded-owner-input"],
+                ["--narrow-owner-input"],
                 ["--expanded-owner-input", "--mixed-positions", "demo.json"],
                 ["--expanded-owner-input", "--upgrade-demonstration", "--iterations", "3"],
                 ["--expanded-owner-input", "--upgrade-demonstration", "--checkpoint", "custom.pth"],

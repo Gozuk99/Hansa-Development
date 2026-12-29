@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai.ai_model import SHARED_MODEL_FILE, HansaNN  # noqa: E402
+from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable  # noqa: E402
 from game.persistence import save_game  # noqa: E402
 from tools.evaluation_suite import (
     CURRENT_EVALUATION_RULES_PROTOCOL,
@@ -50,7 +51,7 @@ from training.self_play import (  # noqa: E402
 )
 
 DEFAULT_ARCHIVE_DIRECTORY = ROOT / "training_output/archive"
-DEFAULT_CURRENT_MODEL = ROOT / SHARED_MODEL_FILE
+DEFAULT_CURRENT_MODEL = WIDE_PLAYABLE_PATH
 DEFAULT_EVALUATION_SUITE = ROOT / "training_data/generated/evaluation"
 DEFAULT_OUTPUT_DIRECTORY = ROOT / "training_output/model_lineage_evaluation"
 MODEL_GLOB = f"{Path(SHARED_MODEL_FILE).stem}*{Path(SHARED_MODEL_FILE).suffix}"
@@ -989,7 +990,7 @@ def _standard_coverage_complete(details, entries):
 def run_lineage_evaluation(
     *,
     archive_directory=DEFAULT_ARCHIVE_DIRECTORY,
-    current_model=DEFAULT_CURRENT_MODEL,
+    current_model=None,
     evaluation_suite=DEFAULT_EVALUATION_SUITE,
     output_directory=DEFAULT_OUTPUT_DIRECTORY,
     evaluation_rotation=0,
@@ -998,6 +999,8 @@ def run_lineage_evaluation(
     resume_directory=None,
     progress_callback=print,
 ):
+    if current_model is None:
+        current_model = verify_default_playable(DEFAULT_CURRENT_MODEL)
     artifacts, discovery_rows = discover_models(archive_directory, current_model)
     if resume_directory is None:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -1019,7 +1022,7 @@ def run_lineage_evaluation(
     current = next((artifact for artifact in artifacts if artifact.name == "current"), None)
     if current is None:
         raise RuntimeError(
-            "The current root model is missing, ambiguous, or invalid; "
+            "The selected current model is missing, ambiguous, or invalid; "
             f"see {run_directory / 'model_discovery.csv'}"
         )
 
@@ -1206,7 +1209,11 @@ def run_lineage_evaluation(
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--archive", type=Path, default=DEFAULT_ARCHIVE_DIRECTORY)
-    parser.add_argument("--current-model", type=Path, default=DEFAULT_CURRENT_MODEL)
+    parser.add_argument(
+        "--current-model",
+        type=Path,
+        help="Explicit current model (default: verified wide playable)",
+    )
     parser.add_argument("--evaluation-suite", type=Path, default=DEFAULT_EVALUATION_SUITE)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIRECTORY)
     parser.add_argument("--evaluation-rotation", type=int, default=0)

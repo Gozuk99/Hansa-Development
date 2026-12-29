@@ -25,6 +25,11 @@ from ai.ai_model import (
     HansaNNOutput,
     device,
 )
+from ai.hidden_width import (
+    NARROW,
+    metadata as hidden_width_metadata,
+    validate as validate_hidden_width,
+)
 from ai.observation_encoder import ObservationEncoder
 from ai.owner_input import (
     SCALAR,
@@ -7782,6 +7787,7 @@ class SelfPlayTrainer:
                 self.model, "model_layout_version", LEGACY_MODEL_LAYOUT_VERSION
             ),
             **owner_metadata(getattr(self.model, "owner_input_version", SCALAR)),
+            **hidden_width_metadata(getattr(self.model, "hidden_width_version", NARROW)),
             **post_symmetry_metadata(getattr(self.model, "post_symmetry_version", NATIVE_POSTS)),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "training_progress": training_progress,
@@ -7875,7 +7881,11 @@ class SelfPlayTrainer:
             config_values["tier_rosters"] = TierRosterConfig.from_serialized(serialized_rosters)
         config = TrainingConfig(**config_values)
         owner_version = validate_owner_input(checkpoint, "Training checkpoint")
-        trainer = cls(model=HansaNN(owner_input_version=owner_version), config=config)
+        hidden_version = validate_hidden_width(checkpoint, "Training checkpoint")
+        trainer = cls(
+            model=HansaNN(owner_input_version=owner_version, hidden_width_version=hidden_version),
+            config=config,
+        )
         trainer.model._load_checkpoint_state(checkpoint, "Training checkpoint")
         activate_training_model_layout(trainer.model)
         optimizer_state = checkpoint["optimizer_state_dict"]
@@ -7951,6 +7961,29 @@ class SelfPlayTrainer:
         trainer.model.migrated_observation_schema = migrated_observation_schema
         trainer.model.eval()
         return trainer
+
+    def widen_hidden(self):
+        """Preserve each old Adam moment/step; initialize only added slots to zero."""
+        old_parameters = dict(self.model.named_parameters())
+        old_optimizer = self.optimizer
+        self.model.widen_hidden()
+        self.optimizer = self._build_optimizer()
+        for old_group, new_group in zip(
+            old_optimizer.param_groups, self.optimizer.param_groups, strict=True
+        ):
+            new_group.update(
+                {key: deepcopy(value) for key, value in old_group.items() if key != "params"}
+            )
+        for name, new_parameter in self.model.named_parameters():
+            old_parameter = old_parameters[name]
+            old_slice = tuple(slice(0, extent) for extent in old_parameter.shape)
+            for key, value in old_optimizer.state.get(old_parameter, {}).items():
+                if isinstance(value, torch.Tensor) and value.shape == old_parameter.shape:
+                    widened = value.new_zeros(new_parameter.shape)
+                    widened[old_slice].copy_(value)
+                else:
+                    widened = deepcopy(value)
+                self.optimizer.state[new_parameter][key] = widened
 
     def expand_owner_input(self):
         """Reset Adam only for the widened matrix; retain all unaffected histories."""

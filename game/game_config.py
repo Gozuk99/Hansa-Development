@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from pickle import UnpicklingError
 
+from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable
 from ai.rank_weights import normalized_rank_weights
 from game.action_groups import group_mean_scores, rank_group_positions, representative_action
 from game.action_schema import TILE_TYPES
@@ -19,7 +20,7 @@ from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
 from map_data.map_attributes import Map
 
 EMPERORS_FAVOUR_TILES = TILE_TYPES
-AI_MODEL_PATH = Path(__file__).resolve().parents[1] / "hansa_nn_model.pth"
+AI_MODEL_PATH = WIDE_PLAYABLE_PATH
 
 
 _SELECTED_AI_MODEL = ContextVar("selected_ai_model", default=None)
@@ -43,8 +44,10 @@ def selected_ai_model_path(default=None):
 def ai_model_path():
     path = selected_ai_model_path()
     if not path.is_file():
-        raise ValueError(f"Missing AI model: {path}. Choose Human or install your model.")
-    return path
+        raise ValueError(
+            f"Missing AI model: {path}. Choose Human, restore the wide model, or launch with --model for a historical checkpoint."
+        )
+    return verify_default_playable(path)
 
 
 def model_window_caption(title):

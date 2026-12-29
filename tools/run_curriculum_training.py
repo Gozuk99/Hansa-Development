@@ -20,7 +20,14 @@ if str(ROOT) not in sys.path:
 
 from ai.ai_model import HansaNN  # noqa: E402
 from ai.owner_input import EXPANDED, SCALAR  # noqa: E402
-from training.owner_input_trial import POST_SYMMETRY_TRIAL_NAME, TRIAL_NAME, prepare_trial  # noqa: E402
+from ai.hidden_width import NARROW, WIDE  # noqa: E402
+from training.owner_input_trial import (
+    POST_SYMMETRY_TRIAL_NAME,
+    TRIAL_NAME,
+    WIDE_TRIAL_NAME,
+    prepare_trial,
+    verify_current_wide,
+)  # noqa: E402
 from ai.post_symmetry import CANONICAL_POSTS, NATIVE_POSTS  # noqa: E402
 from ai.slot_alignment import activate_training_model_layout  # noqa: E402
 from training.balanced_curriculum import BalancedCurriculumRunner  # noqa: E402
@@ -227,14 +234,39 @@ def parse_args(argv=None):
     parser.add_argument(
         "--expanded-owner-input",
         action="store_true",
-        help="Isolated upgrade-demonstration trial with categorical owner input; never replaces canonical model",
+        help="Expanded owner inputs (ordinary automatic-path training uses the wider shared model)",
     )
     parser.add_argument(
         "--canonical-posts",
         action="store_true",
         help="Compare interchangeable non-maritime post inputs in a separate expanded-owner trial",
     )
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
+    parser.add_argument(
+        "--narrow-owner-input",
+        action="store_true",
+        help="Explicit historical native expanded-owner upgrade-demonstration trial",
+    )
+    parser.add_argument(
+        "--wide-owner-input",
+        action="store_true",
+        help="Explicit pinned five-batch wider trial (normal automatic-path training has no trial cap)",
+    )
+    parser.add_argument(
+        "--wide-source-batch",
+        type=int,
+        help="Completed native expanded backup number for wide trial",
+    )
+    parser.add_argument(
+        "--wide-source-backups",
+        type=Path,
+        help="Read-only native expanded backup directory for wide trial bootstrap",
+    )
+    parser.add_argument(
+        "--wide-source-sha256", help="Expected verified native source checkpoint SHA-256"
+    )
+    parser.add_argument(
+        "--checkpoint", type=Path, help="Explicit historical or separate checkpoint path"
+    )
     parser.add_argument(
         "--playable-model",
         type=Path,
@@ -535,7 +567,56 @@ def main(argv=None):
         return _run(args)
 
 
+def _wide_remaining_batches(saved_batch, source_batch, requested):
+    """Bound the entire optional experiment, including interrupted batches."""
+    if type(saved_batch) is not int or saved_batch < source_batch:
+        raise SystemExit("Wide checkpoint is inconsistent with its pinned source batch.")
+    remaining = 5 - (saved_batch - source_batch)
+    if remaining <= 0:
+        raise SystemExit("Wide trial already reached its five-batch limit.")
+    return min(requested, remaining)
+
+
 def _run(args):
+    automatic_checkpoint = args.checkpoint is None
+    if automatic_checkpoint:
+        args.checkpoint = DEFAULT_CHECKPOINT
+    if args.narrow_owner_input:
+        if args.wide_owner_input or args.canonical_posts:
+            raise SystemExit("Choose only one of narrow-owner, wide trial, or canonical posts.")
+        args.expanded_owner_input = True
+    isolated_experiment = any(
+        (
+            args.mixed_positions,
+            args.mixed_backup,
+            args.focused_backup,
+            args.learn_opening_placement,
+            args.opening_backup,
+            args.learn_avoidable_move_undos,
+            args.undo_backup,
+            args.opening_upgrade_bonus,
+        )
+    )
+    production_wide = (
+        automatic_checkpoint
+        and not isolated_experiment
+        and not (args.wide_owner_input or args.canonical_posts or args.narrow_owner_input)
+    )
+    if (
+        production_wide
+        and args.full_income_square_green_city
+        and not (args.focused_curriculum or args.upgrade_demonstration)
+    ):
+        raise SystemExit(
+            "--full-income-square-green-city requires a separate run without opening-placement learning."
+        )
+    if production_wide and (args.playable_model is not None or args.csv is not None):
+        raise SystemExit(
+            "Automatic wide training uses its own playable/results paths; specify --checkpoint for a separate experiment."
+        )
+    if production_wide:
+        args.expanded_owner_input = True
+    using_wide = production_wide or args.wide_owner_input
     schedule = current_schedule()
     stop_after_evaluation = schedule.stop_after_batch if schedule is not None else None
     if args.human_teaching and not args.upgrade_demonstration:
@@ -572,11 +653,35 @@ def _run(args):
         raise SystemExit(
             "Keep upgrade demonstration separate from other curriculum or learning experiments."
         )
+    if args.wide_owner_input and (
+        not args.expanded_owner_input
+        or args.canonical_posts
+        or args.wide_source_batch is None
+        or args.wide_source_batch < 1
+    ):
+        raise SystemExit(
+            "Wide trial requires --expanded-owner-input --wide-source-batch N and native posts."
+        )
+    if not args.wide_owner_input and (
+        args.wide_source_batch is not None
+        or args.wide_source_backups is not None
+        or args.wide_source_sha256 is not None
+    ):
+        raise SystemExit("Wide source options require --wide-owner-input.")
+    if args.wide_source_sha256 is not None and (
+        len(args.wide_source_sha256) != 64
+        or any(c not in "0123456789abcdef" for c in args.wide_source_sha256)
+    ):
+        raise SystemExit("Invalid --wide-source-sha256.")
     if args.canonical_posts and not args.expanded_owner_input:
         raise SystemExit("Canonical posts require the isolated --expanded-owner-input trial.")
-    if args.expanded_owner_input and not args.upgrade_demonstration:
+    if args.expanded_owner_input and not production_wide and not args.upgrade_demonstration:
         raise SystemExit("Expanded owner input requires --upgrade-demonstration.")
     if args.mixed_positions is not None:
+        if args.expanded_owner_input:
+            raise SystemExit(
+                "Mixed positions require a separate explicit checkpoint, not an owner trial."
+            )
         try:
             return _mixed_experiment(args)
         except (OSError, ValueError, RuntimeError) as error:
@@ -585,12 +690,12 @@ def _run(args):
         raise SystemExit("--mixed-backup requires --mixed-positions.")
     if args.expanded_owner_input:
         if (
-            not args.upgrade_demonstration
-            or args.checkpoint.resolve() != DEFAULT_CHECKPOINT.resolve()
+            (not production_wide and not args.upgrade_demonstration)
+            or not automatic_checkpoint
             or args.playable_model is not None
             or args.csv is not None
             or args.iterations <= 0
-            or args.iterations % 10
+            or (args.upgrade_demonstration and args.iterations % 10)
         ):
             raise SystemExit(
                 "Expanded owner input requires --upgrade-demonstration and automatic isolated paths (positive multiple of 10 games)."
@@ -599,31 +704,80 @@ def _run(args):
         # during the weekday pause or after the final start cutoff.
         if schedule is not None:
             schedule.prepare()
+        trial_name = (
+            WIDE_TRIAL_NAME
+            if using_wide
+            else POST_SYMMETRY_TRIAL_NAME
+            if args.canonical_posts
+            else TRIAL_NAME
+        )
+        output_parent = DEFAULT_DIRECTORY.parent
+        backup_root = (
+            output_parent / TRIAL_NAME / "training_checkpoint.pth.run" / "backups"
+            if args.canonical_posts or using_wide
+            else output_parent / "backups"
+        )
+        wide_practice_root = PRACTICE_ROOT
+        if args.wide_owner_input and args.wide_source_backups is not None:
+            backup_root = args.wide_source_backups.absolute()
+            if (
+                backup_root.name != "backups"
+                or backup_root.parent.name != "training_checkpoint.pth.run"
+                or backup_root.parent.parent.name != TRIAL_NAME
+                or any(is_linked(part) for part in (backup_root, *backup_root.parents))
+            ):
+                raise SystemExit(
+                    "Wide source must be an unlinked expanded_owner_input/training_checkpoint.pth.run/backups directory."
+                )
+            # Keep trial outputs beside the verified source trial in the
+            # original repository, not inside the disposable code worktree.
+            output_parent = backup_root.parents[2]
+            original_root = output_parent.parent
+            wide_practice_root = original_root / "training_data/generated/training"
+            if args.evaluation_suite == DEFAULT_EVALUATION_SUITE:
+                args.evaluation_suite = original_root / "training_data/generated/evaluation"
+        protected = (
+            DEFAULT_DIRECTORY,
+            DEFAULT_DIRECTORY.parent / "backups",
+            DEFAULT_PLAYABLE_MODEL,
+            DEFAULT_EVALUATION_SUITE,
+            args.evaluation_suite,
+            PRACTICE_ROOT,
+            wide_practice_root,
+            output_parent / "curriculum",
+            output_parent / "backups",
+            output_parent / "archive",
+            output_parent.parent / "hansa_nn_model.pth",
+            *(
+                output_parent / name
+                for name in (TRIAL_NAME, POST_SYMMETRY_TRIAL_NAME, WIDE_TRIAL_NAME)
+                if name != trial_name
+            ),
+        )
         try:
             args.checkpoint = prepare_trial(
-                DEFAULT_DIRECTORY.parent
-                / (POST_SYMMETRY_TRIAL_NAME if args.canonical_posts else TRIAL_NAME),
-                (
-                    DEFAULT_DIRECTORY.parent
-                    / TRIAL_NAME
-                    / "training_checkpoint.pth.run"
-                    / "backups"
-                    if args.canonical_posts
-                    else DEFAULT_DIRECTORY.parent / "backups"
-                ),
-                protected_roots=(
-                    DEFAULT_DIRECTORY,
-                    DEFAULT_DIRECTORY.parent / "backups",
-                    DEFAULT_PLAYABLE_MODEL,
-                    DEFAULT_EVALUATION_SUITE,
-                    args.evaluation_suite,
-                    PRACTICE_ROOT,
-                    DEFAULT_DIRECTORY.parent
-                    / (TRIAL_NAME if args.canonical_posts else POST_SYMMETRY_TRIAL_NAME),
-                ),
+                output_parent / trial_name,
+                backup_root,
+                protected_roots=protected,
                 canonical_posts=args.canonical_posts,
+                **(
+                    {
+                        "wide": True,
+                        "source_batch": args.wide_source_batch,
+                        "source_sha256": args.wide_source_sha256,
+                    }
+                    if using_wide
+                    else {}
+                ),
             )
+            if production_wide:
+                verify_current_wide(output_parent / WIDE_TRIAL_NAME)
         except (OSError, ValueError, RuntimeError) as error:
+            if production_wide:
+                raise SystemExit(
+                    f"Cannot resume default wide model: {error}. Restore the wide checkpoint/playable/results "
+                    "or a verified completed native expanded-owner backup. No fresh model was created."
+                ) from error
             raise SystemExit(f"Cannot start expanded owner trial: {error}") from error
     checkpoint = args.checkpoint.resolve()
     default_run = checkpoint == DEFAULT_CHECKPOINT.resolve()
@@ -637,7 +791,10 @@ def _run(args):
                 "Upgrade demonstration requires a positive multiple of 10 games per batch."
             )
     if args.full_income_square_green_city and (
-        (default_run and not (args.focused_curriculum or args.upgrade_demonstration))
+        (
+            (default_run or production_wide)
+            and not (args.focused_curriculum or args.upgrade_demonstration)
+        )
         or args.learn_opening_placement
     ):
         raise SystemExit(
@@ -719,6 +876,24 @@ def _run(args):
         evaluation_records,
         log_directory,
     )
+    if using_wide:
+        _require_opening_output_copies(opening_outputs, read_only_roots=protected)
+    elif not args.expanded_owner_input:
+        protected_trials = (
+            DEFAULT_DIRECTORY.parent / WIDE_TRIAL_NAME,
+            DEFAULT_DIRECTORY.parent / TRIAL_NAME,
+            DEFAULT_DIRECTORY.parent / POST_SYMMETRY_TRIAL_NAME,
+            DEFAULT_DIRECTORY.parent / "archive",
+        )
+        if any(
+            Path(path).resolve().is_relative_to(root.resolve())
+            for path in opening_outputs
+            for root in protected_trials
+        ):
+            raise SystemExit(
+                "The active wide, historical owner trials and archives are protected; "
+                "use automatic wide training, an explicit owner-trial flag, or separate experiment copies."
+            )
     if args.learn_opening_placement or args.learn_avoidable_move_undos:
         _require_opening_output_copies(opening_outputs)
     if args.search_teaching and not default_run:
@@ -782,11 +957,30 @@ def _run(args):
             raise SystemExit(
                 "Canonical-post checkpoint requires --canonical-posts and its isolated trial path."
             )
+        if (
+            getattr(getattr(trainer, "model", None), "hidden_width_version", NARROW) == WIDE
+        ) != using_wide:
+            raise SystemExit(
+                "Expected a matching model width. Resume wide through automatic training paths or explicit --wide-owner-input trial."
+            )
         focused_state = getattr(trainer, "curriculum_state", None) or {}
+        if args.wide_owner_input:
+            # A resumed interrupted batch starts a new batch by design. Count
+            # that interrupted batch toward the lifetime five-batch experiment.
+            args.batch = _wide_remaining_batches(
+                focused_state.get("batch_number"), args.wide_source_batch, args.batch
+            )
         if "focused_profile" in focused_state and not (
             args.focused_curriculum or args.upgrade_demonstration
         ):
-            raise SystemExit("This checkpoint requires --focused-curriculum.")
+            mode = (
+                "--upgrade-demonstration"
+                if "upgrade_demonstration_profile" in focused_state
+                else "--focused-curriculum"
+            )
+            raise SystemExit(
+                f"This checkpoint requires {mode}; use that mode to keep the same trained model."
+            )
         if args.focused_curriculum:
             if (
                 trainer.config.learn_avoidable_move_undos
@@ -849,7 +1043,10 @@ def _run(args):
             args.full_income_square_green_city or trainer.config.full_income_square_green_city
         )
         if income_green_policy and (
-            (default_run and not (args.focused_curriculum or args.upgrade_demonstration))
+            (
+                (default_run or production_wide)
+                and not (args.focused_curriculum or args.upgrade_demonstration)
+            )
             or learn_opening
         ):
             raise SystemExit("The Income and green-office policy requires its own separate run.")
@@ -877,6 +1074,8 @@ def _run(args):
             model_seed = DEFAULT_PLAYABLE_MODEL
         seed_model = HansaNN(model_file=model_seed)
         activate_training_model_layout(seed_model)
+        if getattr(seed_model, "hidden_width_version", NARROW) == WIDE:
+            raise SystemExit("Wide model is restricted to its isolated trial checkpoint.")
         if getattr(seed_model, "post_symmetry_version", NATIVE_POSTS) == CANONICAL_POSTS:
             raise SystemExit("Canonical-post model is restricted to its isolated trial checkpoint.")
         trainer = SelfPlayTrainer(
@@ -947,7 +1146,12 @@ def _run(args):
         if args.human_teaching:
             from experiments.human_teacher import teach_batch as teach_human_batch
 
-            runner.human_teaching_callback = lambda: teach_human_batch(runner)
+            if using_wide:
+                runner.human_teaching_callback = lambda: teach_human_batch(
+                    runner, root=wide_practice_root
+                )
+            else:
+                runner.human_teaching_callback = lambda: teach_human_batch(runner)
         runner.run()
         if runner.stopped_after_evaluation:
             report(
