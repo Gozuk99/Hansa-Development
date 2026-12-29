@@ -1013,6 +1013,7 @@ class CurriculumTrainingTests(unittest.TestCase):
                 rows = list(csv.DictReader(source))
             self.assertEqual([row["game#"] for row in rows], ["1", "2", "3"])
             self.assertIn("play_seconds", rows[0])
+            self.assertEqual([row["earned_upgrades_by_seat"] for row in rows], ["", "", ""])
             self.assertEqual(rows[0]["run"], "training_early_zero_epsilon")
             self.assertEqual(rows[0]["scenario"], "score_focus")
             self.assertEqual(rows[0]["total_training_decisions"], "4096")
@@ -1322,6 +1323,29 @@ class CurriculumTrainingTests(unittest.TestCase):
                 row["pointless_final_placement_equivalent_rearrangement_samples"],
                 2,
             )
+
+    def test_earned_upgrade_counts_are_persisted_only_for_completed_trajectories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = self.runner(root)
+            trajectory = completed_trajectory()
+            trajectory.earned_upgrades_by_seat = ((1, 0, 0, 2, 0), (0, 0, 0, 0, 0), (0, 1, 0, 0, 1))
+            descriptor = StateDescriptor(VALIDATION_STATE, None, 1, 3, 1, "fresh")
+            row = runner._trajectory_row(
+                trajectory, descriptor, runner.config.stages[0], "training", 0, None, 1
+            )
+            runner._append_csv((row,))
+            with (root / "results.csv").open(newline="", encoding="utf-8") as source:
+                saved = next(csv.DictReader(source))
+            self.assertEqual(
+                json.loads(saved["earned_upgrades_by_seat"]),
+                [[1, 0, 0, 2, 0], [0, 0, 0, 0, 0], [0, 1, 0, 0, 1]],
+            )
+            trajectory.completed = False
+            row = runner._trajectory_row(
+                trajectory, descriptor, runner.config.stages[0], "training_timeout", 0, None, 2
+            )
+            self.assertIsNone(row["earned_upgrades_by_seat"])
 
     def test_run_labels_cover_training_evaluation_and_timeout_cases(self):
         with tempfile.TemporaryDirectory() as directory:

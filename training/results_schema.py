@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Mapping
 
 
+EARNED_UPGRADE_ABILITIES = ("actions", "bank", "book", "privilege", "keys")
+
 TRAINING_MATURITIES = frozenset(("fresh", "early", "mid", "late", "end"))
 
 

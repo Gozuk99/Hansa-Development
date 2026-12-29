@@ -231,6 +231,7 @@ CSV_FIELDS = (
     "upgrade_demonstration_compared_samples",
     "upgrade_demonstration_loss",
     "upgrade_demonstration_rankings",
+    "earned_upgrades_by_seat",
     "move_action_count",
     "spent_action_count",
     "pointless_move_workflows",
@@ -1440,6 +1441,12 @@ class CurriculumRunner:
                 else None
             ),
             "upgrade_demonstration_rankings": demonstration_rankings,
+            "earned_upgrades_by_seat": (
+                json.dumps(trajectory.earned_upgrades_by_seat, separators=(",", ":"))
+                if trajectory.completed
+                and getattr(trajectory, "earned_upgrades_by_seat", None) is not None
+                else None
+            ),
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),
