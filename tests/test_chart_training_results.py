@@ -9,12 +9,9 @@ from tools.chart_training_results import (
     NORMAL_MOVE_CAPACITY_FIELDS,
     Series,
     _chart_ceiling,
-    _derived_ratio,
     _evaluation_dashboard,
     _evaluation_records,
     _latest_complete_evaluation_summary,
-    _evaluation_set,
-    _run,
     _statistics,
     _tier_player_count_charts,
     build_dashboard,
@@ -23,43 +20,6 @@ from tools.chart_training_results import (
 
 
 class TrainingResultsChartTests(unittest.TestCase):
-    def test_current_and_legacy_run_modes_and_derived_metrics(self):
-        current = {"run": "evaluation_early"}
-        legacy = {
-            "run_type": "training",
-            "training_exploration_mode": "zero_epsilon",
-        }
-        counters = {
-            "move_action_count": "3",
-            "spent_action_count": "12",
-            "move_claim_conversions": "2",
-            "moves_creating_claimable_route": "4",
-            "sampled_training_decisions": "1024",
-            "total_training_decisions": "4096",
-        }
-
-        self.assertEqual(_run(current), "evaluation_early")
-        self.assertEqual(_evaluation_set(current), "early")
-        self.assertEqual(_run(legacy), "training_end_zero_epsilon")
-        self.assertEqual(_derived_ratio(counters, "move_action_count", "spent_action_count"), 0.25)
-        self.assertEqual(
-            _derived_ratio(
-                counters,
-                "move_claim_conversions",
-                "moves_creating_claimable_route",
-            ),
-            0.5,
-        )
-        self.assertEqual(
-            _derived_ratio(
-                counters,
-                "sampled_training_decisions",
-                "total_training_decisions",
-            ),
-            0.25,
-        )
-        self.assertIsNone(_derived_ratio({}, "move_action_count", "spent_action_count"))
-
     def test_incomplete_training_rows_do_not_count_as_learned_games(self):
         fields = (
             "game#",
@@ -844,6 +804,17 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertNotIn("Pointless Move workflows per game", chart)
             self.assertEqual(chart.count("data-evaluation-panel"), 1)
             self.assertIn('"move_action_count":30.0', chart)
+            self.assertIn('"spent_action_count":150.0', chart)
+            self.assertIn('"move_claim_conversions":3.0', chart)
+            self.assertIn('"moves_creating_claimable_route":6.0', chart)
+            self.assertIn(
+                "movementRatio(entry, 'move_action_count', 'spent_action_count')",
+                DASHBOARD_SCRIPT,
+            )
+            self.assertIn(
+                "movementRatio(entry,'move_claim_conversions','moves_creating_claimable_route')",
+                DASHBOARD_SCRIPT,
+            )
             self.assertIn('"pointless_move_workflows":6.0', chart)
             self.assertIn('"pointless_normal_move_workflows":3.0', chart)
             self.assertIn('"immediate_one_piece_q_undos":3.0', chart)

@@ -69,7 +69,8 @@ the ordinary verified partial checkpoint retains its absolute game cursor.
 
 No changes to engine rules, normal reward amounts, ordinary curriculum
 distribution, model architecture, fixed evaluation suite, or the original
-SAVE planner. The separate experiment tests can be run using
+SAVE planner. The experiment teacher tests are included in the standard complete test suite.
+They can also be run separately using
 `python -m unittest discover -s experiments/tests -v`.
 
 ### Human game teaching (opt-in)

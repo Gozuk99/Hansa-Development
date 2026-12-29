@@ -117,7 +117,6 @@ MOVE1_UTILIZATION_LOCAL_TARGET = -500
 CASE_A_FAMILY_RANK_WEIGHT = 1.00
 CASE_A_FAMILY_RANK_MARGIN = 1.0
 MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED = True
-MOVE_CONTINUATION_FAMILY_RANK_WEIGHT = CASE_A_FAMILY_RANK_WEIGHT
 MOVE_CONTINUATION_FAMILY_RANK_MARGIN = 1.0
 POINTLESS_ROUTE_CLAIM_PENALTY = -250
 ALL_MOVE_TURN_LOCAL_TARGET = -500
@@ -2674,13 +2673,6 @@ def pointless_movement_type(
         snapshot=snapshot,
         post_route_indices=post_route_indices,
     )
-
-
-def pointless_movement_penalty(origin_pieces, destination_posts, post_routes=None):
-    """Penalize exact or indistinguishable non-maritime movement."""
-    if pointless_movement_type(origin_pieces, destination_posts, post_routes) is None:
-        return 0.0
-    return float(POINTLESS_MOVEMENT_LOCAL_TARGET)
 
 
 def undo_initial_direct_placement_groups(game, semantic_groups, post_contexts):

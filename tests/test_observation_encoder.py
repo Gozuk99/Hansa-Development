@@ -30,7 +30,7 @@ from training.self_play import (
     clear_move_route_focus_after_claim,
     consecutive_move_penalty,
     update_move_route_focus,
-    pointless_movement_penalty,
+    pointless_movement_type,
     update_move_claim_combo,
 )
 
@@ -211,12 +211,11 @@ class ObservationEncoderTests(unittest.TestCase):
             post: route for route in cross_route.selected_map.routes for post in route.posts
         }
         self.assertEqual(
-            pointless_movement_penalty(exact_origins, [exact_origin], exact_post_routes),
-            -1000,
+            pointless_movement_type(exact_origins, [exact_origin], exact_post_routes),
+            "exact_restoration",
         )
-        self.assertEqual(
-            pointless_movement_penalty(cross_origins, [cross_destination], cross_post_routes),
-            0,
+        self.assertIsNone(
+            pointless_movement_type(cross_origins, [cross_destination], cross_post_routes)
         )
 
     def test_normal_move_snapshot_is_immutable_and_clears_on_completion(self):
@@ -278,13 +277,12 @@ class ObservationEncoderTests(unittest.TestCase):
             for candidate_route in game.selected_map.routes
             for post in candidate_route.posts
         }
-        self.assertEqual(
-            pointless_movement_penalty(
+        self.assertIsNone(
+            pointless_movement_type(
                 [(first, player, "square"), (second, player, "circle")],
                 [destination, first],
                 post_routes,
-            ),
-            0,
+            )
         )
         self.assertIsNone(game.normal_move_pre_board_snapshot)
         self.assertFalse(

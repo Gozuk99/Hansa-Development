@@ -1,12 +1,16 @@
 """Exercise the test runner with tiny independent suites, not Hansa training."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
+from tools import run_complete_tests as runner
 from tools.run_complete_tests import _ids, _stop_child
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/run_complete_tests.py"
@@ -205,6 +209,140 @@ class CompleteTestRunnerTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Targeted discovery differs", result.stderr)
+
+    def test_complete_discovery_includes_teacher_root_and_preserves_custom_scope(self):
+        primary, teachers, custom = (
+            unittest.TestSuite((unittest.FunctionTestCase(lambda: None),)) for _ in range(3)
+        )
+        teacher = unittest.FunctionTestCase(lambda: None)
+        next(iter(teachers)).id = Mock(return_value="test_search_teacher.Fixture.test_a")
+        teacher.id = Mock(return_value="test_human_teacher.Fixture.test_a")
+        teachers.addTest(teacher)
+        with patch.object(runner, "_discover", side_effect=(primary, teachers, custom)) as discover:
+            complete = runner._discover_complete(runner.ROOT / "tests")
+            self.assertEqual(list(complete), [primary, teachers])
+            other = runner._discover_complete(Path("other-tests"))
+            self.assertIs(other, custom)
+            self.assertEqual(
+                discover.call_args_list,
+                [
+                    call(runner.ROOT / "tests"),
+                    call(runner.TEACHER_DIRECTORY),
+                    call(Path("other-tests")),
+                ],
+            )
+
+    def test_complete_discovery_rejects_missing_teacher_module(self):
+        case = unittest.FunctionTestCase(lambda: None)
+        case.id = Mock(return_value="test_search_teacher.Fixture.test_a")
+        with patch.object(
+            runner, "_discover", side_effect=(unittest.TestSuite(), unittest.TestSuite((case,)))
+        ):
+            with self.assertRaisesRegex(ValueError, "missing required teacher tests"):
+                runner._discover_complete(runner.ROOT / "tests")
+
+    def test_targeted_child_runs_teacher_in_its_own_root_and_reports_failure(self):
+        class FailedTeacher(unittest.TestCase):
+            def runTest(self):
+                self.fail("teacher failure")
+
+        primary = unittest.FunctionTestCase(lambda: None)
+        teacher = FailedTeacher()
+        expected = [
+            "test_targeted_state_generator.Fixture.test_a",
+            "test_search_teacher.Fixture.test_a",
+        ]
+        primary.id = Mock(return_value=expected[0])
+        teacher.id = Mock(return_value=expected[1])
+        with (
+            patch.object(
+                runner,
+                "_discover",
+                side_effect=(unittest.TestSuite((primary,)), unittest.TestSuite((teacher,))),
+            ) as discover,
+            patch.object(
+                runner,
+                "TEACHER_SHARD",
+                frozenset((TARGET.removesuffix(".py"), "test_search_teacher")),
+            ),
+            patch.object(sys, "stdin", io.StringIO(json.dumps(expected))),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as log,
+        ):
+            code = runner._targeted_child(runner.ROOT / "tests")
+        self.assertEqual(code, 1)
+        self.assertIn("teacher failure", log.getvalue())
+        self.assertEqual(
+            json.loads(output.getvalue()), {"ids": expected, "count": 2, "ok": False, "skipped": 0}
+        )
+        self.assertEqual(
+            discover.call_args_list,
+            [
+                call(runner.ROOT / "tests", "test_targeted_state_generator.py"),
+                call(runner.TEACHER_DIRECTORY, "test_search_teacher.py"),
+            ],
+        )
+
+    def run_complete_fixture(self, broken_module=None, broken_source=FAILED, large=False):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "tools"
+            tools.mkdir()
+            script = tools / SCRIPT.name
+            script.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+            (root / "tests").mkdir()
+            teacher_directory = root / "experiments" / "tests"
+            teacher_directory.mkdir(parents=True)
+            modules = runner.GENERATOR_SHARD | runner.TEACHER_SHARD | {"test_other"}
+            for module in modules:
+                module_root = (
+                    teacher_directory if module in runner.TEACHER_MODULES else root / "tests"
+                )
+                content = broken_source if module == broken_module else FIXTURE
+                if large and module == TARGET.removesuffix(".py"):
+                    content = "import unittest\nclass ManyTests(unittest.TestCase):\n"
+                    content += "".join(
+                        f"    def test_large_receipt_case_{i:04}(self): pass\n" for i in range(1200)
+                    )
+                (module_root / f"{module}.py").write_text(content, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(script)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+
+    def test_complete_parallel_shards_run_every_id_once_including_large_receipt(self):
+        result = self.run_complete_fixture(large=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        modules = runner.GENERATOR_SHARD | runner.TEACHER_SHARD | {"test_other"}
+        count = 1200 + 2 * (len(modules) - 1)
+        self.assertIn(f"Complete test suite: {count} tests run, 0 skipped", result.stderr)
+        self.assertIn("two independent shards", result.stdout)
+        for module in modules - {TARGET.removesuffix(".py")}:
+            for method in ("test_a", "test_b"):
+                self.assertEqual(result.stderr.count(f"{method} ({module}.Fixture.{method})"), 1)
+        for i in range(1200):
+            method = f"test_large_receipt_case_{i:04}"
+            self.assertEqual(
+                result.stderr.count(f"{method} ({TARGET.removesuffix('.py')}.ManyTests.{method})"),
+                1,
+            )
+
+    def test_each_complete_parallel_shard_failure_propagates(self):
+        for module in (TARGET.removesuffix(".py"), "test_search_teacher", "test_other"):
+            with self.subTest(module=module):
+                result = self.run_complete_fixture(broken_module=module)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("synthetic failure", result.stderr)
+
+    def test_complete_parallel_child_missing_receipt_fails(self):
+        for module in (TARGET.removesuffix(".py"), "test_search_teacher"):
+            with self.subTest(module=module):
+                result = self.run_complete_fixture(broken_module=module, broken_source=EARLY_EXIT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Missing or invalid targeted test completion receipt", result.stderr)
 
     def test_cleanup_kills_child_if_termination_times_out(self):
         child = Mock()

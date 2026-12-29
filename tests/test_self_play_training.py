@@ -49,7 +49,6 @@ from training.self_play import (
     CASE_A_FAMILY_RANK_MARGIN,
     CASE_A_FAMILY_RANK_WEIGHT,
     MOVE_CONTINUATION_FAMILY_RANK_MARGIN,
-    MOVE_CONTINUATION_FAMILY_RANK_WEIGHT,
     POINTLESS_FINAL_PLACEMENT_RANK_MARGIN,
     POINTLESS_FINAL_PLACEMENT_RANK_WEIGHT,
     REPEATED_MOVE_LOCAL_TARGET,
@@ -60,6 +59,7 @@ from training.self_play import (
     MovementBehaviorMetrics,
     PointlessMoveAttributionAudit,
     POINTLESS_ROUTE_CLAIM_PENALTY,
+    POINTLESS_MOVEMENT_LOCAL_TARGET,
     NO_REPLACEMENT_ROUTE_PENALTY,
     PolicyTier,
     SelfPlayTrainer,
@@ -106,7 +106,6 @@ from training.self_play import (
     movement_efficiency_penalty,
     move_workflow_exploration_categories,
     normalized_rank_weights,
-    pointless_movement_penalty,
     pointless_movement_type,
     pointless_final_placement_action_groups,
     pointless_final_placement_lesson_eligible,
@@ -542,7 +541,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         first_origin = mock.Mock(owner=blue, owner_piece_shape="square")
         second_origin = mock.Mock(owner=None, owner_piece_shape=None)
         productive_destination = mock.Mock(owner=blue, owner_piece_shape="square")
-        partial_return_penalty = pointless_movement_penalty(
+        partial_return_type = pointless_movement_type(
             [
                 (first_origin, blue, "square"),
                 (second_origin, blue, "square"),
@@ -554,11 +553,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 productive_destination: productive_route,
             },
         )
-        self.assertEqual(partial_return_penalty, 0)
-        record_q_undo_workflow(metrics, partial_return_penalty, full)
+        self.assertIsNone(partial_return_type)
+        record_q_undo_workflow(metrics, 0, full)
         self.assertEqual(metrics.full_multi_piece_q_undos, 2)
 
     def test_q_undo_metrics_accept_exact_and_same_route_pointless_detection(self):
+        self.assertEqual(POINTLESS_MOVEMENT_LOCAL_TARGET, -1000)
         blue = object()
         route = mock.Mock(required_circles=0)
         origin = mock.Mock(owner=blue, owner_piece_shape="square")
@@ -569,21 +569,27 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
         metrics = MovementBehaviorMetrics()
 
-        exact_penalty = pointless_movement_penalty([(origin, blue, "square")], [origin])
-        record_q_undo_workflow(metrics, exact_penalty, selections)
-        same_route_penalty = pointless_movement_penalty(
+        self.assertEqual(
+            pointless_movement_type([(origin, blue, "square")], [origin]), "exact_restoration"
+        )
+        record_q_undo_workflow(metrics, POINTLESS_MOVEMENT_LOCAL_TARGET, selections)
+        same_route_type = pointless_movement_type(
             [(origin, blue, "square")],
             [equivalent],
             {origin: route, equivalent: route},
         )
-        record_q_undo_workflow(metrics, same_route_penalty, selections)
+        self.assertEqual(same_route_type, "equivalent_rearrangement")
+        record_q_undo_workflow(metrics, POINTLESS_MOVEMENT_LOCAL_TARGET, selections)
 
         self.assertEqual(metrics.immediate_one_piece_q_undos, 2)
 
     def test_immediate_exact_post_q_undo_keeps_normal_td_targets(self):
         owner = object()
         origin = mock.Mock(owner=owner, owner_piece_shape="square")
-        penalty = pointless_movement_penalty([(origin, owner, "square")], [origin])
+        self.assertEqual(
+            pointless_movement_type([(origin, owner, "square")], [origin]), "exact_restoration"
+        )
+        penalty = POINTLESS_MOVEMENT_LOCAL_TARGET
         selections = (
             MoveSelectionTelemetry("initial_pickup", False, 1),
             MoveSelectionTelemetry("final_placement", False, 1),
@@ -606,11 +612,15 @@ class SelfPlayTrainingTests(unittest.TestCase):
         route = mock.Mock(required_circles=0)
         origin = mock.Mock(owner=owner, owner_piece_shape="square")
         equivalent = mock.Mock(owner=owner, owner_piece_shape="square")
-        penalty = pointless_movement_penalty(
-            [(origin, owner, "square")],
-            [equivalent],
-            {origin: route, equivalent: route},
+        self.assertEqual(
+            pointless_movement_type(
+                [(origin, owner, "square")],
+                [equivalent],
+                {origin: route, equivalent: route},
+            ),
+            "equivalent_rearrangement",
         )
+        penalty = POINTLESS_MOVEMENT_LOCAL_TARGET
         for used_epsilon, rank in ((True, 8), (False, 1)):
             with self.subTest(used_epsilon=used_epsilon, rank=rank):
                 selections = (
@@ -1832,7 +1842,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
 
         self.assertEqual(MOVE_CONTINUATION_FAMILY_RANK_MARGIN, 1.0)
-        self.assertEqual(MOVE_CONTINUATION_FAMILY_RANK_WEIGHT, 1.0)
+        self.assertEqual(CASE_A_FAMILY_RANK_WEIGHT, 1.0)
         self.assertAlmostEqual(result.loss.item(), 3.0)
         self.assertTrue(torch.equal(result.loss, expected))
         self.assertEqual(result.sample_count, 1)
@@ -2756,55 +2766,55 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertFalse(_is_normal_move_in_progress(TurnPhase.ACTIONS, player))
         self.assertFalse(_is_normal_move_in_progress(TurnPhase.BONUS_MARKER_CHOICE, player))
 
-    def test_pointless_movement_penalty_requires_an_unchanged_board(self):
+    def test_pointless_movement_type_requires_an_unchanged_board(self):
         blue = object()
         green = object()
         first_post = mock.Mock(owner=blue, owner_piece_shape="square")
         second_post = mock.Mock(owner=blue, owner_piece_shape="square")
 
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square")],
                 [first_post],
             ),
-            -1000,
+            "exact_restoration",
         )
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, blue, "square")],
                 [second_post, first_post],
             ),
-            -1000,
+            "exact_restoration",
         )
         first_post.owner_piece_shape = "circle"
         second_post.owner_piece_shape = "square"
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, blue, "circle")],
                 [second_post, first_post],
             ),
-            0,
+            None,
         )
         first_post.owner = green
         first_post.owner_piece_shape = "square"
         second_post.owner = blue
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, green, "square")],
                 [second_post, first_post],
             ),
-            0,
+            None,
         )
         third_post = mock.Mock(owner=blue, owner_piece_shape="square")
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square")],
                 [third_post],
             ),
-            0,
+            None,
         )
 
-    def test_pointless_movement_penalty_treats_land_route_posts_as_equivalent(self):
+    def test_pointless_movement_type_treats_land_route_posts_as_equivalent(self):
         blue = object()
         land_route = mock.Mock(required_circles=0)
         other_route = mock.Mock(required_circles=0)
@@ -2823,36 +2833,28 @@ class SelfPlayTrainingTests(unittest.TestCase):
         }
 
         self.assertEqual(
-            pointless_movement_penalty(
-                [(land_origin, blue, "square")],
-                [land_destination],
-                post_routes,
-            ),
-            -1000,
-        )
-        self.assertEqual(
-            pointless_movement_penalty(
-                [(land_origin, blue, "square")],
-                [other_destination],
-                post_routes,
-            ),
-            0,
-        )
-        self.assertEqual(
-            pointless_movement_penalty(
-                [(maritime_origin, blue, "square")],
-                [maritime_destination],
-                post_routes,
-            ),
-            0,
-        )
-        self.assertEqual(
             pointless_movement_type(
                 [(land_origin, blue, "square")],
                 [land_destination],
                 post_routes,
             ),
             "equivalent_rearrangement",
+        )
+        self.assertEqual(
+            pointless_movement_type(
+                [(land_origin, blue, "square")],
+                [other_destination],
+                post_routes,
+            ),
+            None,
+        )
+        self.assertEqual(
+            pointless_movement_type(
+                [(maritime_origin, blue, "square")],
+                [maritime_destination],
+                post_routes,
+            ),
+            None,
         )
 
     def test_pointless_movement_type_distinguishes_exact_restoration(self):
@@ -2864,7 +2866,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             "exact_restoration",
         )
 
-    def test_route_equivalence_does_not_penalize_distinct_piece_swaps(self):
+    def test_route_equivalence_distinguishes_distinct_piece_swaps(self):
         blue = object()
         green = object()
         land_route = mock.Mock(required_circles=0)
@@ -2873,12 +2875,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         post_routes = {first_post: land_route, second_post: land_route}
 
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, blue, "circle")],
                 [first_post, second_post],
                 post_routes,
             ),
-            0,
+            None,
         )
 
         first_post.owner = green
@@ -2886,12 +2888,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         second_post.owner = blue
         second_post.owner_piece_shape = "square"
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, green, "square")],
                 [first_post, second_post],
                 post_routes,
             ),
-            0,
+            None,
         )
 
         first_post.owner = blue
@@ -2899,12 +2901,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         second_post.owner = blue
         second_post.owner_piece_shape = "circle"
         self.assertEqual(
-            pointless_movement_penalty(
+            pointless_movement_type(
                 [(first_post, blue, "square"), (second_post, blue, "circle")],
                 [first_post, second_post],
                 post_routes,
             ),
-            -1000,
+            "exact_restoration",
         )
 
     def test_pointless_final_placement_groups_find_exact_and_nonpointless_finishes(self):
@@ -6890,38 +6892,118 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(enabled_trajectory.pointless_move_attribution)
         self.assertEqual(disabled_trajectory.pointless_move_attribution, {})
 
-    def test_case_a_family_capture_does_not_change_seeded_action_selection(self):
-        captured_trainer = self.trainer(seed=100)
-        uncaptured_trainer = self.trainer(seed=100)
-        uncaptured_trainer.model.load_state_dict(captured_trainer.model.state_dict())
+    def _capture_move_fixture(self):
+        """Collect a real three-piece restoration and winning Claim via normal selection."""
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        player.perform_upgrade("Book")
+        game.round_number = 2
+        game.turn_number = 4
+        player.score = 19
+        route_slot, route = next(
+            (index, route)
+            for index, route in enumerate(game.selected_map.routes)
+            if len(route.posts) == 3 and not route.bonus_marker and not route.has_permanent_bm_type
+        )
+        office = route.cities[0].offices[0]
+        office.controller = player
+        office.owner_piece_shape = office.shape
+        office.color = player.color
+        if office.shape == "square":
+            player.general_stock_squares -= 1
+        else:
+            player.general_stock_circles -= 1
+        for post in route.posts:
+            post.claim(player, "square")
+            player.personal_supply_squares -= 1
+        validate_game(game)
 
-        captured = captured_trainer.collect_game(STATE)
+        # Give this route's legal clicks higher Q for the six Move interactions.
+        # Do not force indices: the real semantic selector and pickup scaffold
+        # choose the legal pickup order and placements. The last Q row claims.
+        move_scores = torch.zeros((1, ACTION_SPACE_SIZE))
+        for slot, (_, candidate, _) in enumerate(post_contexts_by_slot(game)):
+            if candidate is route:
+                for shape in PieceShape:
+                    move_scores[0, DEFAULT_ACTION_CODEC.encode(PostInteraction(slot, shape))] = 100
+        claim_index = DEFAULT_ACTION_CODEC.encode(RouteInteraction(route_slot, 0))
+        claim_scores = torch.zeros_like(move_scores)
+        claim_scores[0, claim_index] = 100
+        trainer = SelfPlayTrainer(
+            model=TinyDualHead(),
+            config=TrainingConfig(
+                max_actions=7,
+                disable_move_action=False,
+                tier_top_k=(1,) * 5,
+                tier_epsilons=(0.0,) * 5,
+                seed=124,
+            ),
+        )
+        with (
+            mock.patch("training.self_play.load_game", return_value=game),
+            mock.patch.object(
+                trainer,
+                "_model_outputs",
+                side_effect=[HansaNNOutput(move_scores, move_scores)] * 6
+                + [HansaNNOutput(claim_scores, claim_scores)],
+            ),
+        ):
+            result = trainer.collect_game(STATE)
+        self.assertTrue(result.completed)
+        self.assertEqual(len(result.action_trace), 7)
+        self.assertEqual(result.action_trace[-1], claim_index)
+        self.assertEqual(result.spent_action_count, 2)
+        self.assertEqual(result.move_action_count, 1)
+        self.assertEqual(result.pointless_normal_move_workflows, 1)
+        return result
+
+    def _assert_capture_gameplay_equal(self, captured, uncaptured):
+        self.assertEqual(captured.action_trace, uncaptured.action_trace)
+        self.assertEqual(captured.final_scores, uncaptured.final_scores)
+        self.assertEqual(captured.completion_reason, uncaptured.completion_reason)
+        self.assertEqual(captured.terminal_rewards, uncaptured.terminal_rewards)
+        self.assertEqual(captured.winner_indices, uncaptured.winner_indices)
+        self.assertEqual(
+            [
+                (decision.player_reward_deltas, decision.reward_to_go)
+                for decision in captured.decisions
+            ],
+            [
+                (decision.player_reward_deltas, decision.reward_to_go)
+                for decision in uncaptured.decisions
+            ],
+        )
+
+    def test_case_a_family_capture_does_not_change_seeded_action_selection(self):
+        captured = self._capture_move_fixture()
+        self.assertTrue(captured.decisions[1].case_a_pickup_action_groups)
+        self.assertTrue(captured.decisions[1].case_a_placement_action_groups)
+        self.assertTrue(captured.decisions[2].move_continuation_pickup_action_groups)
+        self.assertTrue(captured.decisions[2].move_continuation_placement_action_groups)
+
         with (
             mock.patch(
                 "training.self_play.case_a_move_action_families",
                 return_value=((), ()),
-            ),
+            ) as case_a,
             mock.patch(
                 "training.self_play.move_continuation_action_families",
                 return_value=((), ()),
-            ),
+            ) as continuation,
         ):
-            uncaptured = uncaptured_trainer.collect_game(STATE)
+            uncaptured = self._capture_move_fixture()
 
-        self.assertEqual(captured.action_trace, uncaptured.action_trace)
-        self.assertEqual(captured.final_scores, uncaptured.final_scores)
+        case_a.assert_called()
+        continuation.assert_called()
+        self.assertFalse(uncaptured.decisions[1].case_a_pickup_action_groups)
+        self.assertFalse(uncaptured.decisions[2].move_continuation_pickup_action_groups)
+        self._assert_capture_gameplay_equal(captured, uncaptured)
 
     def test_pointless_final_ranking_capture_does_not_change_seeded_action_selection(self):
-        config = replace(
-            self.trainer_config(seed=102),
-            disable_move_action=False,
-            max_actions=200,
-        )
-        captured_trainer = SelfPlayTrainer(config=config)
-        uncaptured_trainer = SelfPlayTrainer(config=config)
-        uncaptured_trainer.model.load_state_dict(captured_trainer.model.state_dict())
-
-        captured = captured_trainer.collect_game(STATE)
+        captured = self._capture_move_fixture()
+        self.assertEqual(captured.decisions[5].pointless_final_placement_type, "exact_restoration")
+        self.assertTrue(captured.decisions[5].pointless_final_nonpointless_action_groups)
         original_classifier = pointless_final_placement_action_groups
 
         def classify_without_capturing_alternatives(*args, **kwargs):
@@ -6931,12 +7013,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
         with mock.patch(
             "training.self_play.pointless_final_placement_action_groups",
             side_effect=classify_without_capturing_alternatives,
-        ):
-            uncaptured = uncaptured_trainer.collect_game(STATE)
+        ) as classifier:
+            uncaptured = self._capture_move_fixture()
 
-        self.assertEqual(captured.action_trace, uncaptured.action_trace)
-        self.assertEqual(captured.final_scores, uncaptured.final_scores)
-        self.assertEqual(captured.completion_reason, uncaptured.completion_reason)
+        classifier.assert_called_once()
+        self.assertFalse(uncaptured.decisions[5].pointless_final_nonpointless_action_groups)
+        self._assert_capture_gameplay_equal(captured, uncaptured)
 
     def test_move1_scaffold_preserves_seeded_trace_when_condition_never_fires(self):
         scaffolded_trainer = self.trainer(seed=101)

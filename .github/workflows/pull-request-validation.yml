@@ -87,4 +87,6 @@ jobs:
       - name: Run all tests
         env:
           SDL_VIDEODRIVER: dummy
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
         run: python tools/run_complete_tests.py

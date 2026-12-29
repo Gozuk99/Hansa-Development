@@ -41,6 +41,11 @@ class ResultsSchemaTests(unittest.TestCase):
                     interpret_results_row(row).run,
                     "training_fresh_zero_epsilon",
                 )
+        # Legacy rows without an explicit maturity default to End.
+        historical = interpret_results_row(
+            {"run_type": "training", "training_exploration_mode": "zero_epsilon"}
+        )
+        self.assertEqual(historical.run, "training_end_zero_epsilon")
 
     def test_legacy_timeout_and_decision_aliases(self):
         interpreted = interpret_results_row(
