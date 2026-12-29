@@ -1,6 +1,7 @@
 """A renamed or re-saved evaluation position is still held out."""
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,3 +62,23 @@ class PracticeOverlapTests(unittest.TestCase):
             game.set_interactive_errors(True)
             save_game(game, save)
             self.assertNotEqual(verified_holdout((directory,), pin_assets=True)[1], original)
+
+    def test_identical_suite_in_separate_worktree_does_not_change_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            duplicate = Path(temp) / "copied-suite"
+            shutil.copytree(_FIXED_SUITE, duplicate)
+            original_origins, original = verified_holdout((), pin_assets=True)
+            copied_origins, copied = verified_holdout((duplicate,), pin_assets=True)
+            self.assertEqual(copied_origins, original_origins)
+            self.assertEqual(copied, original)
+            entry = json.loads((duplicate / "manifest.json").read_text(encoding="utf-8"))[0]
+            metadata = duplicate / entry["metadata_file"]
+            with metadata.open("ab") as stream:
+                stream.write(b" ")
+            changed_origins, changed = verified_holdout((duplicate,), pin_assets=True)
+            self.assertEqual(changed_origins, original_origins)
+            self.assertNotEqual(changed, original)
+            # Still independently check duplicate directories, not merely their manifest.
+            (duplicate / entry["save_file"]).write_bytes(b"not a valid save")
+            with self.assertRaisesRegex(ValueError, "Cannot verify held-out suite"):
+                verified_holdout((duplicate,), pin_assets=True)

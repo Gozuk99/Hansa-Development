@@ -515,6 +515,7 @@ def summarize(path):
         "model_layout_version": record.get("model_layout_version", 1),
         "owner_input_version": record.get("owner_input_version", 1),
         "post_symmetry_version": record.get("post_symmetry_version", 0),
+        "hidden_width_version": record.get("hidden_width_version", 0),
         "action_selection_protocol": record.get("action_selection_protocol", "legacy"),
         "completion_reason": record["completion_reason"],
         "censored": record["completion_reason"] == "action_limit",
@@ -538,6 +539,7 @@ def summarize_archive(directory):
         "model_layout_version",
         "owner_input_version",
         "post_symmetry_version",
+        "hidden_width_version",
         "action_selection_protocol",
         "run",
         "map",
@@ -552,7 +554,10 @@ def summarize_archive(directory):
     for path in paths:
         try:
             row = summarize(path)
-            key = tuple(row[field] for field in fields)
+            key = tuple(
+                row.get(field, 0) if field == "hidden_width_version" else row[field]
+                for field in fields
+            )
             groups.setdefault(key, []).append(row)
         except (
             EOFError,

@@ -769,7 +769,7 @@ def _json_list(value: str | None):
 
 def _representation(row):
     """Missing columns are the historical scalar/native/legacy layout."""
-    return ":".join(
+    representation = ":".join(
         (str(row.get(key) or "").strip() or default)
         for key, default in (
             ("model_layout_version", "1"),
@@ -778,6 +778,7 @@ def _representation(row):
             ("action_selection_protocol", "legacy"),
         )
     )
+    return representation + (":wide" if str(row.get("hidden_width_version") or "0") == "1" else "")
 
 
 def _valid_run(row):

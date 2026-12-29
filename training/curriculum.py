@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import torch
 
 from ai.ai_model import MODEL_CHECKPOINT_FORMAT, MODEL_CHECKPOINT_VERSION
+from ai.hidden_width import NARROW, validate as validate_hidden_width
 from ai.observation_schema import (
     LEGACY_OBSERVATION_SCHEMA_V5_FINGERPRINT,
     LEGACY_OBSERVATION_SIZE_V5,
@@ -315,6 +316,7 @@ CSV_FIELDS = (
     "evaluation_suite_version",
     "model_layout_version",
     "owner_input_version",
+    "hidden_width_version",
     "post_symmetry_version",
     "action_selection_protocol",
     "generation_seconds",
@@ -688,6 +690,7 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
     training_owner_input = validate_owner_input(
         checkpoint, "Training checkpoint", require_weight=False
     )
+    training_hidden_width = validate_hidden_width(checkpoint, "Training checkpoint")
     curriculum_state = checkpoint.get("curriculum_state")
     if compare_playable:
         training_weights = checkpoint.get("state_dict")
@@ -705,6 +708,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         raise ValueError("Rolling backup contains an invalid model checkpoint version")
     if validate_owner_input(model, "Playable model", require_weight=False) != training_owner_input:
         raise ValueError("Completed backup has mismatched owner input encodings")
+    if validate_hidden_width(model, "Playable model") != training_hidden_width:
+        raise ValueError("Completed backup has mismatched hidden widths")
     if validate_post_symmetry(model, "Playable model") != training_post_symmetry:
         raise ValueError("Completed backup has mismatched post symmetry encodings")
     if model_layout_version(model, "Playable model") != training_layout:
@@ -1662,6 +1667,9 @@ class CurriculumRunner:
             "owner_input_version": getattr(
                 getattr(self.trainer, "model", None), "owner_input_version", SCALAR
             ),
+            "hidden_width_version": getattr(
+                getattr(self.trainer, "model", None), "hidden_width_version", NARROW
+            ),
             "post_symmetry_version": getattr(
                 getattr(self.trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
             ),
@@ -1730,6 +1738,9 @@ class CurriculumRunner:
                             )
                             migrated["owner_input_version"] = (
                                 existing.get("owner_input_version") or SCALAR
+                            )
+                            migrated["hidden_width_version"] = (
+                                existing.get("hidden_width_version") or NARROW
                             )
                             migrated["post_symmetry_version"] = (
                                 existing.get("post_symmetry_version") or NATIVE_POSTS

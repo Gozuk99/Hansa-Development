@@ -54,6 +54,7 @@ def save_evaluation_record(directory, start, trajectory, row):
         "model_layout_version": row.get("model_layout_version", 1),
         "owner_input_version": row.get("owner_input_version", 1),
         "post_symmetry_version": row.get("post_symmetry_version", 0),
+        "hidden_width_version": row.get("hidden_width_version", 0),
         "action_selection_protocol": row.get("action_selection_protocol", "legacy"),
         "state_seed": row["state_seed"],
         "action_seed": row["action_seed"],

@@ -797,3 +797,29 @@ canonical posts (1). This is an explicit experiment, not an automatic upgrade
 of historical or active models. Old weights are not generally invariant to the
 new representation, so initial predictions may change; verify isolated gameplay
 and training measurements before promotion. No additional reward is awarded.
+
+### Optional wider native owner model trial
+
+The wider model keeps the existing 9,831 expanded owner inputs and
+768-action Q and policy outputs. Its hidden widths are 6,144 / 3,072 /
+1,536 (86,366,208 trainable parameters), compared with the narrow model's
+2,048 / 1,024 / 1,024 (24,858,112 parameters). Widening retains original
+weight slices and warm Adam moments, with independent initialized hidden
+rows and zero connections back into the old units and both heads. Added
+connections may learn immediately; new moment slots start at zero under
+the same existing parameter step counters. Initial preservation does not
+establish greater playing strength, and memory/time costs are higher.
+
+Use the existing native expanded-owner completed backup, explicitly pin
+its batch number, and opt in with `--expanded-owner-input --wide-owner-input
+--wide-source-batch N`. The experiment creates a distinct
+`training_output/expanded_owner_wide` directory, copies the verified
+matching CSV, and leaves the source backup and native trial untouched. For
+a separate code worktree, `--wide-source-backups PATH` may point to the
+original repository's unlinked
+`expanded_owner_input/training_checkpoint.pth.run/backups` directory;
+the wide output is beside the source, and the original evaluation suite
+and human archives remain read-only. Native posts are mandatory. The
+experiment caps its lifetime at five batch numbers including interrupted
+batches; never silently widens an existing model or starts fresh.
+The normal command and older checkpoint loaders remain narrow by default.
