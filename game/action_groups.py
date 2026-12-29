@@ -12,6 +12,17 @@ ACTIONS_BY_INDEX = tuple(
 )
 
 
+ACTION_SELECTION_PROTOCOL = "exact-pickup-aliases-v1"
+
+
+class ExactPickupAliases(tuple):
+    """Two click labels for the very same physical pickup; not two native posts.
+
+    This transient marker distinguishes max-Q selection from ordinary post-group
+    means. The legal action indices, engine and serialized model are unchanged.
+    """
+
+
 SWAP_OFFICE_ACTIVATION_INDEX = DEFAULT_ACTION_CODEC.encode(
     BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["SwapOffice"])
 )
@@ -68,7 +79,7 @@ def ai_swap_office_indices(game, legal_indices):
 
 
 def action_phase_selection_groups(game, legal_indices, post_contexts=None):
-    """Collapse equivalent non-maritime post interactions for action selection."""
+    """Collapse equivalent non-maritime posts and exact maritime pickup labels."""
     post_contexts = post_contexts or post_contexts_by_slot(game)
     groups = {}
     for action_index in _action_indices(legal_indices):
@@ -81,7 +92,13 @@ def action_phase_selection_groups(game, legal_indices, post_contexts=None):
         if context is not None:
             route_index, route, post = context
             if route.required_circles > 0:
-                key = ("action", action_index)
+                # On an occupied own post the engine determines the actual
+                # piece shape. A different maritime post remains distinct.
+                key = (
+                    ("exact_pickup", action.post_slot)
+                    if post.owner is game.current_player
+                    else ("action", action_index)
+                )
             elif post.owner is None:
                 key = ("route_placement", route_index, action.shape)
             elif post.owner is game.current_player:
@@ -97,8 +114,34 @@ def action_phase_selection_groups(game, legal_indices, post_contexts=None):
         else:
             key = ("action", action_index)
         groups.setdefault(key, []).append(action_index)
-    grouped = tuple(tuple(group) for group in groups.values())
+    grouped = tuple(
+        ExactPickupAliases(group) if key[0] == "exact_pickup" and len(group) > 1 else tuple(group)
+        for key, group in groups.items()
+    )
     return grouped if any(len(group) > 1 for group in grouped) else None
+
+
+def displacement_selection_groups(game, legal_indices, post_contexts=None):
+    """Group only identical occupied-post fallback pickups, never placements."""
+    if game.turn_phase is not TurnPhase.DISPLACEMENT:
+        return None
+    post_contexts = post_contexts or post_contexts_by_slot(game)
+    groups = {}
+    for index in _action_indices(legal_indices):
+        action = ACTIONS_BY_INDEX[index]
+        if isinstance(action, PostInteraction) and action.post_slot < len(post_contexts):
+            post = post_contexts[action.post_slot][2]
+            if post.owner is game.displaced_player.player and post.is_owned():
+                # The supplied legal indices already proved fallback availability:
+                # an occupied displaced-player post is never a placement target.
+                groups.setdefault(("exact_pickup", action.post_slot), []).append(index)
+                continue
+        groups[("action", index)] = [index]
+    grouped = tuple(
+        ExactPickupAliases(group) if key[0] == "exact_pickup" and len(group) > 1 else tuple(group)
+        for key, group in groups.items()
+    )
+    return grouped if any(isinstance(group, ExactPickupAliases) for group in grouped) else None
 
 
 def move_workflow_exploration_categories(
@@ -164,6 +207,8 @@ def unmasked_action_groups(game, legal_indices):
     """Use evaluation's grouping without changing the supplied legal actions."""
     if game.turn_phase is TurnPhase.ACTIONS:
         groups = action_phase_selection_groups(game, legal_indices)
+    elif game.turn_phase is TurnPhase.DISPLACEMENT:
+        groups = displacement_selection_groups(game, legal_indices)
     elif game.turn_phase is TurnPhase.MOVE_PIECES or (
         game.turn_phase is TurnPhase.BONUS_MARKER_CHOICE
         and (game.waiting_for_bm_move3 or game.waiting_for_bm_move_any_2)
@@ -180,9 +225,23 @@ def unmasked_action_groups(game, legal_indices):
     return groups or tuple((index,) for index in legal_indices)
 
 
+def group_q_score(values, group):
+    """Keep the stronger preexisting Q for an exact alias, mean for ordinary groups."""
+    if isinstance(group, ExactPickupAliases):
+        return max(values[index] for index in group)
+    return sum(values[index] for index in group) / len(group)
+
+
 def group_mean_scores(values, groups):
-    """Use the mean Q value of the group's equivalent legal interactions."""
-    return tuple(sum(values[index] for index in group) / len(group) for group in groups)
+    """Semantic Q scores: ordinary means, exact physical pickup maxima."""
+    return tuple(group_q_score(values, group) for group in groups)
+
+
+def representative_action(group, values, rng=None):
+    """Execute one exact pickup using its highest-Q click; retain ordinary selection."""
+    if isinstance(group, ExactPickupAliases):
+        return max(group, key=lambda index: values[index])
+    return group[0] if rng is None or len(group) == 1 else group[rng.randrange(len(group))]
 
 
 def rank_group_positions(scores, count):

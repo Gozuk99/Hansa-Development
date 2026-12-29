@@ -9,7 +9,7 @@ or interpretation of NN outputs as win probabilities is performed.
 Example:
     result = search(board, evaluate, terminal_value=terminal_value,
                     leaf_value=leaf_value, simulations=16, max_seconds=2)
-    # result.candidates retains estimates and real visit counts for every root action.
+    # result.candidates retains estimates and real visit counts for every root choice (exact duplicate pickup clicks share one representative).
 
 Root actions receive one configurable virtual prior visit. Search anchors with
 the highest prior, then samples broadly without replacement until each candidate
@@ -26,6 +26,8 @@ from dataclasses import dataclass, replace
 import math
 import random
 import time
+
+from game.action_groups import ExactPickupAliases, group_q_score, representative_action
 
 
 @dataclass(frozen=True)
@@ -209,12 +211,16 @@ def _sample_action(scores, rng, groups=None):
         raise ValueError("Semantic groups must partition all legal actions")
     ordered = sorted(
         groups,
-        key=lambda group: sum(scores[action] for action in group) / len(group),
+        key=lambda group: group_q_score(scores, group),
         reverse=True,
     )
     # Include all alternatives, independent of scale and sign of raw Q.
     group = rng.choices(ordered, weights=[1 / math.sqrt(i + 1) for i in range(len(ordered))])[0]
-    return rng.choice(group)
+    return (
+        representative_action(group, scores)
+        if isinstance(group, ExactPickupAliases)
+        else rng.choice(group)
+    )
 
 
 def search(
@@ -315,6 +321,14 @@ def search(
         candidate for group in root_groups for candidate in group
     ) != sorted(legal):
         raise ValueError("Semantic groups must partition all legal actions")
+    # Exact duplicate click labels must not receive independent rollout visits
+    # or UCB tickets. Preserve all other native groups and the engine mask.
+    root_groups = tuple(
+        (representative_action(group, priors),) if isinstance(group, ExactPickupAliases) else group
+        for group in root_groups
+    )
+    representatives = {action for group in root_groups for action in group}
+    legal = tuple(action for action in legal if action in representatives)
     visits = dict.fromkeys(legal, 0)
     attempts = dict.fromkeys(legal, 0)
     totals = dict.fromkeys(legal, 0.0)
@@ -562,7 +576,7 @@ def search_hansa(
     """Use a caller-owned frozen HansaNN and the actual headless engine.
 
     Batches evaluations across independent clones (not across interacting
-    players of one clone), retaining every legal candidate and the full turn
+    players of one clone), retaining every distinct candidate and the full turn
     horizon. Set batch_size=1 for serial inference with the same per-rollout
     RNG scheme. The generic search() keeps its original sequential behavior.
     Floating-point kernels and finite wall-clock budgets can change results

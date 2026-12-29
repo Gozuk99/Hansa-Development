@@ -10,7 +10,7 @@ from pathlib import Path
 from pickle import UnpicklingError
 
 from ai.rank_weights import normalized_rank_weights
-from game.action_groups import group_mean_scores, rank_group_positions
+from game.action_groups import group_mean_scores, rank_group_positions, representative_action
 from game.action_schema import TILE_TYPES
 from game.game_info import Game
 from game.setup import MAX_PLAYERS, MIN_PLAYERS, SUPPORTED_MAPS
@@ -251,7 +251,7 @@ def choose_ranked_ai_action(
     *,
     groups: Sequence[tuple[int, ...]] | None = None,
 ) -> int:
-    """Rank equivalent legal choices by mean Q, then sample only within top K."""
+    """Rank semantic legal choices, then sample only within top K."""
     control = PlayerControl(control)
     if control.is_human:
         raise ValueError("Cannot choose an AI action for a Human player")
@@ -263,10 +263,11 @@ def choose_ranked_ai_action(
         return max(ranked_actions, key=lambda item: item[1])[0]
 
     choices = groups or tuple((index,) for index, _ in ranked_actions)
+    values = dict(ranked_actions)
     if len(choices) == 1:
         group = choices[0]
     else:
-        ranked = rank_group_positions(group_mean_scores(dict(ranked_actions), choices), top_k)
+        ranked = rank_group_positions(group_mean_scores(values, choices), top_k)
         position = rng.choices(ranked, weights=normalized_rank_weights(len(ranked)), k=1)[0]
         group = choices[position]
-    return group[0] if len(group) == 1 else group[rng.randrange(len(group))]
+    return representative_action(group, values, rng)

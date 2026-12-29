@@ -31,6 +31,7 @@ from ai.observation_schema import (
 from ai.slot_alignment import LEGACY_MODEL_LAYOUT_VERSION, model_layout_version
 from ai.owner_input import SCALAR, validate as validate_owner_input
 from ai.post_symmetry import NATIVE_POSTS, validate as validate_post_symmetry
+from game.action_groups import ACTION_SELECTION_PROTOCOL
 from game.persistence import save_game
 from tools.evaluation_suite import (
     ACTION_SEED_OFFSET,
@@ -315,6 +316,7 @@ CSV_FIELDS = (
     "model_layout_version",
     "owner_input_version",
     "post_symmetry_version",
+    "action_selection_protocol",
     "generation_seconds",
     "play_seconds",
     "learning_seconds",
@@ -1663,6 +1665,7 @@ class CurriculumRunner:
             "post_symmetry_version": getattr(
                 getattr(self.trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
             ),
+            "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
             "generation_seconds": _rounded_seconds(generation_seconds),
             "play_seconds": _rounded_seconds(trajectory.play_seconds),
             "learning_seconds": _rounded_seconds(learning_seconds),
@@ -1730,6 +1733,9 @@ class CurriculumRunner:
                             )
                             migrated["post_symmetry_version"] = (
                                 existing.get("post_symmetry_version") or NATIVE_POSTS
+                            )
+                            migrated["action_selection_protocol"] = (
+                                existing.get("action_selection_protocol") or "legacy"
                             )
                             migrated["run"] = interpreted.run
                             migrated["scenario"] = interpreted.scenario

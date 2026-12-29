@@ -18,7 +18,10 @@ from tools.audit_played_archive import verified_archive_examples
 from notation.exact_archive import history_key, read_exact_archive
 from notation.played_archive import read_played_archive
 from training.practice_positions import PRACTICE_ROOT
-from training.self_play import apply_full_income_square_green_city_policy
+from training.self_play import (
+    apply_full_income_square_green_city_policy,
+    semantic_group_q_value,
+)
 
 BATCH_SECONDS = 30.0
 MAX_GAMES = 3
@@ -166,7 +169,7 @@ def teach_batch(runner, *, root=PRACTICE_ROOT, max_seconds=BATCH_SECONDS):
                     with torch.inference_mode():
                         values = model.forward_q(features.unsqueeze(0).float())[0]
                         means = [
-                            float(values[list(group)].mean().item())
+                            float(semantic_group_q_value(values, group).item())
                             for group in example.legal_groups
                         ]
                     if not all(math.isfinite(score) for score in means):

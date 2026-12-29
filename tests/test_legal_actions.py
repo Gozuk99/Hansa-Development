@@ -1,10 +1,16 @@
 import unittest
+import pickle
 from copy import deepcopy
 from unittest import mock
 
 from game import action_legality
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_groups import SWAP_OFFICE_ACTIVATION_INDEX, ai_swap_office_indices
+from game.action_groups import (
+    ExactPickupAliases,
+    SWAP_OFFICE_ACTIVATION_INDEX,
+    ai_swap_office_indices,
+    unmasked_action_groups,
+)
 from game.action_schema import city_pair_catalogue
 from game.action_legality import _MovePlacementFeasibility, _can_finish_move_after_placement
 from game.game_actions import InvalidActionError, get_adjacent_routes, refresh_displacement_targets
@@ -297,6 +303,20 @@ class LegalActionTests(unittest.TestCase):
                     for action in actions
                     if isinstance(action, PostInteraction) and action.shape is PieceShape.MERCHANT
                 )
+                labels = tuple(
+                    DEFAULT_ACTION_CODEC.encode(PostInteraction(pickup.post_slot, shape))
+                    for shape in (PieceShape.TRADER, PieceShape.MERCHANT)
+                )
+                legal = tuple(DEFAULT_ACTION_CODEC.encode(action) for action in actions)
+                groups = unmasked_action_groups(game, legal)
+                self.assertCountEqual([index for group in groups for index in group], legal)
+                group = next(group for group in groups if labels[0] in group)
+                self.assertEqual(group, labels)
+                self.assertIsInstance(group, ExactPickupAliases)
+                copies = [deepcopy(game) for _ in labels]
+                for copy, label in zip(copies, labels, strict=True):
+                    copy.apply_ai_action(label)
+                self.assertEqual(pickle.dumps(copies[0]), pickle.dumps(copies[1]))
                 game.apply_structured_action(pickup)
                 self.assertEqual(victim.holding_pieces[0][0], "circle")
                 game.apply_structured_action(interaction(merchant_target, PieceShape.MERCHANT))
