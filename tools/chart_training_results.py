@@ -18,10 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from training.results_schema import interpret_results_row  # noqa: E402
+from ai.current_model import WIDE_RESULTS_PATH, verify_default_results  # noqa: E402
+from training.results_schema import (  # noqa: E402
+    EARNED_UPGRADE_ABILITIES,
+    interpret_results_row,
+    maturity_from_stage_name,
+)
 
-DEFAULT_INPUT = Path("training_output/curriculum/results.csv")
-DEFAULT_OUTPUT = Path("training_output/curriculum/results_chart.html")
+DEFAULT_INPUT = WIDE_RESULTS_PATH
+DEFAULT_OUTPUT = WIDE_RESULTS_PATH.with_name("results_chart.html")
 CHART_COLUMNS = (("latest_loss", "Latest training loss"),)
 COLORS = {"training": "#2563eb", "evaluation": "#f97316"}
 NORMAL_MOVE_CAPACITY_FIELDS = tuple(
@@ -767,6 +772,70 @@ def _json_list(value: str | None):
     return result if isinstance(result, list) else []
 
 
+def _record_earned_upgrade_row(counts, row, interpreted, tiers):
+    """Only known, completed games contribute; every observed seat counts (including zero)."""
+    run_type = interpreted.run_type
+    values = _json_list(row.get("earned_upgrades_by_seat"))
+    try:
+        player_count = int(row.get("player_count") or 0)
+    except (ValueError, TypeError):
+        player_count = 0
+    if not (
+        player_count in (3, 4, 5)
+        and len(values) == len(tiers) == player_count
+        and all(
+            isinstance(seat, list)
+            and len(seat) == len(EARNED_UPGRADE_ABILITIES)
+            and all(type(value) is int and value >= 0 for value in seat)
+            for seat in values
+        )
+        and all(type(tier) is int and 1 <= tier <= 5 for tier in tiers)
+    ):
+        counts["earned_upgrade_coverage"][run_type, "unknown"] += 1
+        return
+
+    counts["earned_upgrade_coverage"][run_type, "known"] += 1
+    if run_type == "training":
+        stage = interpreted.run.removeprefix("training_").removesuffix("_zero_epsilon")
+    elif interpreted.evaluation_set == "fresh":
+        stage = "fresh"
+    else:
+        scenario = interpreted.scenario.lower()
+        stage = (
+            maturity_from_stage_name(scenario)
+            if scenario.startswith(("fresh", "early", "mid", "late", "end", "near_"))
+            else "unknown"
+        )
+
+    groups = counts["earned_upgrade_groups"]
+    batch = _number(row.get("batch#"))
+    if batch is not None and batch >= 0 and batch.is_integer():
+        record = counts["earned_upgrade_batches"].setdefault(
+            (run_type, int(batch)),
+            {"player_games": 0, "totals": [0] * len(EARNED_UPGRADE_ABILITIES)},
+        )
+        record["player_games"] += player_count
+        for advances in values:
+            for ability, count in enumerate(advances):
+                record["totals"][ability] += count
+    for seat, (tier, advances) in enumerate(zip(tiers, values), 1):
+        for group, stage_label, label in (
+            ("overall", "all", "All players"),
+            ("stage", stage, stage.title()),
+            ("tier", "all", f"T{tier}"),
+            ("seat", "all", f"Seat {seat}"),
+            ("stage_tier", stage, f"T{tier}"),
+            ("stage_seat", stage, f"Seat {seat}"),
+        ):
+            record = groups.setdefault(
+                (run_type, group, stage_label, label),
+                {"player_games": 0, "totals": [0] * len(EARNED_UPGRADE_ABILITIES)},
+            )
+            record["player_games"] += 1
+            for ability, count in enumerate(advances):
+                record["totals"][ability] += count
+
+
 def _representation(row):
     """Missing columns are the historical scalar/native/legacy layout."""
     representation = ":".join(
@@ -853,6 +922,9 @@ def read_results(path: Path, max_points: int, representation="latest"):
         "current_fresh_evaluation_suite_version": 0,
         "training_movement_readiness_batches": {},
         "training_turn_batches": {},
+        "earned_upgrade_groups": {},
+        "earned_upgrade_coverage": Counter(),
+        "earned_upgrade_batches": {},
     }
     row_count = 0
     training_game_number = 0
@@ -906,6 +978,9 @@ def read_results(path: Path, max_points: int, representation="latest"):
             assigned_tiers = _json_list(row.get("tier_to_seat_assignments"))
             winner_tiers = _json_list(row.get("winner_tier"))
             final_scores = _json_list(row.get("final_player_scores"))
+            if completed:
+                _record_earned_upgrade_row(counts, row, interpreted, assigned_tiers)
+
             if run_type == "training":
                 batch = int(_number(row.get("batch#")) or 0)
                 map_num = row.get("map", "unknown") or "unknown"
@@ -1645,6 +1720,136 @@ def _representation_scope(counts):
     )
 
 
+def _earned_upgrade_batch_graph(counts, run_type):
+    records = sorted(
+        (batch, record)
+        for (kind, batch), record in counts.get("earned_upgrade_batches", {}).items()
+        if kind == run_type
+    )
+    if not records:
+        return ""
+    labels = (*EARNED_UPGRADE_ABILITIES, "all upgrades")
+    colors = ("#60a5fa", "#4ade80", "#eab308", "#c084fc", "#fb923c", "#f8fafc")
+    points = []
+    for batch, record in records:
+        averages = [value / record["player_games"] for value in record["totals"]]
+        points.append((batch, (*averages, sum(averages))))
+    maximum = max(1, math.ceil(max(values[-1] for _, values in points)))
+    start, end = points[0][0], points[-1][0]
+    width, height, left, right, top, bottom = 1000, 260, 55, 980, 18, 220
+    svg = []
+    for fraction in (0, 0.25, 0.5, 0.75, 1):
+        y = bottom - fraction * (bottom - top)
+        svg.append(
+            f'<line x1="{left}" x2="{right}" y1="{y}" y2="{y}" class="svg-grid"/>'
+            f'<text x="{left - 7}" y="{y + 4}" text-anchor="end">{fraction * maximum:.2f}</text>'
+        )
+    for index, (label, color) in enumerate(zip(labels, colors)):
+        coords = []
+        for batch, values in points:
+            x = left + (right - left) * (batch - start) / max(1, end - start)
+            y = bottom - (bottom - top) * values[index] / maximum
+            coords.append(f"{x:.2f},{y:.2f}")
+            svg.append(
+                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2" fill="{color}">'
+                f"<title>Batch {batch}: {label.title()} {values[index]:.2f}/player-game</title></circle>"
+            )
+        svg.append(
+            f'<polyline fill="none" stroke="{color}" stroke-width="1.5" '
+            f'points="{" ".join(coords)}"/>'
+        )
+    svg.append(f'<text x="{left}" y="242">Batch {start}</text>')
+    if end != start:
+        svg.append(f'<text x="{right}" y="242" text-anchor="end">Batch {end}</text>')
+    legend = " · ".join(
+        f'<span style="color:{color}">{label.title()}</span>'
+        for label, color in zip(labels, colors)
+    )
+    return (
+        "<h4>Measured upgrades per player-game by batch</h4>"
+        f'<p class="hint">{legend}</p><svg class="tier-svg" viewBox="0 0 {width} {height}" '
+        f'role="img">{"".join(svg)}</svg>'
+    )
+
+
+def _earned_upgrades_dashboard(counts):
+    """Separate actual training and evaluation advancements, with denominators and coverage."""
+    groups = counts.get("earned_upgrade_groups", {})
+    coverage = counts.get("earned_upgrade_coverage", {})
+    panels = []
+    stage_order = {
+        stage: index for index, stage in enumerate(("fresh", "early", "mid", "late", "end"))
+    }
+    headings = "".join(f"<th>{ability.title()}</th>" for ability in EARNED_UPGRADE_ABILITIES)
+    for run_type in ("training", "evaluation"):
+        known = coverage.get((run_type, "known"), 0)
+        unknown = coverage.get((run_type, "unknown"), 0)
+        if not known:
+            panels.append(
+                f"<h3>{run_type.title()}</h3><p>No measured completed games "
+                f"({unknown:,} historical/unknown).</p>"
+            )
+            continue
+        overall = groups[run_type, "overall", "all", "All players"]
+        maximum = max(1, *overall["totals"])
+        bars = "".join(
+            f'<tr><td>{ability.title()}</td><td><div class="bar" style="width:'
+            f'{100 * total / maximum:.3f}%"></div></td><td>{total:,}</td>'
+            f"<td>{total / overall['player_games']:.2f}</td></tr>"
+            for ability, total in zip(EARNED_UPGRADE_ABILITIES, overall["totals"])
+        )
+        sections = []
+        for group, title in (
+            ("stage", "By starting stage"),
+            ("tier", "By tier"),
+            ("seat", "By player seat"),
+            ("stage_tier", "By starting stage and tier"),
+            ("stage_seat", "By starting stage and player seat"),
+        ):
+            rows = []
+            keys = sorted(
+                (key for key in groups if key[:2] == (run_type, group)),
+                key=lambda key: (stage_order.get(key[2], 99), key[2], key[3]),
+            )
+            for key in keys:
+                _, _, stage, label = key
+                record = groups[key]
+                games = record["player_games"]
+                totals = record["totals"]
+                cells = "".join(f"<td>{n:,} / {n / games:.2f}</td>" for n in totals)
+                name = f"{stage.title()} · {label}" if group.startswith("stage_") else label
+                rows.append(
+                    f"<tr><td>{html.escape(name)}</td><td>{games:,}</td>"
+                    f"{cells}<td>{sum(totals):,} / {sum(totals) / games:.2f}</td></tr>"
+                )
+            sections.append(
+                f'<details class="diagnostic-section"><summary>{title}</summary>'
+                f'<div class="score-summary"><table><thead><tr><th>Group</th>'
+                f"<th>Player-games</th>{headings}<th>All upgrades</th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table></div></details>"
+            )
+        panels.append(
+            f"<h3>{run_type.title()}</h3>"
+            f"<p>Measured {known:,} completed games; {unknown:,} historical/unknown excluded. "
+            f"{overall['player_games']:,} player-games.</p>"
+            f"<table><thead><tr><th>Ability</th><th>Total graph</th><th>Total</th>"
+            f"<th>Average/player-game</th></tr></thead><tbody>{bars}</tbody></table>"
+            f"<p>Total independently earned upgrades: {sum(overall['totals']):,}. "
+            "Breakdowns below show total / average per player-game.</p>"
+            + _earned_upgrade_batch_graph(counts, run_type)
+            + "".join(sections)
+        )
+    return (
+        '<section class="card"><h2>Independently earned ability upgrades</h2>'
+        "<p>Actual track advances during play, including a 3→3 Actions step and "
+        "bonus-marker upgrades. Starting upgrades and forced lesson actions are excluded. "
+        "Zero means measured no advances; unknown historical games are not counted. "
+        "Stage is the starting board stage, not when the upgrade occurred.</p>"
+        + "".join(panels)
+        + "</section>"
+    )
+
+
 def build_dashboard(row_count, series, counts, source_path):
     charts = "".join(
         _chart(
@@ -1734,6 +1939,7 @@ border-radius:8px; background:#172033; }}
 {_tier_chart(counts["tier_games"], counts["tier_wins"])}
 {_tier_player_count_charts(counts)}
 {_training_turn_dashboard(counts)}
+{_earned_upgrades_dashboard(counts)}
 {_evaluation_dashboard(counts)}
 <section class="card optimization-heading"><h2>Optimization diagnostics</h2>
 <p>Raw loss remains available for optimization monitoring; gameplay and fixed evaluation
@@ -1744,7 +1950,7 @@ metrics above are the primary model-quality views.</p></section>
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="results CSV path")
+    parser.add_argument("--input", type=Path, help="Results CSV path (default: current wide model)")
     parser.add_argument("--output", type=Path, help="HTML output path (default: next to input CSV)")
     parser.add_argument(
         "--representation",
@@ -1765,6 +1971,11 @@ def main():
     args = parse_args()
     if args.max_points < 10:
         raise SystemExit("--max-points must be at least 10")
+    if args.input is None:
+        try:
+            args.input = verify_default_results(DEFAULT_INPUT)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
     if not args.input.is_file():
         raise SystemExit(f"Results file not found: {args.input}")
     row_count, series, counts = read_results(args.input, args.max_points, args.representation)

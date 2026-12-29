@@ -20,8 +20,11 @@ run, use the same focused command in the section below.
 python tools/run_curriculum_training.py
 ```
 
-- **Start:** If neither the training checkpoint nor results file exists, the
-  runner starts from `hansa_nn_model.pth` if present, or initializes a new model.
+- **Start:** The ordinary automatic-path command bootstraps the wider model
+  only from a verified completed native expanded-owner backup. With no source
+  backup, it stops instead of initializing fresh weights. See the default
+  wider model section below. An explicit custom checkpoint can still start a
+  separate historical experiment.
 - **Resume:** Run the same command with the same settings and output paths.
   Weights and optimizer state come from the completed `--checkpoint`, not
   `--playable-model`. For current checkpoints, an existing results CSV must
@@ -45,7 +48,7 @@ python tools/run_curriculum_training.py
 
 The default is one batch of five completed learning games, followed by fixed evaluation games that do not update the model. Use `--iterations` for completed learning games per batch and `--batch` for the number of batches. Use `--help` for other settings.
 
-The default run writes its checkpoint and `results.csv` under `training_output/curriculum/` and its playable model to `hansa_nn_model.pth`. It does not call Codex, OpenAI, or any external AI service.
+The default run writes its checkpoint in `training_output/expanded_owner_wide/` and its results and playable model in the adjacent `training_checkpoint.pth.run/` folder. It does not call Codex, OpenAI, or any external AI service.
 
 Progress is printed as each training and evaluation game finishes, followed by
 the latest loss and the locations of the playable model and results file.
@@ -71,8 +74,9 @@ To open the dashboard for the default run, run this from the repository root:
 python tools/chart_training_results.py --open
 ```
 
-Without path options it reads `training_output/curriculum/results.csv` and writes
-`training_output/curriculum/results_chart.html`; it does not start training or
+Without path options it reads the verified wider run’s
+`training_output/expanded_owner_wide/training_checkpoint.pth.run/results.csv`
+and writes `results_chart.html` alongside it; it does not start training or
 search for the newest run.
 
 For a separate run (including a version-6 model experiment), pass the exact
@@ -150,10 +154,10 @@ Making this copy does not change the desktop model. A separate curriculum run
 writes its playable model as learning groups finish, to
 `<checkpoint filename>.run/hansa_nn_model.pth` by default. This is not a
 best-model promotion decision. Desktop AI seats and
-Suggest Move use `hansa_nn_model.pth` in the project root, not the newest copy
-or a training checkpoint. Keep the current desktop model while testing. If
-you later choose a trusted playable export for desktop use, start a new game
-after installing it at that path; an open game keeps its loaded model.
+Suggest Move use the verified default wider playable, not the newest arbitrary
+copy or a training checkpoint. Keep the current desktop model while testing.
+For a trusted historical export, launch with explicit `--model PATH`;
+an open game keeps its loaded model.
 
 To review one finished evaluation game without loading the model or training,
 pass its recorded game file to:
@@ -603,14 +607,11 @@ old CSV away and verifying the matching weights, previous completed backup, and
 recorded starting-state hashes. The original partial weights are preserved.
 
 Other incomplete checkpoints, or mismatched recovery files, still require a
-verified completed backup. For the default run, with training stopped, copy
-`training_checkpoint.pth` to `training_output/curriculum/` and
-`hansa_nn_model.pth` to the repository root from the same verified completed
-backup. To keep the old log, also restore that backup's matching `results.csv`
-to `training_output/curriculum/`. To start a fresh log instead, leave the live
-`results.csv` absent and run the same command. The runner creates the CSV
-without resetting the completed checkpoint's weights or optimizer. The first
-switch to focused training still requires all three matching files.
+verified completed backup. For the default wide run, stop training and
+restore the matching checkpoint, CSV and playable model from the same verified
+wide backup to their original wide paths, preserving `trial_origin.json`.
+Do not restore legacy or narrow files to the wide directory. Historical
+explicit checkpoint paths retain their original recovery behavior.
 
 For custom output paths, keep the originals and copy all three files from the
 newest verified completed snapshot to new paths. Pass those paths as
@@ -734,12 +735,12 @@ rows without a layout use layout 1; the fixed evaluation boards are unchanged.
 Use a layout-aware runtime for new layout-2 checkpoints, not an older checkout
 that predates this metadata.
 
-### Optional expanded-owner input trial
+### Historical narrow expanded-owner input trial
 
-Run the usual upgrade curriculum with one extra flag:
+Explicitly select the historical native narrow trial:
 
 ```powershell
-python tools/run_curriculum_training.py --upgrade-demonstration --search-teaching --human-teaching --expanded-owner-input --iterations 500 --batch 100
+python tools/run_curriculum_training.py --upgrade-demonstration --search-teaching --human-teaching --narrow-owner-input --iterations 500 --batch 100
 ```
 
 The first launch creates `training_output/expanded_owner_input/` from the latest
@@ -748,7 +749,7 @@ It refuses a missing or damaged latest backup, rather than guessing or resetting
 the model. It copies the historical results, records source hashes and batch
 number in `trial_origin.json`, and leaves the canonical checkpoint, root playable
 model, results, and backups untouched. The same command resumes the isolated
-trial; remove the flag to resume the regular model. Trial results, model, logs
+trial; remove the flag to resume the production wider model. Trial results, model, logs
 and backups are inside `training_checkpoint.pth.run/`; no automatic promotion.
 The results column `owner_input_version` distinguishes scalar (1) from expanded (2).
 
@@ -780,7 +781,7 @@ damaged or wrong-representation source instead of falling back to the scalar
 model. It copies the results history, preserves every existing expanded model
 parameter and Adam moment, and records the verified source hashes in
 `trial_origin.json`. Neither the original scalar run nor the existing expanded
-trial is modified. Omit `--canonical-posts` to continue the existing expanded run.
+trial is modified. Use `--narrow-owner-input` instead of `--expanded-owner-input --canonical-posts` to continue the existing narrow expanded run.
 
 Only the model representation changes: the engine keeps its exact 4,869 raw
 features, physical post/action indices, legal masks, rewards, saves and HTN
@@ -798,7 +799,7 @@ of historical or active models. Old weights are not generally invariant to the
 new representation, so initial predictions may change; verify isolated gameplay
 and training measurements before promotion. No additional reward is awarded.
 
-### Optional wider native owner model trial
+### Default wider native owner model and historical trials
 
 The wider model keeps the existing 9,831 expanded owner inputs and
 768-action Q and policy outputs. Its hidden widths are 6,144 / 3,072 /
@@ -810,7 +811,28 @@ connections may learn immediately; new moment slots start at zero under
 the same existing parameter step counters. Initial preservation does not
 establish greater playing strength, and memory/time costs are higher.
 
-Use the existing native expanded-owner completed backup, explicitly pin
+The ordinary automatic-path CLI now resumes the wide model in place:
+
+```powershell
+python tools/run_curriculum_training.py --upgrade-demonstration --search-teaching --human-teaching --iterations 500 --batch 100
+```
+
+The existing `--expanded-owner-input` flag uses the same production wide model
+when no historical trial flag is supplied. The original receipt, wide weights,
+Adam state, CSV, counters and output paths remain intact. No trial lifetime cap
+applies to ordinary production commands. Other standard automatic curricula use
+the same wide path; a checkpoint with an incompatible curriculum profile fails
+with the required mode rather than selecting narrow weights. Explicit custom
+`--checkpoint` paths remain historical/separate paths. If the wide directory
+is missing, bootstrap only from the newest verified completed native expanded
+backup. If the directory is partial, invalid, or no source backup exists, stop
+and restore the verified artifacts; no silent fresh model or root model fallback.
+Desktop games, current charts, and model comparisons use the verified wide
+playable/results by default. A fresh install can play all-human; use explicit
+`--model` or `--current-model` for historical checkpoints, and `--input` for
+historical charts.
+
+For a separately pinned experiment, use the existing native expanded-owner completed backup, explicitly pin
 its batch number, and opt in with `--expanded-owner-input --wide-owner-input
 --wide-source-batch N`. The experiment creates a distinct
 `training_output/expanded_owner_wide` directory, copies the verified
@@ -822,4 +844,21 @@ the wide output is beside the source, and the original evaluation suite
 and human archives remain read-only. Native posts are mandatory. The
 experiment caps its lifetime at five batch numbers including interrupted
 batches; never silently widens an existing model or starts fresh.
-The normal command and older checkpoint loaders remain narrow by default.
+Existing explicit trial commands remain limited. Use `--narrow-owner-input
+--upgrade-demonstration` to explicitly resume the historical native narrow
+trial; older loaders and explicit model comparisons retain their original schemas.
+
+### Independently earned ability upgrades
+
+Completed-game CSV rows record `earned_upgrades_by_seat` as an array ordered
+by player seat, each containing five counts in Actions, Bank, Book, Privilege,
+Keys order. These are positive track-index advances actually executed during
+the game, including bonus-marker upgrades and duplicate displayed Actions/Keys
+steps. Generated starting tracks, scripted demonstrations (including filler),
+and forced practice first actions are not counted. A maxed track does not count.
+Missing telemetry on old or unfinished rows remains blank (unknown), never zero.
+
+The HTML results chart reports measured totals, per-player-game averages,
+per-batch trends, and starting-stage, tier and seat breakdowns separately for
+training and fixed evaluations. This is observational only: rewards, masks,
+selection, training losses, and checkpoint/model schemas are unchanged.

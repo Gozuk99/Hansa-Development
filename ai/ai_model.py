@@ -8,6 +8,7 @@ import warnings
 import torch
 import torch.nn as nn
 
+from ai.current_model import WIDE_PLAYABLE_PATH
 from ai.hidden_width import (
     NARROW,
     WIDE,
@@ -96,8 +97,14 @@ class HansaNN(nn.Module):
         self.migrated_policy_head = False
         self.migrated_shared_layer = False
 
-        if model_file and Path(model_file).is_file():
-            self.load_model(model_file)
+        if model_file:
+            path = Path(model_file)
+            if path.is_file():
+                self.load_model(model_file)
+            elif path.resolve() == WIDE_PLAYABLE_PATH.resolve():
+                raise ValueError(
+                    f"Missing current wide model: {path}. Restore the verified playable model."
+                )
         self.eval()
 
     def _configure_owner_input(self, version):
@@ -306,6 +313,14 @@ class HansaNN(nn.Module):
             and checkpoint.get("model_checkpoint_format") != MODEL_CHECKPOINT_FORMAT
         ):
             raise ValueError(f"Model checkpoint {model_file} has an incompatible model format")
+        if (
+            isinstance(model_file, (str, Path))
+            and Path(model_file).resolve() == WIDE_PLAYABLE_PATH.resolve()
+        ):
+            if validate_hidden_width(checkpoint, "Current playable model") != WIDE:
+                raise ValueError(
+                    "Current playable path must contain the wider model; restore the verified wide checkpoint."
+                )
         self._load_checkpoint_state(checkpoint, f"Model checkpoint {model_file}")
 
     def save_model(self, model_file=SHARED_MODEL_FILE) -> Path:

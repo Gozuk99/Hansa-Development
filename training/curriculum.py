@@ -232,6 +232,7 @@ CSV_FIELDS = (
     "upgrade_demonstration_compared_samples",
     "upgrade_demonstration_loss",
     "upgrade_demonstration_rankings",
+    "earned_upgrades_by_seat",
     "move_action_count",
     "spent_action_count",
     "pointless_move_workflows",
@@ -676,7 +677,9 @@ def _verify_playable_weights(training_weights, training_observation, model):
             raise ValueError(f"Completed backup has mismatched playable model weights: {name}")
 
 
-def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=False):
+def _validate_backup_artifacts(
+    checkpoint_path, model_path, *, compare_playable=False, expected_hidden_width=None
+):
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     if (
         not isinstance(checkpoint, dict)
@@ -691,6 +694,8 @@ def _validate_backup_artifacts(checkpoint_path, model_path, *, compare_playable=
         checkpoint, "Training checkpoint", require_weight=False
     )
     training_hidden_width = validate_hidden_width(checkpoint, "Training checkpoint")
+    if expected_hidden_width is not None and training_hidden_width != expected_hidden_width:
+        raise ValueError("Training checkpoint does not use the required hidden width")
     curriculum_state = checkpoint.get("curriculum_state")
     if compare_playable:
         training_weights = checkpoint.get("state_dict")
@@ -1445,6 +1450,12 @@ class CurriculumRunner:
                 else None
             ),
             "upgrade_demonstration_rankings": demonstration_rankings,
+            "earned_upgrades_by_seat": (
+                json.dumps(trajectory.earned_upgrades_by_seat, separators=(",", ":"))
+                if trajectory.completed
+                and getattr(trajectory, "earned_upgrades_by_seat", None) is not None
+                else None
+            ),
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),

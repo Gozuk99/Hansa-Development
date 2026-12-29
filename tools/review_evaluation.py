@@ -845,7 +845,9 @@ def main(argv=None):
         help="Review an interaction-limit failure directory without loading a model",
     )
     parser.add_argument("--top", type=int, default=0, help="Show N legal next choices")
-    parser.add_argument("--model", type=Path, default=ROOT / "hansa_nn_model.pth")
+    parser.add_argument(
+        "--model", type=Path, help="Explicit model (default: verified wide playable)"
+    )
     args = parser.parse_args(argv)
     if args.top < 0:
         parser.error("--top must be nonnegative")
@@ -873,11 +875,20 @@ def main(argv=None):
     game = review(args.record, step=args.step)
     if args.top and not game.game_end:
         from ai.ai_model import HansaNN
+        from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable
 
-        if not args.model.is_file():
-            parser.error(f"Missing model: {args.model}")
-        print(f"Next choices for seat {game.active_player + 1} using {args.model}:")
-        for group, score in suggestions(game, HansaNN(model_file=args.model), args.top):
+        try:
+            model_path = (
+                args.model
+                if args.model is not None
+                else verify_default_playable(WIDE_PLAYABLE_PATH)
+            )
+            model = HansaNN()
+            model.load_model(model_path)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        print(f"Next choices for seat {game.active_player + 1} using {model_path}:")
+        for group, score in suggestions(game, model, args.top):
             print(f"  Q {score:.3f}: {describe_choice(game, group[0])}")
 
 

@@ -25,7 +25,7 @@ def main(argv=()) -> int:
                 model = GameConfiguration._load_ai_model()
                 print(
                     f"Selected AI model: {ai_model_path()} "
-                    f"(owner {model.owner_input_version}, posts {model.post_symmetry_version})"
+                    f"(owner {model.owner_input_version}, posts {model.post_symmetry_version}, width {model.hidden_width_version})"
                 )
                 del model
             except ValueError as error:

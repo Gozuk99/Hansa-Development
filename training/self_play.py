@@ -97,6 +97,7 @@ from map_data.constants import (
     UPGRADE_MAX_VALUES,
 )
 from training.tou_schedule import pause_training, paused_seconds
+from training.results_schema import EARNED_UPGRADE_ABILITIES
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -646,6 +647,7 @@ class CompletedTrajectory:
     britannia_rules_version: int = 0
     green_city_tribute_rules_version: int = 0
     use_emperors_favour: bool | None = None
+    earned_upgrades_by_seat: tuple[tuple[int, ...], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -2256,6 +2258,18 @@ def _upgrade_demonstration_track(player, ability):
         "privilege": PRIVILEGE_COLORS,
     }[ability]
     return values.index(getattr(player, ability))
+
+
+def _earned_upgrade_tracks(player):
+    return tuple(
+        _upgrade_demonstration_track(player, ability) for ability in EARNED_UPGRADE_ABILITIES
+    )
+
+
+def _record_earned_upgrades(counts, before, player):
+    """Record actual independently selected track advances, not starting levels or reward."""
+    for index, (old, new) in enumerate(zip(before, _earned_upgrade_tracks(player))):
+        counts[index] += max(0, new - old)
 
 
 def _training_priority_value(decision):
@@ -4270,6 +4284,7 @@ class SelfPlayTrainer:
         britannia_rules_version=0,
         green_city_tribute_rules_version=0,
         use_emperors_favour=None,
+        earned_upgrades_by_seat=None,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -4395,6 +4410,7 @@ class SelfPlayTrainer:
             britannia_rules_version=britannia_rules_version,
             green_city_tribute_rules_version=green_city_tribute_rules_version,
             use_emperors_favour=use_emperors_favour,
+            earned_upgrades_by_seat=earned_upgrades_by_seat if completed else None,
         )
         if completed:
             self.progress.completed_games += 1
@@ -4683,6 +4699,7 @@ class SelfPlayTrainer:
             and map2_practice_first_action is None
         )
         action_trace = []
+        earned_upgrades = [[0] * len(EARNED_UPGRADE_ABILITIES) for _ in game.players]
         game_end_trigger_player = None
         pending_disruption = None
         rewarded_defensive_routes = set()
@@ -5548,7 +5565,21 @@ class SelfPlayTrainer:
                         and observation.observer_index not in opening_upgrades
                         else None
                     )
+                    independent_choice = (
+                        scripted_step is None
+                        and not forced_opening
+                        and not (saved_practice and action_number == 1)
+                    )
+                    upgrade_tracks_before = (
+                        _earned_upgrade_tracks(acting_player) if independent_choice else None
+                    )
                     game._apply_prevalidated_ai_action(action_index, mask)
+                    if upgrade_tracks_before is not None:
+                        _record_earned_upgrades(
+                            earned_upgrades[observation.observer_index],
+                            upgrade_tracks_before,
+                            acting_player,
+                        )
                     if upgrade_attempt is not None and opening_upgrade_succeeded(
                         upgrade_attempt, acting_player
                     ):
@@ -6324,6 +6355,7 @@ class SelfPlayTrainer:
             britannia_rules_version=game.britannia_rules_version,
             green_city_tribute_rules_version=game.green_city_tribute_rules_version,
             use_emperors_favour=game.use_emperors_favour,
+            earned_upgrades_by_seat=tuple(tuple(counts) for counts in earned_upgrades),
         )
 
         if credited_opening_upgrades:

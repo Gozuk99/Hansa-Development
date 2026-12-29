@@ -30,11 +30,20 @@ def report(result, top, model_path):
         f"seat {result.seat(game.current_player_index)}"
     )
     if top:
-        if not model_path.is_file():
-            raise HTNError(f"Missing model: {model_path}")
         from ai.ai_model import HansaNN
+        from ai.current_model import WIDE_PLAYABLE_PATH, verify_default_playable
 
-        for group, score in suggestions(game, HansaNN(model_file=model_path), top):
+        try:
+            model_path = (
+                model_path
+                if model_path is not None
+                else verify_default_playable(WIDE_PLAYABLE_PATH)
+            )
+            model = HansaNN()
+            model.load_model(model_path)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise HTNError(str(error)) from error
+        for group, score in suggestions(game, model, top):
             print(f"  Q {score:.3f}: {choice_label(result, group[0])}")
 
 
@@ -136,7 +145,7 @@ def main(argv=None):
             report_board_only(record, through_turn=args.through_turn)
         else:
             result = replay(record, through_turn=args.through_turn, missions=missions)
-            report(result, args.top, args.model or ROOT / "hansa_nn_model.pth")
+            report(result, args.top, args.model)
     except (HTNError, OSError, UnicodeError, json.JSONDecodeError) as error:
         parser.exit(1, f"HTN import stopped: {error}\n")
     return 0
