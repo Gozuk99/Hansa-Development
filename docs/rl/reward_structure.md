@@ -250,8 +250,15 @@ discount is `gamma = 0.99`, stored in the training configuration and checkpoint.
 
 After normal reward-to-go is calculated, small Move-efficiency penalties are
 added only to the offending grouped workflow's target. Explicitly flagged hard
-movement mistakes instead replace that workflow's calculated target. Neither
-kind enters the player's chronological reward stream, so earlier productive
+movement mistakes instead replace that workflow's calculated target. A paid
+Move completed during an all-Move turn is the narrow exception: if a later
+realized useful claim consumes the exact retained completed route, its sole
+all-Move `-500` target becomes a workflow-local additive `-500` adjustment.
+The verified credit is preserved, not awarded anew, and can convert the
+penalty only once per workflow. Other independent hard targets, including
+Move1 and repeated-Move targets, remain hard; unrelated, abandoned, displaced,
+unchanged, and unproductive Moves cannot qualify. Sampling priority stays
+unchanged. Neither kind enters the player's chronological reward stream, so earlier productive
 non-Move decisions keep their score and terminal credit. Normal Move still uses
 the narrower Move-to-claim terminal-credit rule above.
 
