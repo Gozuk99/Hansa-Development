@@ -40,6 +40,7 @@ from training.self_play import (
     legal_normal_move_pickup_post_slots,
     semantic_group_q_value,
     training_move_scaffold_action_families,
+    training_action_mask,
 )
 
 BATCH_SECONDS = 180.0
@@ -223,12 +224,19 @@ def _scaffold_state(board, state, capacity, placed):
     )
 
 
-def _policy_state(board, state, full_income_square_green_city):
+def _policy_state(board, state, full_income_square_green_city, *, restrict_fresh_opening=False):
     """Filter only model choices; retain the engine mask and observation."""
-    if not full_income_square_green_city:
+    opening = (
+        restrict_fresh_opening and board.round_number == 1 and board.turn_phase is TurnPhase.ACTIONS
+    )
+    if not full_income_square_green_city and not opening:
         return state
     mask = torch.tensor(state.mask, dtype=torch.bool)
-    if apply_full_income_square_green_city_policy(board, mask):
+    if opening:
+        mask = training_action_mask(
+            board, disable_move_action=False, base_mask=mask, restrict_fresh_opening=True
+        )
+    if full_income_square_green_city and apply_full_income_square_green_city_policy(board, mask):
         return None  # normal training declines a merchant-only green office
     return replace(state, legal=tuple(a for a in state.legal if bool(mask[a])))
 
@@ -246,6 +254,8 @@ def _rollouts(
     full_income_square_green_city=False,
     next_turn=False,
     first_turn_outcomes=None,
+    claimed_routes=None,
+    restrict_fresh_opening=False,
 ):
     """Paired independent worlds, batching simultaneous inference requests.
 
@@ -279,7 +289,12 @@ def _rollouts(
             board, rng, action, count, capacity, placed = jobs[index]
             if perf_counter() >= deadline or count >= max_interactions:
                 continue
-            state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+            state = _policy_state(
+                board,
+                adapter.decision(board),
+                full_income_square_green_city,
+                restrict_fresh_opening=restrict_fresh_opening,
+            )
             if state is None:
                 continue  # no selected action may target a forced decline
             state = _scaffold_state(board, state, capacity, placed)
@@ -293,12 +308,32 @@ def _rollouts(
                 if isinstance(decoded, PostInteraction):
                     placed |= post_contexts_by_slot(board)[decoded.post_slot][2].owner is None
             jobs[index][4:] = capacity, placed
+            paid_claim = None
+            if (
+                claimed_routes is not None
+                and board.active_player == root
+                and board.turn_phase is TurnPhase.ACTIONS
+            ):
+                decoded = DEFAULT_ACTION_CODEC.decode(action)
+                if isinstance(decoded, RouteInteraction) and board.selected_map.routes[
+                    decoded.route_slot
+                ].is_controlled_by(board.players[root]):
+                    paid_claim = decoded.route_slot
             adapter.apply(board, action, state)
+            if paid_claim is not None and not board.selected_map.routes[
+                paid_claim
+            ].is_controlled_by(board.players[root]):
+                claimed_routes[index].add(paid_claim)
             jobs[index][3] += 1
             interactions += 1
             if reached_boundary(index, board):
                 continue
-            state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+            state = _policy_state(
+                board,
+                adapter.decision(board),
+                full_income_square_green_city,
+                restrict_fresh_opening=restrict_fresh_opening,
+            )
             while state is None:
                 if perf_counter() >= deadline or jobs[index][3] >= max_interactions:
                     break
@@ -308,7 +343,12 @@ def _rollouts(
                 interactions += 1
                 if reached_boundary(index, board):
                     break
-                state = _policy_state(board, adapter.decision(board), full_income_square_green_city)
+                state = _policy_state(
+                    board,
+                    adapter.decision(board),
+                    full_income_square_green_city,
+                    restrict_fresh_opening=restrict_fresh_opening,
+                )
             if (
                 state is None
                 or outcomes[index] is not None
@@ -580,7 +620,9 @@ def generated_position(index, seed, *, deadline=None, reserved_origins=()):
     raise StateGenerationError("Search position generation exhausted or timed out")
 
 
-def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
+def teach_batch(
+    runner, positions, *, max_seconds=BATCH_SECONDS, final_placement_pool=None, setup_pool=None
+):
     """Gather a bounded independent lesson set, then apply a single update."""
     started = perf_counter()
     deadline = started + max_seconds
@@ -588,9 +630,31 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
     statuses = Counter()
     preferences = []
     kinds = Counter()
+    final_placements = ()
+    if final_placement_pool is not None:
+        final_placements = final_placement_pool.drain()[
+            : min(40, max(1, positions // 5), positions)
+        ]
+    placement_slots = {
+        index * 5: witness
+        for index, witness in enumerate(final_placements)
+        if index * 5 < positions
+    }
+    setup_witnesses = ()
+    if setup_pool is not None:
+        setup_witnesses = setup_pool.drain()[: min(20, positions // 10)]
+    setup_slots = {
+        index * 10 + 2: witness
+        for index, witness in enumerate(setup_witnesses)
+        if index * 10 + 2 < positions
+    }
+    # Reserved original tradeoff work is selected only among generated slots.
+    generated_slots = tuple(
+        i for i in range(positions) if i not in placement_slots and i not in setup_slots
+    )
     tradeoff_slots = set(
         random.Random(runner.config.seed + runner.batch_number * 100_003).sample(
-            range(positions), int(positions * TRADEOFF_FRACTION)
+            generated_slots, min(len(generated_slots), int(positions * TRADEOFF_FRACTION))
         )
     )
     interactions = comparisons = attempted = lifted = 0
@@ -616,6 +680,50 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
             seed = (runner.config.seed + 1) * 1_000_000_007 + runner.batch_number * 100_003 + index
             attempted += 1
             position_deadline = min(gather_deadline, perf_counter() + POSITION_SECONDS)
+            if index in placement_slots:
+                from experiments.targeted_search_teacher import find_final_placement_preference
+
+                try:
+                    result = find_final_placement_preference(
+                        placement_slots[index],
+                        model,
+                        seed=seed,
+                        max_seconds=position_deadline - perf_counter(),
+                        full_income_square_green_city=runner.trainer.config.full_income_square_green_city,
+                    )
+                except Exception as error:
+                    statuses["placement_search_failed"] += 1
+                    runner._report(f"Final placement search skipped position: {error}")
+                    continue
+                statuses[result.status] += 1
+                interactions += result.interactions
+                comparisons += result.comparisons
+                if result.status == "accepted" and result.preference is not None:
+                    preferences.append(result.preference)
+                    kinds[result.kind or "final_placement"] += 1
+                continue
+            if index in setup_slots:
+                from experiments.setup_search_teacher import find_setup_preference
+
+                try:
+                    result = find_setup_preference(
+                        setup_slots[index],
+                        model,
+                        seed=seed,
+                        max_seconds=position_deadline - perf_counter(),
+                        full_income_square_green_city=runner.trainer.config.full_income_square_green_city,
+                    )
+                except Exception as error:
+                    statuses["setup_search_failed"] += 1
+                    runner._report(f"Verified setup search skipped position: {error}")
+                    continue
+                statuses[result.status] += 1
+                interactions += result.interactions
+                comparisons += result.comparisons
+                if result.status == "accepted" and result.preference is not None:
+                    preferences.append(result.preference)
+                    kinds[result.kind or "verified_setup"] += 1
+                continue
             try:
                 board = generated_position(
                     slot,
@@ -726,6 +834,24 @@ def teach_batch(runner, positions, *, max_seconds=BATCH_SECONDS):
         "accepted": len(preferences),
         "accepted_types": dict(sorted(kinds.items())),
         "tradeoff_slots": len(tradeoff_slots),
+        **(
+            {
+                "final_placement_captured": len(final_placements),
+                "final_placement_slots": len(placement_slots),
+                "final_placement_capture_errors_total": final_placement_pool.capture_errors,
+            }
+            if final_placement_pool is not None
+            else {}
+        ),
+        **(
+            {
+                "setup_captured": len(setup_witnesses),
+                "setup_slots": len(setup_slots),
+                "setup_capture_errors_total": setup_pool.capture_errors,
+            }
+            if setup_pool is not None
+            else {}
+        ),
         "interactions": interactions,
         "confirmation_pairs": comparisons,
         "preference_loss": loss,
