@@ -90,8 +90,6 @@ from training.self_play import (
     reset_defensive_route_rewards,
     finalize_all_move_turn,
     grant_movement_workflow_terminal_credit,
-    preserve_verified_retained_move_credit,
-    _training_priority_value,
     extra_action_marker_reward,
     income_efficiency_penalty,
     independently_clip_and_combine_q_gradients,
@@ -4149,7 +4147,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[1:5]))
         self.assertEqual([d.reward_to_go for d in result.decisions[1:5]], [148.5] * 4)
 
-    def test_retained_useful_move_keeps_all_move_penalty_without_erasing_credit(self):
+    def test_retained_move_credit_does_not_override_all_move_turn_hard_target(self):
         game = self._retained_move_credit_game()
         player = game.players[0]
         for post in game.selected_map.routes[0].posts[:2]:
@@ -4169,17 +4167,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(all(d.receives_terminal_credit for d in result.decisions[:4]))
         self.assertFalse(any(d.receives_terminal_credit for d in result.decisions[4:8]))
         self.assertEqual(
-            [d.reward_to_go for d in result.decisions[:8]],
-            [2074.0] * 4 + [ALL_MOVE_TURN_LOCAL_TARGET] * 4,
-        )
-        self.assertEqual(
-            [d.local_training_target for d in result.decisions[:8]],
-            [None] * 4 + [ALL_MOVE_TURN_LOCAL_TARGET] * 4,
-        )
-        self.assertEqual([d.local_training_adjustment for d in result.decisions[:4]], [-500.0] * 4)
-        self.assertTrue(all(d.retained_all_move_turn_penalty_applied for d in result.decisions[:4]))
-        self.assertFalse(
-            any(d.retained_all_move_turn_penalty_applied for d in result.decisions[4:8])
+            [d.reward_to_go for d in result.decisions[:8]], [ALL_MOVE_TURN_LOCAL_TARGET] * 8
         )
         self.assertEqual(result.move_claim_conversions, 0)
 
@@ -7543,75 +7531,6 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         self.assertEqual(decisions[0].local_training_target, -1500)
         self.assertEqual(decisions[1].local_training_target, ALL_MOVE_TURN_LOCAL_TARGET)
-
-    def test_retained_useful_credit_preserves_penalty_sampling_and_is_idempotent(self):
-        decisions = [
-            training_decision(
-                1, 0, (0,), 25, movement_workflow_id=7, receives_terminal_credit=False
-            ),
-            training_decision(
-                2, 0, (0,), 0, movement_workflow_id=7, receives_terminal_credit=False
-            ),
-            training_decision(
-                3, 0, (0,), 0, movement_workflow_id=8, receives_terminal_credit=False
-            ),
-        ]
-        add_movement_workflow_adjustment(decisions, 7, -200)
-        apply_all_move_turn_target(decisions, (7, 8), spent_actions=2)
-        # Not merely the existence of a local target: verified credit must first be granted.
-        self.assertFalse(preserve_verified_retained_move_credit(decisions, 7))
-        grant_movement_workflow_terminal_credit(decisions, 7)
-        self.assertTrue(preserve_verified_retained_move_credit(decisions, 7))
-        grant_movement_workflow_terminal_credit(decisions, 7)
-        self.assertFalse(preserve_verified_retained_move_credit(decisions, 7))
-        self.assertEqual([d.local_training_adjustment for d in decisions[:2]], [-700, -700])
-        self.assertEqual([_training_priority_value(d) for d in decisions[:2]], [500, 500])
-        final = assign_training_targets(decisions, (5000,), gamma=0.99)
-        self.assertEqual([d.reward_to_go for d in final], [4300, 4300, -500])
-        # No additional immediate reward or credit for the unrelated workflow.
-        self.assertEqual([d.immediate_reward for d in final], [25, 0, 0])
-        self.assertFalse(final[2].receives_terminal_credit)
-
-    def test_retained_useful_credit_preserves_independent_hard_targets(self):
-        for other_target, before in ((-1500, True), (-500, True), (-200, True), (-500, False)):
-            with self.subTest(other_target=other_target, before=before):
-                decisions = [
-                    training_decision(1, 0, (0,), 0, movement_workflow_id=7),
-                    training_decision(2, 0, (0,), 0, movement_workflow_id=7),
-                    training_decision(3, 0, (0,), 0, movement_workflow_id=8),
-                ]
-                if before:
-                    mark_movement_workflow_target(decisions, 7, other_target)
-                apply_all_move_turn_target(decisions, (7, 8), spent_actions=2)
-                if not before:
-                    mark_movement_workflow_target(decisions, 7, other_target)
-                grant_movement_workflow_terminal_credit(decisions, 7)
-                self.assertFalse(preserve_verified_retained_move_credit(decisions, 7))
-                self.assertEqual(
-                    [d.local_training_target for d in decisions[:2]],
-                    [min(-500, other_target)] * 2,
-                )
-
-    def test_retained_useful_credit_does_not_clear_move1_penalty(self):
-        for before in (True, False):
-            with self.subTest(before=before):
-                decisions = [
-                    training_decision(1, 0, (0,), 0, movement_workflow_id=7),
-                    training_decision(2, 0, (0,), 0, movement_workflow_id=7),
-                    training_decision(3, 0, (0,), 0, movement_workflow_id=8),
-                ]
-                if before:
-                    set_single_piece_move_utilization_target(
-                        decisions, 7, MOVE1_UTILIZATION_LOCAL_TARGET, target_role="initial_pickup"
-                    )
-                apply_all_move_turn_target(decisions, (7, 8), spent_actions=2)
-                if not before:
-                    set_single_piece_move_utilization_target(
-                        decisions, 7, MOVE1_UTILIZATION_LOCAL_TARGET, target_role="initial_pickup"
-                    )
-                grant_movement_workflow_terminal_credit(decisions, 7)
-                self.assertFalse(preserve_verified_retained_move_credit(decisions, 7))
-                self.assertEqual([d.local_training_target for d in decisions[:2]], [-500, -500])
 
     def test_final_all_move_turn_targets_are_applied_before_trajectory_completion(self):
         trainer = self.trainer()

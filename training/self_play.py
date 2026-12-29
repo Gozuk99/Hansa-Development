@@ -496,8 +496,6 @@ class TrainingDecision:
     upgrade_demonstration_alternative_groups: tuple[tuple[int, ...], ...] = ()
     scripted_filler: bool = False
     upgrade_demonstration_ranking: UpgradeDemonstrationRanking | None = None
-    all_move_turn_only_hard_target: bool = False
-    retained_all_move_turn_penalty_applied: bool = False
 
 
 @dataclass(frozen=True)
@@ -2259,13 +2257,10 @@ def _training_priority_value(decision):
     """Preserve reward/local-mistake priority after local additive adjustments."""
     if decision.local_training_target is not None:
         return abs(decision.local_training_target)
-    if decision.retained_all_move_turn_penalty_applied:
-        # Keep the same sampling priority as the previously hard-targeted Move.
-        return abs(ALL_MOVE_TURN_LOCAL_TARGET)
     return abs(decision.immediate_reward + decision.local_training_adjustment)
 
 
-def mark_movement_workflow_target(decisions, workflow_id, target, *, all_move_turn=False):
+def mark_movement_workflow_target(decisions, workflow_id, target):
     """Give one completed movement workflow a local target without changing prior play."""
     if workflow_id is None:
         raise ValueError("A local movement target requires a workflow ID")
@@ -2276,17 +2271,7 @@ def mark_movement_workflow_target(decisions, workflow_id, target, *, all_move_tu
             local_target = float(target)
             if decision.local_training_target is not None:
                 local_target = min(local_target, decision.local_training_target)
-            decisions[index] = replace(
-                decision,
-                local_training_target=local_target,
-                # Numeric equality is not provenance: both Move1 utilization
-                # and all-Move turns can independently set -500.
-                all_move_turn_only_hard_target=(
-                    all_move_turn
-                    and decision.local_training_target is None
-                    and decision.move1_utilization_penalty_role is None
-                ),
-            )
+            decisions[index] = replace(decision, local_training_target=local_target)
             found = True
         elif found:
             break
@@ -2335,14 +2320,11 @@ def set_single_piece_move_utilization_target(
     decision = decisions[target_index]
     target = float(target)
     if decision.local_training_target is not None and decision.local_training_target <= target:
-        if decision.all_move_turn_only_hard_target:
-            decisions[target_index] = replace(decision, all_move_turn_only_hard_target=False)
         return
     decisions[target_index] = replace(
         decision,
         local_training_target=target,
         move1_utilization_penalty_role=target_role,
-        all_move_turn_only_hard_target=False,
     )
 
 
@@ -2375,45 +2357,6 @@ def grant_movement_workflow_terminal_credit(decisions, workflow_id):
         raise ValueError(f"Movement workflow {workflow_id} has no recorded decisions")
 
 
-def preserve_verified_retained_move_credit(decisions, workflow_id):
-    """Keep a sole all-Move penalty additive after verified retained claim credit.
-
-    Only the retained useful-claim path calls this after restoring terminal
-    credit. Independent hard targets win precedence for the whole workflow.
-    Consuming provenance makes duplicate grants idempotent.
-    """
-    if workflow_id is None:
-        raise ValueError("Retained movement credit requires a workflow ID")
-    indices = []
-    for index in range(len(decisions) - 1, -1, -1):
-        decision = decisions[index]
-        if decision.movement_workflow_id == workflow_id:
-            indices.append(index)
-        elif indices:
-            break
-    if not indices or any(
-        not decisions[index].all_move_turn_only_hard_target
-        or decisions[index].local_training_target != ALL_MOVE_TURN_LOCAL_TARGET
-        or not decisions[index].receives_terminal_credit
-        or decisions[index].move1_utilization_penalty_role is not None
-        or decisions[index].retained_all_move_turn_penalty_applied
-        for index in indices
-    ):
-        return False
-    for index in indices:
-        decision = decisions[index]
-        decisions[index] = replace(
-            decision,
-            local_training_target=None,
-            local_training_adjustment=(
-                decision.local_training_adjustment + ALL_MOVE_TURN_LOCAL_TARGET
-            ),
-            all_move_turn_only_hard_target=False,
-            retained_all_move_turn_penalty_applied=True,
-        )
-    return True
-
-
 def credited_movement_workflows(
     workflow_destinations, completed_routes, claimed_route, claimed_shapes
 ):
@@ -2434,9 +2377,7 @@ def apply_all_move_turn_target(decisions, workflow_ids, spent_actions):
     if spent_actions < 2 or len(workflow_ids) != spent_actions:
         return False
     for workflow_id in workflow_ids:
-        mark_movement_workflow_target(
-            decisions, workflow_id, ALL_MOVE_TURN_LOCAL_TARGET, all_move_turn=True
-        )
+        mark_movement_workflow_target(decisions, workflow_id, ALL_MOVE_TURN_LOCAL_TARGET)
     return True
 
 
@@ -6156,8 +6097,6 @@ class SelfPlayTrainer:
                             credited += (retained_claim_workflow,)
                         for workflow_id in credited:
                             grant_movement_workflow_terminal_credit(decisions, workflow_id)
-                            if workflow_id == retained_claim_workflow:
-                                preserve_verified_retained_move_credit(decisions, workflow_id)
                         pending_terminal_move_workflows.clear()
                         pending_terminal_completed_routes.clear()
                 if permanent_move_completed:
