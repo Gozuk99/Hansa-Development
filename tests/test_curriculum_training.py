@@ -1324,6 +1324,56 @@ class CurriculumTrainingTests(unittest.TestCase):
                 2,
             )
 
+    def test_prepared_opening_choices_are_persisted_separately(self):
+        from training.prepared_opening import PreparedOpeningGoal
+        from game.action_codec import DEFAULT_ACTION_CODEC
+        from game.structured_actions import RouteInteraction
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = self.runner(root)
+            trajectory = completed_trajectory()
+            action = DEFAULT_ACTION_CODEC.encode(RouteInteraction(0, 0))
+            goal = PreparedOpeningGoal(0, 0, action, "BonusMarker")
+            trajectory.decisions = (
+                SimpleNamespace(
+                    prepared_opening_first_choice=True,
+                    prepared_opening_forced_claim=True,
+                    prepared_opening_designated_claim=True,
+                    acting_player_index=0,
+                    action_index=action,
+                    legal_action_mask={action: True},
+                    model_rank=8,
+                ),
+            )
+            descriptor = StateDescriptor(
+                VALIDATION_STATE,
+                None,
+                1,
+                3,
+                1,
+                "fresh+prepared_opening_forced",
+                prepared_opening_goals=(goal,),
+                prepared_opening_force=True,
+            )
+            row = runner._trajectory_row(
+                trajectory, descriptor, runner.config.stages[0], "training", 0, None, 1
+            )
+            runner._append_csv((row,))
+            with (root / "results.csv").open(newline="", encoding="utf-8") as source:
+                saved = next(csv.DictReader(source))
+            self.assertEqual(saved["run"], "training_fresh")
+            self.assertIn("prepared_opening_forced", saved["scenario"])
+            first = json.loads(saved["prepared_opening_choices"])[0]
+            self.assertTrue(first["forced"])
+            self.assertTrue(first["beneficial_designated_claim"])
+            self.assertEqual(first["rank"], 8)
+            trajectory.completed = False
+            row = runner._trajectory_row(
+                trajectory, descriptor, runner.config.stages[0], "training_timeout", 0, None, 2
+            )
+            self.assertIsNone(row["prepared_opening_choices"])
+
     def test_earned_upgrade_counts_are_persisted_only_for_completed_trajectories(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
