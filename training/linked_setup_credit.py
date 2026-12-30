@@ -17,7 +17,9 @@ from game.structured_actions import (
 from game.turn_state import TurnPhase
 
 CAP = 25.0  # Existing flat defensive-route scale; not another game reward.
-REWARD_ATTRIBUTION_PROTOCOL = "immediate-linked-setup-v2+early-development-v1"
+REWARD_ATTRIBUTION_PROTOCOL = (
+    "immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1"
+)
 LEGACY_REWARD_ATTRIBUTION_PROTOCOL = "legacy-reward-to-go"
 
 

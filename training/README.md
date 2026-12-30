@@ -780,12 +780,18 @@ movement, displacement, upgrades, income and other paid actions retain the
 normal marker-use rules.
 
 Current training checkpoints and new result/archive rows identify
-`reward_attribution_protocol=immediate-linked-setup-v2+early-development-v1`.
-Early non-final Actions, Bank, Book and Privilege track advances earn an extra
-150 while the highest VP is at most 10, at least half of the draw supply remains,
-and fewer than half of the city completion limit is reached. Keys, final upgrades,
-office scores, and ordinary winner rewards are unchanged. The earlier
-`immediate-linked-setup-v1` and `immediate-linked-setup-v2` rows retain their original attribution labels. Missing historical
+`reward_attribution_protocol=immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1`.
+Each genuine Actions, Bank, Book and Privilege advance earns +25 for its
+released piece. Non-final advances also earn a future-use reward, scaled by
+the closest public game-ending condition before the action. Including the
+piece, the first Actions advance receives 600 at the opening, 550 halfway,
+and 25 at the end; other non-final advances receive 450, 400, and 25.
+The reward changes linearly between those milestones. A paid route claim that
+actually acquires an ordinary Move3 receives up to +50, linearly scaled by the remaining fraction.
+Future-use credit stops when the game-ending action is resolved. Keys, real
+VP, office, ordinary marker and terminal rewards are unchanged. Prior rows
+labeled `immediate-linked-setup-v1`, `immediate-linked-setup-v2` or
+`immediate-linked-setup-v2+early-development-v1` retain their original labels. Missing historical
 values are labeled `legacy-reward-to-go` in reporting. Historical rows remain
 unchanged apart from metadata/header migration; their old four-part chart keys
 remain valid. The runner resumes existing checkpoints with model weights, Adam
@@ -794,6 +800,18 @@ new reward rule on subsequent completed games. Linked-pool count and total
 appear on new training rows only. Results can be compared as separate reward
 cohorts; the small cloud pilot established attribution correctness, not
 superior playing strength.
+
+The Q return loss uses SmoothL1 with beta 1000 (previously 1). A return error
+below 1000 now changes the gradient in proportion to the error; larger errors
+still have a bounded gradient. Actual reward targets and Q predictions remain in
+their original units. Ordinary returns, verified demonstration returns and
+the reported trajectory Q loss use the same formula. Ranking and shadow-policy
+losses, optimizer settings and checkpoint dimensions are unchanged. The loss
+values before and after this change are not directly comparable. Resuming an
+older checkpoint clears only the incompatible rolling promotion-loss window;
+already comparable windows are retained on subsequent resumes. Model weights,
+optimizer state, counters and historical results remain unchanged. Improvement
+in playing strength must be measured separately.
 
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than

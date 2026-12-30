@@ -29,6 +29,7 @@ from training.curriculum import (
     CurriculumRunError,
     CurriculumStage,
     PromotionCriteria,
+    Q_RETURN_LOSS_PROTOCOL,
     StateDescriptor,
     ZERO_EPSILON_EXPLORATION_MODE,
     _format_game_numbers,
@@ -1569,7 +1570,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertEqual(
                 current["reward_attribution_protocol"],
-                "immediate-linked-setup-v2+early-development-v1",
+                "immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1",
             )
             runner._append_csv((current,))
             with path.open(newline="", encoding="utf-8") as stream:
@@ -1582,7 +1583,7 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(rows[1]["linked_setup_credit_total"], "75")
             self.assertEqual(
                 rows[2]["reward_attribution_protocol"],
-                "immediate-linked-setup-v2+early-development-v1",
+                "immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1",
             )
             self.assertEqual(rows[2]["linked_setup_claim_count"], "2")
             self.assertEqual(float(rows[2]["linked_setup_credit_total"]), 50.0)
@@ -2579,6 +2580,7 @@ class CurriculumTrainingTests(unittest.TestCase):
                 "batch_number": 27,
                 "game_number": 99,
                 "rolling_losses": [10.0, 9.0],
+                "q_return_loss_protocol": Q_RETURN_LOSS_PROTOCOL,
             }
             model = trainer.model
             optimizer = trainer.optimizer
@@ -2592,6 +2594,48 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(resumed.batch_number, 27)
             self.assertEqual(resumed.game_number, 99)
             self.assertEqual(resumed.rolling_losses, [10.0, 9.0])
+
+    def test_q_loss_migration_resets_only_incomparable_rolling_losses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = FakeTrainer()
+            trainer.optimizer = object()
+            trainer.progress.completed_games = 12_345
+            trainer.progress.training_updates = 6_789
+            first = self.runner(root, trainer)
+            old_state = {
+                **first._curriculum_state(),
+                "batch_number": 27,
+                "game_number": 99,
+                "rolling_losses": [800.0, 900.0],
+            }
+            old_state.pop("q_return_loss_protocol")
+            rng = trainer.rng.getstate()
+            model, optimizer, progress = (
+                trainer.model,
+                trainer.optimizer,
+                deepcopy(trainer.progress),
+            )
+            for legacy_state in (old_state, {**old_state, "q_return_loss_protocol": "beta1"}):
+                trainer.curriculum_state = legacy_state
+                migrated = self.runner(root, trainer)
+                self.assertEqual(migrated.rolling_losses, [])
+                self.assertEqual(trainer.curriculum_state["rolling_losses"], [800.0, 900.0])
+                self.assertEqual((migrated.batch_number, migrated.game_number), (27, 99))
+                self.assertIs(trainer.model, model)
+                self.assertIs(trainer.optimizer, optimizer)
+                self.assertEqual(trainer.progress, progress)
+                self.assertEqual(trainer.rng.getstate(), rng)
+
+            # The next completed checkpoint uses the new protocol, so a later
+            # restart keeps its comparable loss window instead of clearing it.
+            migrated.rolling_losses = [300.0, 250.0]
+            trainer.curriculum_state = migrated._curriculum_state()
+            self.assertEqual(
+                trainer.curriculum_state["q_return_loss_protocol"], Q_RETURN_LOSS_PROTOCOL
+            )
+            resumed = self.runner(root, trainer)
+            self.assertEqual(resumed.rolling_losses, [300.0, 250.0])
 
     def test_near_end_action_limit_upgrade_accepts_existing_checkpoint(self):
         with tempfile.TemporaryDirectory() as directory:

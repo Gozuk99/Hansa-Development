@@ -69,11 +69,13 @@ class Map3EqualPlaceExceptionTests(unittest.TestCase):
                 moved, result = self.collect(
                     game, (pickup, extra, extra_circle, place, extra, extra_circle, claim)
                 )
-                self.assertEqual(result.decisions[-1].immediate_reward, 800)
+                # Terminal Actions upgrade: actual VP + claim + released piece,
+                # plus the unchanged +250 genuine maritime Move combo.
+                self.assertEqual(result.decisions[-1].immediate_reward, 100 + 50 + 25 + 250)
                 self.assertEqual(moved.projected_scores(), (30, 0, 0, 0))
                 if book == 4:
                     placed, direct = self.collect(game, (place, claim))
-                    self.assertEqual(direct.decisions[-1].immediate_reward, 550)
+                    self.assertEqual(direct.decisions[-1].immediate_reward, 100 + 50 + 25)
                     self.assertEqual(placed.projected_scores(), moved.projected_scores())
 
     def test_regional_permission_is_not_an_equal_cost_place(self):

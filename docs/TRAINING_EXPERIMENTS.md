@@ -441,9 +441,11 @@ an independent holdout.
 
 ## Compare an opening-upgrade experiment
 
-Normal training already gives +250 for an intermediate step on most upgrade
-tracks and +400 for the first Actions upgrade. It does not need this experiment
-to learn upgrades. To see what the current model already prefers, run:
+Normal training already rewards actual upgrade advances, including a
+game-progress-scaled future-use reward for non-final Actions, Bank, Book and
+Privilege advances. See [reward structure](rl/reward_structure.md).
+It does not need this experiment to learn upgrades. To see what the current
+model already prefers, run:
 
 ```powershell
 python tools/review_opening_upgrades.py --model hansa_nn_model.pth --map 2 --players 4 --seed 124

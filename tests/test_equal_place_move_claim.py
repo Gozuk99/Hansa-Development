@@ -13,6 +13,10 @@ from training.prepared_opening import _set_first_turn
 
 
 class EqualPlaceMoveClaimTests(unittest.TestCase):
+    # +50 normal claim, +25 actual piece, future use fades at opponent VP19.
+    LATE_UPGRADE_CLAIM = 50 + 25 + 750 / 20
+    FRESH_UPGRADE_CLAIM = 50 + 450
+    WINNING_UPGRADE_CLAIM = 100 + 50 + 25
     CASES = (
         (1, 0, 31, 6, 3),
         (2, 21, 11, 5, 5),
@@ -101,8 +105,8 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
                     move = self.collect(
                         game, (donor[0], donor[1], target[-1], donor[1], claim, end)
                     )
-                    self.assertEqual(place.decisions[-2].immediate_reward, 300)
-                    self.assertEqual(move.decisions[-2].immediate_reward, 300)
+                    self.assertEqual(place.decisions[-2].immediate_reward, self.LATE_UPGRADE_CLAIM)
+                    self.assertEqual(move.decisions[-2].immediate_reward, self.LATE_UPGRADE_CLAIM)
                     self.assertEqual(place.spent_action_count, move.spent_action_count)
                     self.assertEqual(place.final_scores, move.final_scores)
                     self.assertEqual(place.linked_setup_credit_total, 25)
@@ -137,8 +141,8 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
             with self.subTest(m=m):
                 direct = self.collect(self.game(m), prefix + place, complete=False)
                 detour = self.collect(self.game(m), prefix + move, complete=False)
-                self.assertEqual(direct.decisions[-1].immediate_reward, 450)
-                self.assertEqual(detour.decisions[-1].immediate_reward, 450)
+                self.assertEqual(direct.decisions[-1].immediate_reward, self.FRESH_UPGRADE_CLAIM)
+                self.assertEqual(detour.decisions[-1].immediate_reward, self.FRESH_UPGRADE_CLAIM)
                 self.assertEqual(detour.move_claim_conversions, 1)
                 self.assertEqual(detour.move_claim_reward_awarded, 0)
 
@@ -146,13 +150,13 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
         game, t, d, claim, end = self.fixture(self.CASES[0], no_supply=True)
         self.assertFalse(game.ai_action_mask()[t[-1]])
         result = self.collect(game, (d[0], d[1], t[-1], d[1], claim, end))
-        self.assertEqual(result.decisions[-2].immediate_reward, 550)
+        self.assertEqual(result.decisions[-2].immediate_reward, self.LATE_UPGRADE_CLAIM + 250)
         self.assertEqual(result.move_claim_reward_awarded, 1)
 
     def test_equivalent_source_post_return_is_still_net_one(self):
         game, t, d, claim, end = self.fixture(self.CASES[0])
         result = self.collect(game, (d[0], d[1], t[-1], d[0], claim, end))
-        self.assertEqual(result.decisions[-2].immediate_reward, 300)
+        self.assertEqual(result.decisions[-2].immediate_reward, self.LATE_UPGRADE_CLAIM)
         self.assertEqual(result.move_claim_conversions, 1)
         self.assertEqual(result.move_claim_reward_awarded, 0)
 
@@ -160,17 +164,17 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
         game, t, d, claim, end = self.fixture(self.CASES[0], two_missing=True)
         place = self.collect(game, (t[1], t[2], claim, end))
         move = self.collect(game, (d[0], d[1], t[1], t[2], claim, 3, end))
-        self.assertEqual(place.decisions[-2].immediate_reward, 300)
-        self.assertEqual(move.decisions[-3].immediate_reward, 550)
+        self.assertEqual(place.decisions[-2].immediate_reward, self.LATE_UPGRADE_CLAIM)
+        self.assertEqual(move.decisions[-3].immediate_reward, self.LATE_UPGRADE_CLAIM + 250)
         self.assertEqual(move.move_claim_conversions, 1)
         self.assertEqual(move.move_claim_reward_awarded, 1)
 
     def test_free_budget_marker_preserves_proof_other_effect_invalidates_it(self):
-        for name, workflow, reward in (
-            ("3Actions", (595,), 400),
-            ("4Actions", (596,), 400),
-            ("UpgradeAbility", (594, 720), 650),
-            ("Move3", (593, 3, 736, 7), 650),
+        for name, workflow, earned_combo in (
+            ("3Actions", (595,), False),
+            ("4Actions", (596,), False),
+            ("UpgradeAbility", (594, 720), True),
+            ("Move3", (593, 3, 736, 7), True),
         ):
             with self.subTest(name=name):
                 game, t, d, claim, _ = self.fixture(self.CASES[0], winner=True)
@@ -181,9 +185,12 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
                     self.put(game.players[1], game.post_context(3)[1])
                 validate_loaded_game(game)
                 result = self.collect(game, (d[0], d[1], t[-1], d[1], *workflow, claim))
-                self.assertEqual(result.decisions[-1].immediate_reward, reward)
+                self.assertEqual(
+                    result.decisions[-1].immediate_reward,
+                    self.WINNING_UPGRADE_CLAIM + (250 if earned_combo else 0),
+                )
                 self.assertEqual(result.move_claim_conversions, 1)
-                self.assertEqual(result.move_claim_reward_awarded, int(reward == 650))
+                self.assertEqual(result.move_claim_reward_awarded, int(earned_combo))
                 self.assertTrue(all(row.receives_terminal_credit for row in result.decisions[:4]))
 
     def test_free_move3_same_land_route_with_marker_is_semantically_unchanged(self):
@@ -195,7 +202,7 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
         self.put(game.players[1], game.post_context(20)[1])
         validate_loaded_game(game)
         result = self.collect(game, (d[0], d[1], t[-1], d[1], 593, 20, 736, 21, claim))
-        self.assertEqual(result.decisions[-1].immediate_reward, 400)
+        self.assertEqual(result.decisions[-1].immediate_reward, self.WINNING_UPGRADE_CLAIM)
         self.assertEqual(result.move_claim_conversions, 1)
         self.assertEqual(result.move_claim_reward_awarded, 0)
 
