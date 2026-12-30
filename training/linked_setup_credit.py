@@ -10,7 +10,7 @@ from game.structured_actions import PostInteraction, RouteInteraction
 from game.turn_state import TurnPhase
 
 CAP = 25.0  # Existing flat defensive-route scale; not another game reward.
-REWARD_ATTRIBUTION_PROTOCOL = "immediate-linked-setup-v1"
+REWARD_ATTRIBUTION_PROTOCOL = "immediate-linked-setup-v2"
 LEGACY_REWARD_ATTRIBUTION_PROTOCOL = "legacy-reward-to-go"
 
 
@@ -76,7 +76,17 @@ class SetupTracker:
             self.cross.clear()
         return (p, previous, tags, actor, index, phase, starts, progress, filler, forced)
 
-    def after(self, saved, *, spent, normal_complete, equivalent, beneficial, response_complete):
+    def after(
+        self,
+        saved,
+        *,
+        spent,
+        normal_complete,
+        equivalent,
+        beneficial,
+        response_complete,
+        equivalent_claim_tags=None,
+    ):
         p, old, claim_tags, actor, index, phase, starts, progress, filler, forced = saved
         self.last_claim_eligible = bool(beneficial and spent)
         self.last_claim_forced = forced if self.last_claim_eligible else 0
@@ -173,6 +183,10 @@ class SetupTracker:
             return ()
         groups = defaultdict(set)
         kinds = {}
+        if equivalent_claim_tags is not None:
+            # The observed source was already the same legal upgrade; its
+            # retained pieces, not the gratuitous transfer, earned the claim.
+            claim_tags = equivalent_claim_tags
         for t in claim_tags:
             groups[t.paid_id].update(t.rows)
             kinds[t.paid_id] = t.kind

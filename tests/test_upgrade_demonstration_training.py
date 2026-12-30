@@ -1,6 +1,8 @@
 from copy import deepcopy
 from dataclasses import asdict, replace
 import json
+import pickle
+import random
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -14,9 +16,11 @@ from ai.observation_encoder import ObservationEncoder
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import action_phase_selection_groups, post_contexts_by_slot
 from game.action_schema import ACTION_SPACE_SIZE
-from game.game_runner import select_progress_action
+from game.game_runner import create_headless_game, select_progress_action
+from game.invariants import validate_game
 from game.structured_actions import IncomeInteraction, PostInteraction, RouteInteraction
 from tests import test_curriculum_training as curriculum_fixtures
+from tests import test_self_play_training as sp_tests
 from tests.test_self_play_training import TinyDualHead, tiny_training_decisions
 from training.curriculum import StateDescriptor
 from training.self_play import (
@@ -783,8 +787,119 @@ class UpgradeDemonstrationAlternativeTests(unittest.TestCase):
                         isinstance(
                             DEFAULT_ACTION_CODEC.decode(index), (PostInteraction, IncomeInteraction)
                         )
+                        or DEFAULT_ACTION_CODEC.decode(index)
+                        == RouteInteraction(demo.route_slot, 0)
                         for group in alternatives
                         for index in group
                     )
                 )
                 self.assertNotIn(groups[position], alternatives)
+
+    @staticmethod
+    def manual_goal_state(map_num, prefix, selected):
+        game = create_headless_game(map_num, 3, seed=124)
+        game.set_interactive_errors(False)
+        for index in prefix:
+            assert game.ai_action_mask()[index]
+            game.apply_ai_action(index)
+            validate_game(game)
+        observation = ObservationEncoder().build(game)
+        mask = training_action_mask(
+            game, disable_move_action=False, base_mask=observation.legal_action_mask
+        )
+        legal = tuple(mask.nonzero(as_tuple=False).flatten().tolist())
+        groups = action_phase_selection_groups(game, legal) or tuple((index,) for index in legal)
+        position = next(i for i, group in enumerate(groups) if selected in group)
+        return game, groups, position
+
+    def test_fresh_manual_goal_claims_rank_only_proved_useless_same_route_body(self):
+        fixtures = (
+            (1, (0, 1, 7, 8, 18, 19, 2), 376, 256, (301, 20, 308, 32), 300),
+            (2, (37, 38, 43, 44, 48, 49, 39), 421, 267, (576, 322, 40, 326, 45), 450),
+            (2, (37, 38, 43, 44, 48, 49, 39), 420, 267, (322, 40, 326, 45), 300),
+            (3, (64, 65, 47, 48, 35, 36, 66), 460, 277, (327, 49, 319, 28, 737, 257), 300),
+        )
+        for map_num, prefix, selected, body, tail, expected in fixtures:
+            with self.subTest(map=map_num, selected=selected):
+                game, groups, position = self.manual_goal_state(map_num, prefix, selected)
+                action = DEFAULT_ACTION_CODEC.decode(selected)
+                original = pickle.dumps(game)
+                original_rng = random.getstate()
+                alternatives = _upgrade_demonstration_alternatives(
+                    game, groups, position, action.route_slot, goal_claim=True
+                )
+                self.assertEqual(pickle.dumps(game), original)
+                self.assertEqual(random.getstate(), original_rng)
+                self.assertIn((body,), alternatives)
+                self.assertEqual(
+                    [
+                        group
+                        for group in alternatives
+                        if isinstance(DEFAULT_ACTION_CODEC.decode(group[0]), RouteInteraction)
+                    ],
+                    [(body,)],
+                )
+                # All three seats complete two legitimate rounds. The ranking
+                # addition changes neither the actual chosen claim nor its reward.
+                fresh = create_headless_game(map_num, 3, seed=124)
+                fresh.set_interactive_errors(False)
+                trace = (*prefix, selected, *tail)
+                useful = sp_tests.SelfPlayTrainingTests()._collect_scripted_reward_trace(
+                    fresh, trace
+                )
+                self.assertEqual(useful.decisions[len(prefix)].immediate_reward, expected)
+                self.assertEqual(useful.decisions[len(prefix)].setup_claim_eligible, True)
+                bad_tail = tail[1:] if selected == 421 else tail
+                bad = sp_tests.SelfPlayTrainingTests()._collect_scripted_reward_trace(
+                    fresh, (*prefix, body, *bad_tail)
+                )
+                self.assertEqual(bad.decisions[len(prefix)].immediate_reward, -200)
+                self.assertFalse(bad.decisions[len(prefix)].setup_claim_eligible)
+
+    def test_goal_claim_never_ranks_body_that_scores_gains_marker_or_ends_game(self):
+        prefix = (0, 1, 7, 8, 18, 19, 2)
+        for benefit in ("own_points", "marker", "end"):
+            with self.subTest(benefit=benefit):
+                game, groups, position = self.manual_goal_state(1, prefix, 376)
+                route = game.selected_map.routes[0]
+                if benefit == "marker":
+                    route.assign_map_new_bonus_marker(game.selected_map.bonus_marker_pool.pop())
+                else:
+                    player = game.players[0 if benefit == "own_points" else 1]
+                    office = route.cities[0].offices[0]
+                    office.controller = player
+                    office.color = player.color
+                    office.owner_piece_shape = office.shape
+                    player.general_stock_squares -= 1
+                    if benefit == "end":
+                        player.score = 19
+                validate_game(game)
+                alternatives = _upgrade_demonstration_alternatives(
+                    game, groups, position, 0, goal_claim=True
+                )
+                self.assertNotIn((256,), alternatives)
+
+    def test_body_ranking_only_raises_demonstrated_upgrade_not_other_valid_choice(self):
+        prefix = (37, 38, 43, 44, 48, 49, 39)
+        game, groups, position = self.manual_goal_state(2, prefix, 420)
+        alternatives = _upgrade_demonstration_alternatives(
+            game, groups, position, 11, goal_claim=True
+        )
+        sample = replace(
+            tiny_training_decisions(1)[0],
+            action_index=420,
+            equivalent_action_indices=(420,),
+            upgrade_demonstration=True,
+            upgrade_demonstration_alternative_groups=alternatives,
+        )
+        scores = torch.zeros(ACTION_SPACE_SIZE)
+        scores[267] = 10  # Worthless body.
+        scores[421] = 100  # Actual Actions upgrade, also valuable.
+        scores.requires_grad_()
+        loss = upgrade_demonstration_preference_loss(scores, sample)
+        self.assertEqual(loss.item(), 11)
+        loss.backward()
+        self.assertEqual(scores.grad[420].item(), -1)
+        self.assertEqual(scores.grad[267].item(), 0)
+        self.assertEqual(scores.grad[421].item(), 0)
+        self.assertEqual(torch.count_nonzero(scores.grad).item(), 1)

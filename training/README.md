@@ -722,20 +722,24 @@ The linked pool is split across unique actual contributing paid Place,
 Displace (attacker's installed piece), and Move workflows, and then their
 eligible interactions. For example, Place, Place, opponent blocks, then Displace
 and Claim: each retained setup action receives +25/3. If the two original
-pieces instead moved to a different route, only the actual contributing Move
-receives credit on that route. A claim consumes its tokens, so later unrelated
+pieces instead moved to a different route, normally only the actual contributing
+Move receives credit on that route. A proved equivalent, unnecessary transfer
+between already claimable identical upgrade outcomes keeps the original source
+setup credit instead. A claim consumes its tokens, so later unrelated
 claims cannot reuse them. Different genuine claims may each allocate their own
 +25 pool when one Move supplied both routes. Same-route interchangeable posts
 retain existing tokens without new credit; maritime slots remain distinct.
 There is no new Income, forced relocation, speculative permanent effect,
-scripted filler, hard-target, or useless/maxed-only claim bonus. Existing
-Move→Claim immediate reward, all penalties, scores and winner rewards are
-unchanged. A clearly useless paid claim itself receives no winner terminal
+scripted filler, hard-target, or useless/maxed-only claim bonus. The existing
+Move→Claim bonus is suppressed only for the proved redundant upgrade transfer.
+The actual claim's rewards and scoring still count. A clearly useless paid claim itself receives no winner terminal
 credit; actual own gains, opponent score loss, actual deferred permanent gains,
 and the successful game-ending winner claim retain it.
 
 Current training checkpoints and new result/archive rows identify
-`reward_attribution_protocol=immediate-linked-setup-v1`. Missing historical
+`reward_attribution_protocol=immediate-linked-setup-v2` after the defensive,
+movement and bonus-marker attribution corrections. The earlier
+`immediate-linked-setup-v1` rows retain their original attribution label. Missing historical
 values are labeled `legacy-reward-to-go` in reporting. Historical rows remain
 unchanged apart from metadata/header migration; their old four-part chart keys
 remain valid. The runner resumes existing checkpoints with model weights, Adam

@@ -133,6 +133,13 @@ class RepresentationReportTests(unittest.TestCase):
                 ),
             ]
             rows.append(dict(rows[1], **{"game#": 3, "batch#": 3}, hidden_width_version=1))
+            rows.append(
+                dict(
+                    rows[2],
+                    **{"game#": 4, "batch#": 4},
+                    reward_attribution_protocol="immediate-linked-setup-v2",
+                )
+            )
             rows = [
                 dict(row, hidden_width_version=row.get("hidden_width_version", 0)) for row in rows
             ]
@@ -143,11 +150,15 @@ class RepresentationReportTests(unittest.TestCase):
             _, _, counts = read_results(path, 12)
             self.assertEqual(
                 counts["representation"]["selected"],
-                "2:2:0:exact-pickup-aliases-v1:wide:immediate-linked-setup-v1",
+                "2:2:0:exact-pickup-aliases-v1:wide:immediate-linked-setup-v2",
             )
             self.assertEqual(counts["representation"]["selected_rows"], 1)
             _, _, old = read_results(path, 12, "2:2:0:exact-pickup-aliases-v1")
             self.assertEqual(old["representation"]["selected_rows"], 1)
+            _, _, previous = read_results(
+                path, 12, "2:2:0:exact-pickup-aliases-v1:wide:immediate-linked-setup-v1"
+            )
+            self.assertEqual(previous["representation"]["selected_rows"], 1)
 
     def test_current_only_metrics_keep_historical_coordinates_and_old_views(self):
         with tempfile.TemporaryDirectory() as directory:

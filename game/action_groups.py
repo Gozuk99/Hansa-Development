@@ -2,7 +2,13 @@
 
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_schema import ACTION_SPACE_SIZE, BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
-from game.structured_actions import BonusMarkerInteraction, CityInteraction, PostInteraction
+from game.game_actions import can_replace_bonus_marker
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    CityInteraction,
+    IncomeInteraction,
+    PostInteraction,
+)
 from game.turn_state import TurnPhase
 
 
@@ -12,7 +18,9 @@ ACTIONS_BY_INDEX = tuple(
 )
 
 
-ACTION_SELECTION_PROTOCOL = "exact-pickup-aliases-v1+green-city-cap10-v2+city-swap-slots-v3"
+ACTION_SELECTION_PROTOCOL = (
+    "exact-pickup-aliases-v1+green-city-cap10-v2+city-swap-slots-v3+replacement-reservation-v1"
+)
 
 
 class ExactPickupAliases(tuple):
@@ -76,6 +84,59 @@ def ai_swap_office_indices(game, legal_indices):
         return indices
     # Do not turn an existing no-progress state into an empty policy mask.
     return tuple(index for index in indices if index != SWAP_OFFICE_ACTIVATION_INDEX) or indices
+
+
+def ai_replacement_reservation_indices(game, legal_indices, post_contexts=None):
+    """Avoid a provably self-inflicted final Place/replacement deadlock.
+
+    This is an AI preference filter, not a legality rule. Reserve only the
+    exact number of currently eligible routes needed for pending markers, and
+    only on the last paid action if a direct safe paid alternative exists.
+    A later free ability/action/movement/exchange marker may reopen options;
+    leave those positions alone rather than guess the user's intended plan.
+    Never inspect the types or order of the hidden replacement draws.
+    """
+    indices = _action_indices(legal_indices)
+    pending = getattr(game, "replace_bonus_marker", 0)
+    if not pending or getattr(game, "turn_phase", None) is not TurnPhase.ACTIONS:
+        return indices
+    if game.current_player.actions_remaining != 1:
+        return indices
+    if any(
+        isinstance(ACTIONS_BY_INDEX[index], BonusMarkerInteraction)
+        and ACTIONS_BY_INDEX[index].marker_slot
+        in {
+            BONUS_MARKER_SLOT_BY_TYPE[name]
+            for name in ("Move3", "UpgradeAbility", "3Actions", "4Actions", "ExchangeBonusMarker")
+        }
+        for index in indices
+    ):
+        return indices
+    available = {
+        route_index
+        for route_index, route in enumerate(game.selected_map.routes)
+        if can_replace_bonus_marker(game, route)
+    }
+    if len(available) != pending:
+        return indices
+
+    contexts = post_contexts or post_contexts_by_slot(game)
+    blocked = set()
+    safe_paid_alternative = False
+    for index in indices:
+        action = ACTIONS_BY_INDEX[index]
+        if isinstance(action, IncomeInteraction):
+            safe_paid_alternative = True
+        elif isinstance(action, PostInteraction):
+            route_index, _, post = contexts[action.post_slot]
+            if post.owner is None:
+                if route_index in available:
+                    blocked.add(index)
+                else:
+                    safe_paid_alternative = True
+    if blocked and safe_paid_alternative:
+        return tuple(index for index in indices if index not in blocked)
+    return indices
 
 
 def action_phase_selection_groups(game, legal_indices, post_contexts=None):

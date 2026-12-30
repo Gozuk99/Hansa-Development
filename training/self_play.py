@@ -62,6 +62,7 @@ from game.action_groups import (
     action_phase_selection_groups,
     displacement_selection_groups,
     ai_swap_office_indices,
+    ai_replacement_reservation_indices,
     group_mean_scores,
     move_workflow_exploration_categories,
     representative_action,
@@ -104,6 +105,11 @@ from map_data.constants import (
     DARK_GREEN,
     PRIVILEGE_COLORS,
     UPGRADE_MAX_VALUES,
+)
+from training.upgrade_detour import (
+    observe_direct_upgrade,
+    prove_equivalent_transfer,
+    matches_immediate_equivalent_claim,
 )
 from training.prepared_opening import PreparedOpeningGoal, goal_is_useful, validate_prepared_start
 from training.tou_schedule import pause_training, paused_seconds
@@ -1963,22 +1969,30 @@ def training_action_mask(
     if game.turn_phase is not TurnPhase.ACTIONS:
         return mask
 
+    def preserve_replacement_routes(filtered_mask):
+        if getattr(game, "replace_bonus_marker", 0) and game.current_player.actions_remaining == 1:
+            before = _action_index_tuple(filtered_mask.nonzero(as_tuple=False).flatten())
+            after = ai_replacement_reservation_indices(game, before, post_contexts)
+            if after != before:
+                filtered_mask[list(set(before).difference(after))] = False
+        return filtered_mask
+
     if restrict_prepared_opening and game.round_number == 1:
         # Prepared routes already contain pieces: Move and Displace remain legal.
         for index in mask.nonzero(as_tuple=False).flatten().tolist():
             if isinstance(_ACTIONS_BY_INDEX[index], IncomeInteraction):
                 mask[index] = False
-        return mask
+        return preserve_replacement_routes(mask)
 
     opening = restrict_fresh_opening and game.round_number == 1
     if not opening and not disable_move_action:
-        return mask
+        return preserve_replacement_routes(mask)
     acting_player = game.players[game.active_player]
     general_stock = getattr(acting_player, "general_stock_squares", 0) + getattr(
         acting_player, "general_stock_circles", 0
     )
     if not opening and general_stock < move_general_stock_threshold:
-        return mask
+        return preserve_replacement_routes(mask)
     block_displacement = opening and 1 < acting_player.order < len(game.players)
     original_mask = mask.clone()
     post_contexts = post_contexts or _post_contexts_by_slot(game)
@@ -1991,7 +2005,7 @@ def training_action_mask(
             if owner is acting_player or (block_displacement and owner is not None):
                 mask[index] = False
     # The legacy stock filter can fall back to Move; opening rules never do.
-    return mask if opening or mask.any() else original_mask
+    return preserve_replacement_routes(mask if opening or mask.any() else original_mask)
 
 
 def apply_full_income_square_green_city_policy(game, mask):
@@ -2091,6 +2105,58 @@ def apply_local_training_targets(decisions):
     )
 
 
+def _proved_useless_upgrade_body(game, selected, goal_route_slot, other_groups):
+    """Return the same-route body only if its legal result has no claim benefit.
+
+    This is a ranking comparison, not a new reward or a mask. The selected
+    lesson must be a real ordinary ability upgrade. Keep other claims, marker
+    routes, and potentially purposeful game endings outside this proof.
+    """
+    if (
+        selected.route_slot != goal_route_slot
+        or selected.interaction_slot < ROUTE_OUTCOME_SLOT_START
+    ):
+        return None
+    route = game.selected_map.routes[selected.route_slot]
+    if route.bonus_marker or route.permanent_bonus_marker or special_prestige_endpoint(route):
+        return None
+    endpoint, choice = divmod(selected.interaction_slot - ROUTE_OUTCOME_SLOT_START, 2)
+    upgrades = route.cities[endpoint].upgrade_city_type
+    if choice >= len(upgrades) or upgrades[choice].lower() not in UPGRADE_MAX_VALUES:
+        return None
+    player = game.current_player
+    ability = upgrades[choice].lower()
+    if getattr(player, ability) == UPGRADE_MAX_VALUES[ability]:
+        return None
+    if any(city.determine_controller() is player for city in route.cities):
+        return None
+
+    body = RouteInteraction(selected.route_slot, 0)
+    if not any(_ACTIONS_BY_INDEX[group[0]] == body for group in other_groups):
+        return None
+    # A points-only claim clears the same route as the upgrade. Prove that
+    # it produces no points, score denial or terminal advantage instead of
+    # assuming that every points-only claim is inferior.
+    actor = game.current_player_index
+    before = game.projected_scores()
+    trial = deepcopy(game)
+    trial.apply_structured_action(body)
+    after = trial.projected_scores()
+    if (
+        trial.game_end
+        or trial.game_end_pending_immediate_resolution
+        or trial.players[actor].score > player.score
+        or after[actor] > before[actor]
+        or any(
+            new < old
+            for index, (old, new) in enumerate(zip(before, after, strict=True))
+            if index != actor
+        )
+    ):
+        return None
+    return body
+
+
 def _upgrade_demonstration_alternatives(
     game, semantic_groups, selected_position, goal_route_slot, *, goal_claim=False
 ):
@@ -2107,10 +2173,14 @@ def _upgrade_demonstration_alternatives(
     )
     if goal_claim and phase is TurnPhase.ACTIONS and isinstance(selected, RouteInteraction):
         # Other claims and optional free marker/tile choices may also be good.
+        # The narrow exception is a proved useless points-only claim of the
+        # exact same route: it cannot yield the demonstrated upgrade.
+        useless_body = _proved_useless_upgrade_body(game, selected, goal_route_slot, others)
         return tuple(
             group
             for group in others
             if isinstance(_ACTIONS_BY_INDEX[group[0]], (PostInteraction, IncomeInteraction))
+            or _ACTIONS_BY_INDEX[group[0]] == useless_body
         )
     if not isinstance(selected, PostInteraction):
         return ()
@@ -2469,7 +2539,7 @@ def completed_game_reason(game):
 
 
 def extra_action_marker_reward(action, turn_phase, granted_actions):
-    """Reward only the successful activation that grants the marker's actions."""
+    """Identify the existing reward cap for a successfully granted action marker."""
     if not isinstance(action, BonusMarkerInteraction) or turn_phase not in (
         TurnPhase.ACTIONS,
         TurnPhase.TURN_COMPLETE,
@@ -2478,6 +2548,57 @@ def extra_action_marker_reward(action, turn_phase, granted_actions):
         return 0.0
     expected, reward = EXTRA_ACTION_MARKER_REWARDS.get(action.marker_slot, (0, 0.0))
     return reward if granted_actions == expected else 0.0
+
+
+@dataclass
+class ExtraActionReceipt:
+    decision_index: int
+    actor_index: int
+    granted: int
+    reward_cap: float
+    consumed: int = 0
+
+
+class ExtraActionCredit:
+    """Spend ordinary turn capacity first, then observed marker grants FIFO.
+
+    A loaded turn's remaining actions are preexisting capacity, not an
+    invented marker activation. New Actions-track grants enter ordinary
+    capacity after the interaction that unlocked them.
+    """
+
+    def __init__(self, remaining):
+        self.ordinary_remaining = remaining
+        self.receipts = []
+
+    def record_grant(self, decision_index, actor_index, granted, reward_cap):
+        self.receipts.append(ExtraActionReceipt(decision_index, actor_index, granted, reward_cap))
+
+    def consume_paid_action(self, decisions, payer_index, *, evaluation):
+        if self.ordinary_remaining:
+            self.ordinary_remaining -= 1
+            return
+        if not self.receipts:
+            return
+        receipt = self.receipts[0]
+        row = decisions[receipt.decision_index]
+        if receipt.actor_index != payer_index or row.acting_player_index != payer_index:
+            raise ValueError("Extra-action receipt belongs to another player")
+        before = receipt.reward_cap * receipt.consumed / receipt.granted
+        receipt.consumed += 1
+        after = receipt.reward_cap * receipt.consumed / receipt.granted
+        # Use cumulative differences so full use earns exactly the existing cap.
+        reward = 0.0 if evaluation else after - before
+        deltas = list(row.player_reward_deltas)
+        deltas[payer_index] += reward
+        decisions[receipt.decision_index] = replace(
+            row,
+            player_reward_deltas=tuple(deltas),
+            immediate_reward=row.immediate_reward + reward,
+            receives_terminal_credit=True,
+        )
+        if receipt.consumed == receipt.granted:
+            self.receipts.pop(0)
 
 
 def trader_swap_reward_destination(game, action, actor):
@@ -4968,6 +5089,7 @@ class SelfPlayTrainer:
         rewarded_defensive_routes = set()
         tracked_turn = game.turn_number
         tracked_turn_player = game.current_player
+        extra_action_credit = ExtraActionCredit(tracked_turn_player.actions_remaining)
         movement_metrics = MovementBehaviorMetrics()
         pointless_move_audit_enabled = self.config.pointless_move_attribution_audit_enabled
         shadow_policy_metrics = ShadowPolicyMetrics()
@@ -4981,6 +5103,8 @@ class SelfPlayTrainer:
         # Keep only proven newly completed routes until their first interruption or claim.
         # This is terminal-credit provenance, not another reward or combo counter.
         retained_move_claims = {}
+        direct_upgrade_receipt = None
+        equivalent_upgrade_receipt = None
         turn_move_workflow_ids = []
         move_blocking_posts = {}
         move_completed_routes_before = set()
@@ -5063,11 +5187,14 @@ class SelfPlayTrainer:
                     )
                     tracked_turn = game.turn_number
                     tracked_turn_player = game.current_player
+                    extra_action_credit = ExtraActionCredit(tracked_turn_player.actions_remaining)
                     pending_disruption = None
                     for player in game.players:
                         player.pending_move_claim_route_slots = frozenset()
                     pending_terminal_move_workflows = []
                     pending_terminal_completed_routes = set()
+                    direct_upgrade_receipt = None
+                    equivalent_upgrade_receipt = None
                     turn_move_workflow_ids = []
                     move_blocking_posts = {}
                     move_completed_routes_before = set()
@@ -5539,6 +5666,16 @@ class SelfPlayTrainer:
                     ):
                         pending_claim_receipt = None
                     acting_player = game.players[observation.observer_index]
+                    # Only the immediately following interaction can prove a
+                    # redundant equivalent claim; any other choice clears it.
+                    equivalent_claim = (
+                        equivalent_upgrade_receipt
+                        if matches_immediate_equivalent_claim(
+                            game, equivalent_upgrade_receipt, action
+                        )
+                        else None
+                    )
+                    equivalent_upgrade_receipt = None
                     context = (
                         post_contexts[action.post_slot]
                         if isinstance(action, PostInteraction)
@@ -5580,6 +5717,16 @@ class SelfPlayTrainer:
                         next_movement_workflow_id += 1
                         normal_move_selections = []
                         origin_route_index, origin_route, _origin_post = context
+                        direct_upgrade_receipt = observe_direct_upgrade(
+                            game,
+                            origin_route_index,
+                            (
+                                setup_tracker.tags[post]
+                                for post in origin_route.posts
+                                if post in setup_tracker.tags
+                            ),
+                            legal_action_indices,
+                        )
                         move_observed_pickup_routes = set()
                         already_claimable_pickup_routes = set()
                         record_move_pickup_route_claimability(
@@ -5674,6 +5821,8 @@ class SelfPlayTrainer:
                     pieces_moved = move_pieces_picked_up
                     paid_action_player = game.current_player
                     paid_actions_before = paid_action_player.paid_actions_spent_this_turn
+                    ordinary_capacity_before = paid_action_player.actions
+                    payer_tiles_before = len(paid_action_player.tiles)
                     keys_index_before = acting_player.keys_index
                     granted_actions_before = acting_player.actions_granted_this_turn
                     swap_reward_destination = (
@@ -6037,25 +6186,16 @@ class SelfPlayTrainer:
                 ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
                     0, acting_player.keys_index - keys_index_before
                 )
-                marker_reward = (
-                    extra_action_marker_reward(
-                        action,
-                        action_phase,
-                        acting_player.actions_granted_this_turn - granted_actions_before,
-                    )
-                    if not evaluation
-                    else 0.0
-                )
+                marker_granted = acting_player.actions_granted_this_turn - granted_actions_before
+                marker_reward_cap = extra_action_marker_reward(action, action_phase, marker_granted)
                 swap_reward = (
                     resolved_trader_swap_reward(game, acting_player, swap_reward_destination)
                     if swap_reward_destination is not None
                     else 0.0
                 )
-                if ability_upgrade_reward or marker_reward or swap_reward:
+                if ability_upgrade_reward or swap_reward:
                     adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += (
-                        ability_upgrade_reward + marker_reward + swap_reward
-                    )
+                    adjusted[observation.observer_index] += ability_upgrade_reward + swap_reward
                     player_reward_deltas = tuple(adjusted)
                 # The original turn owner's paid counter survives a handoff. Unlike
                 # remaining actions, it also distinguishes a free terminal response
@@ -6172,6 +6312,7 @@ class SelfPlayTrainer:
                     realized_claim_benefit
                     and not route_claim_penalty
                     and not isolated_office_without_benefit
+                    and equivalent_claim is None
                 )
                 retained_claim_workflow = None
                 if retained_move_claims:
@@ -6394,6 +6535,14 @@ class SelfPlayTrainer:
                             newly_completed_routes,
                             already_claimable_pickup_routes,
                         )
+                        equivalent_upgrade_receipt = prove_equivalent_transfer(
+                            game,
+                            direct_upgrade_receipt,
+                            snapshot,
+                            move_origin_pieces,
+                            retained_destination_posts,
+                        )
+                        direct_upgrade_receipt = None
                         blocked_move_claim_routes = frozenset(
                             completed_routes_after & already_claimable_pickup_routes
                         )
@@ -6506,6 +6655,7 @@ class SelfPlayTrainer:
                             or isolated_office_without_benefit
                             or permanent_claim_without_realized_benefit
                             or maxed_upgrade_points_claim
+                            or equivalent_claim is not None
                         )
                         else paid_action_player.pending_move_claim_route_slots,
                         action=action,
@@ -6655,6 +6805,9 @@ class SelfPlayTrainer:
                     response_complete=action_phase is TurnPhase.DISPLACEMENT
                     and action_was_spent
                     and not game.waiting_for_displaced_player,
+                    equivalent_claim_tags=(
+                        equivalent_claim.source_tokens if equivalent_claim is not None else None
+                    ),
                 )
                 decisions.append(
                     TrainingDecision(
@@ -6690,6 +6843,7 @@ class SelfPlayTrainer:
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=claim_terminal_eligible
+                        and not marker_reward_cap
                         and not (
                             starts_normal_move
                             or normal_move_in_progress
@@ -6734,6 +6888,26 @@ class SelfPlayTrainer:
                         ),
                     )
                 )
+                if action_was_spent:
+                    extra_action_credit.consume_paid_action(
+                        decisions, paid_action_player.order - 1, evaluation=evaluation
+                    )
+                # A paid upgrade may itself require a marker action. Its new
+                # capacity can help later actions, never the action just spent.
+                extra_action_credit.ordinary_remaining += max(
+                    0, paid_action_player.actions - ordinary_capacity_before
+                )
+                if len(paid_action_player.tiles) > payer_tiles_before:
+                    # Emperor's Favour purchase forfeits this turn's unused
+                    # budget; +1Action begins with the next own turn.
+                    extra_action_credit = ExtraActionCredit(0)
+                if marker_reward_cap:
+                    extra_action_credit.record_grant(
+                        len(decisions) - 1,
+                        observation.observer_index,
+                        marker_granted,
+                        marker_reward_cap,
+                    )
                 if ordinary_move3_receipt is not None and not game.waiting_for_bm_move3:
                     start_index, board_before = ordinary_move3_receipt
                     ordinary_move3_receipt = None

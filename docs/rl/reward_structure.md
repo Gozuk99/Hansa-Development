@@ -117,8 +117,11 @@ movement, or any other decision’s learning target.
 
 The current trainer also applies these deliberately shaped signals:
 
-- `+50` for activating a +3 Actions marker or `+75` for activating a +4 Actions
-  marker, only when it actually grants the full number of actions.
+- Up to `+50` for a +3 Actions marker or `+75` for a +4 Actions marker,
+  proportional to the granted paid actions actually used. Ordinary capacity
+  is spent first, then observed marker grants in activation order. An unused
+  marker gets neither this bonus nor winner credit. Existing paid-action and
+  scoring rewards remain separate.
 - An extra `+75` when Swap Office actually moves the acting player’s square
   from a printed square office to an adjacent, higher-Privilege printed circle
   office held by an opponent. Added offices do not qualify. Ordinary score
@@ -139,7 +142,13 @@ The current trainer also applies these deliberately shaped signals:
   an unusable permanent marker alone, or an isolated Additional Trading Post
   office with no other benefit. A connected office (even in a smaller network),
   real upgrade, points, usable marker effect or other qualifying benefit can
-  earn the combination;
+  earn the combination. A narrowly verified whole-route transfer from an
+  already legal upgrade to another otherwise identical claim of that same
+  upgrade city (equal endpoint points, no marker, region, or other movement)
+  does not earn the combination or Move winner credit when immediately claimed.
+  The original contributing placements retain their bounded claim-linked credit;
+  no new penalty applies. Different upgrades, actual extra points, delayed
+  claims or uncertain transfers are not covered by this proof;
 - `-250` when a paid route claim gives the acting player no office, upgrade,
   bonus marker, actual/projected points, or permanent marker. A route with a
   permanent marker remains exempt even if its effect cannot be used. An actual
@@ -350,13 +359,17 @@ Tests must verify:
 - a no-op ordinary Move 3 loses only winner eligibility, not its actual immediate rewards;
 - successful observed deferred tile purchases transfer the exact score delta once,
   without multiplying rewards or crediting bonus-marker selection;
+- action markers earn their existing cap only with actual full consumption;
+  partial consumption receives proportional credit and unused markers receive none;
+- forced upgrade ranking distinguishes a verified useless claim on the same
+  route from genuinely productive alternative claims;
 - only eligible terminal credit propagates, and never between seats;
 - interactions within one player turn do not discount each other;
 - gamma is configurable and checkpointed; and
 - model weights do not change during an active game.
 
 
-### Claim-linked setup credit (immediate-linked-setup-v1)
+### Claim-linked setup credit (immediate-linked-setup-v2)
 
 One useful actual paid route claim may add a +25 **learning-only** pool split
 among distinct prior voluntary paid actions that installed pieces still present
