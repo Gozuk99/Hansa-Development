@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+import inspect
 import json
 from pathlib import Path
 import signal
@@ -50,10 +51,41 @@ def _cases(suite):
         raise ValueError("Custom test suite is not supported by the parallel runner")
 
 
+def _source_test_identity(case):
+    """Catch one ordinary unittest method imported under two module names.
+
+    Use the concrete class (not the method's defining base class), preserving
+    intentionally distinct subclass fixtures and generated method names.
+    Custom IDs may distinguish parameterized instances of one method; those
+    already obey the independent unique-ID check and are not collapsed here.
+    """
+    cls = type(case)
+    if cls.id is not unittest.TestCase.id or "id" in vars(case):
+        return None
+    try:
+        source = inspect.getsourcefile(cls)
+    except (TypeError, OSError):
+        return None
+    if not source:
+        return None
+    return Path(source).resolve(), cls.__qualname__, case._testMethodName
+
+
 def _ids(cases):
+    cases = list(cases)
     ids = [case.id() for case in cases]
     if not ids or len(ids) != len(set(ids)):
         raise ValueError("Expected a nonempty suite with unique test IDs")
+    physical = {}
+    for case, case_id in zip(cases, ids, strict=True):
+        identity = _source_test_identity(case)
+        if identity is None:
+            continue
+        if identity in physical:
+            raise ValueError(
+                f"Duplicate test source identity: {physical[identity]} and {case_id} ({identity[0]})"
+            )
+        physical[identity] = case_id
     return ids
 
 

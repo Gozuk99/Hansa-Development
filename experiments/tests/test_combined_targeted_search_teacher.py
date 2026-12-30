@@ -95,8 +95,17 @@ class CombinedTargetedSearchTests(TestCase):
     def test_both_targeted_labels_one_real_warm_adam_step(self):
         no_lesson = teacher.LessonResult("no_improvement")
         accepted_move = teacher.LessonResult("accepted", self.preference, 10, 3, "final_placement")
-        accepted_setup = teacher.LessonResult("accepted", self.preference, 20, 3, "verified_setup")
-        before = teacher.preference_margins(self.model, [self.preference])[0]
+        # Distinct groups ensure a dropped label cannot masquerade as two
+        # improvements merely because both labels measured one margin.
+        setup_preference = teacher.Preference(
+            torch.zeros(ObservationEncoder.FEATURE_SIZE), (4,), (3,)
+        )
+        with torch.no_grad():
+            self.model.bias[3] = 100
+            self.model.bias[4] = 90
+        accepted_setup = teacher.LessonResult("accepted", setup_preference, 20, 3, "verified_setup")
+        preferences = [self.preference, setup_preference]
+        before = teacher.preference_margins(self.model, preferences)
         head = deepcopy(self.model.policy_head.state_dict())
         with (
             patch.object(teacher, "generated_position", return_value=object()),
@@ -119,7 +128,10 @@ class CombinedTargetedSearchTests(TestCase):
         self.assertEqual(result["confirmation_pairs"], 6)
         self.assertEqual(result["q_margin_improved"], 2)
         self.assertEqual(step.call_count, 1)
-        self.assertGreater(teacher.preference_margins(self.model, [self.preference])[0], before)
+        for later, earlier in zip(
+            teacher.preference_margins(self.model, preferences), before, strict=True
+        ):
+            self.assertGreater(later, earlier)
         self.assert_state_equal(self.model.policy_head.state_dict(), head)
 
     def test_targeted_update_failure_restores_warm_adam_and_model(self):

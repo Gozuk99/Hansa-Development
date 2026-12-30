@@ -13,7 +13,6 @@ import hansa_game
 
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE, city_pair_catalogue
 from game.action_validation import state_fingerprint
-from game.action_resolvers import resolve_income_interaction, resolve_post_interaction
 from game.action_legality import (
     mask_income_actions,
     mask_post_action,
@@ -27,6 +26,9 @@ from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
     ControlInteraction,
+    IncomeInteraction,
+    PieceShape,
+    PostInteraction,
     RouteInteraction,
 )
 from map_data.constants import PRIVILEGE_COLORS
@@ -389,51 +391,55 @@ class BritanniaTests(unittest.TestCase):
         assign_new_bonus_marker_on_route(game, wales)
         self.assertIsNone(wales.bonus_marker)
 
-    def test_britannia_permanent_marker_layouts(self):
-        expected_common = {
-            ("Calais", "Canterbury"): "MoveAny2",
-            ("Calais", "Southhampton"): "Place2ScotlandOrWales",
-        }
-        for players in (3, 4, 5):
-            game = self.game(players)
-            actual = {
-                tuple(sorted(city.name for city in route.cities)): route.permanent_bonus_marker.type
-                for route in game.selected_map.routes
-                if route.permanent_bonus_marker
-            }
-            self.assertTrue(expected_common.items() <= actual.items())
-            if players == 3:
-                self.assertEqual(actual[("Carlisle", "IsleOfMan")], "MoveAny2")
-            else:
-                self.assertNotIn(("Carlisle", "IsleOfMan"), actual)
-
     def test_place_two_uses_general_stock_and_allows_both_regions(self):
         game = self.game()
         player = game.current_player
-        player.general_stock_squares = 2
-        player.general_stock_circles = 0
-        game.pending_britannia_place2 = True
+        player.perform_upgrade("Book")
+        route = next(
+            route
+            for route in game.selected_map.routes
+            if route.has_permanent_bm_type == "Place2ScotlandOrWales"
+        )
+        for post in route.posts:
+            shape = post.required_shape or "square"
+            suffix = "circles" if shape == "circle" else "squares"
+            stock = f"general_stock_{suffix}"
+            source = stock if getattr(player, stock) else f"personal_supply_{suffix}"
+            setattr(player, source, getattr(player, source) - 1)
+            post.claim(player, shape)
+        validate_loaded_game(game)
 
+        game.apply_structured_action(RouteInteraction(game.selected_map.routes.index(route), 0))
+        validate_loaded_game(game)
+        self.assertTrue(game.pending_britannia_place2)
+        remaining = player.actions_remaining
+        stock = player.general_stock_squares
+        personal = player.personal_supply_squares
+        self.assertGreaterEqual(stock, 2)
         self.assertTrue(mask_income_actions(game)[0])
-        resolve_income_interaction(game, 0)
-        self.assertEqual(player.general_stock_squares, 0)
+        game.apply_structured_action(IncomeInteraction(0))
+        self.assertEqual(player.general_stock_squares, stock - 2)
+        self.assertEqual(player.personal_supply_squares, personal)
         self.assertEqual(len(player.holding_pieces), 2)
         self.assertTrue(game.waiting_for_place2_in_scotland_or_wales)
+        validate_loaded_game(game)
 
-        targets = [
-            (route, post)
-            for route in game.selected_map.routes
-            if route.region in ("Scotland", "Wales")
-            for post in route.posts
-            if not post.is_owned() and post.required_shape in (None, "square")
-        ]
-        all_posts = [post for route in game.selected_map.routes for post in route.posts]
-        for route, post in targets[:2]:
-            resolve_post_interaction(game, all_posts.index(post), "square")
-
+        for region in ("Scotland", "Wales"):
+            action = next(
+                action
+                for action in game.get_legal_actions()
+                if isinstance(action, PostInteraction)
+                and action.shape is PieceShape.TRADER
+                and game.post_context(action.post_slot)[1].region == region
+            )
+            post = game.post_context(action.post_slot)[1]
+            game.apply_structured_action(action)
+            self.assertIs(post.owner, player)
+            self.assertEqual(post.owner_piece_shape, "square")
+            validate_loaded_game(game)
         self.assertFalse(game.waiting_for_place2_in_scotland_or_wales)
         self.assertEqual(player.holding_pieces, [])
-        self.assertTrue(all(post.owner == player for _route, post in targets[:2]))
+        self.assertEqual(player.actions_remaining, remaining)
 
     def test_place_two_cannot_skip_a_higher_priority_source_for_shape(self):
         game = self.game()

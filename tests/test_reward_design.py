@@ -86,7 +86,7 @@ class RewardDesignTests(unittest.TestCase):
         self.assertEqual(enhanced["Ability Points"] - baseline["Ability Points"], 3)
         self.assertEqual(enhanced["City Control Points"] - baseline["City Control Points"], 2)
 
-    def test_income_is_neutral_when_projected_score_does_not_change(self):
+    def test_income_does_not_change_projected_score(self):
         game = self.game()
         income = next(
             action for action in game.get_legal_actions() if isinstance(action, IncomeInteraction)

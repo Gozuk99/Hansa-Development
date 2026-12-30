@@ -210,6 +210,48 @@ class CompleteTestRunnerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Targeted discovery differs", result.stderr)
 
+    def test_source_alias_duplicate_rejected_but_distinct_fixtures_supported(self):
+        # Simulate importing a discovered module through a second namespace.
+        # Its test IDs differ, but the original physical methods are identical.
+        alias = """
+import importlib.util
+from pathlib import Path
+import sys
+spec = importlib.util.spec_from_file_location('other_namespace', Path(__file__).with_name('test_targeted_state_generator.py'))
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+Imported = module.Fixture
+"""
+        for mode in ((), ("--serial",)):
+            with self.subTest(mode=mode):
+                result = self.run_fixture(FIXTURE, alias, *mode)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Duplicate test source identity", result.stderr)
+                self.assertIn("other_namespace.Fixture.test_a", result.stderr)
+                self.assertIn("test_targeted_state_generator.Fixture.test_a", result.stderr)
+
+        class Base(unittest.TestCase):
+            def test_example(self):
+                pass
+
+        class First(Base):
+            pass
+
+        class Second(Base):
+            pass
+
+        class Parameterized(Base):
+            def __init__(self, parameter):
+                super().__init__("test_example")
+                self.parameter = parameter
+
+            def id(self):
+                return f"{super().id()}[{self.parameter}]"
+
+        cases = [First("test_example"), Second("test_example"), Parameterized(1), Parameterized(2)]
+        self.assertEqual(_ids(cases), [case.id() for case in cases])
+
     def test_complete_discovery_includes_teacher_root_and_preserves_custom_scope(self):
         primary, teachers, custom = (
             unittest.TestSuite((unittest.FunctionTestCase(lambda: None),)) for _ in range(3)

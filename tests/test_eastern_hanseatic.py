@@ -148,11 +148,24 @@ class EasternHanseaticTests(unittest.TestCase):
 
     def test_maritime_routes_expose_and_require_exact_merchant_posts(self):
         game = self.game()
+        expected = {
+            ("Mismar", "Stralsund"): 2,
+            ("Stralsund", "Malmo"): 2,
+            ("Malmo", "Visby"): 1,
+            ("Malmo", "Danzig"): 1,
+        }
+        self.assertEqual(
+            {
+                tuple(city.name for city in route.cities): route.required_circles
+                for route in game.selected_map.routes
+                if route.required_circles
+            },
+            expected,
+        )
         for route in game.selected_map.routes:
-            if route.required_circles:
-                required = [post.required_shape for post in route.posts]
-                self.assertEqual(required.count("circle"), route.required_circles)
-                self.assertTrue(all(shape in (None, "circle") for shape in required))
+            required = [post.required_shape for post in route.posts]
+            self.assertEqual(required.count("circle"), route.required_circles)
+            self.assertTrue(all(shape in (None, "circle") for shape in required))
 
     def test_permanent_privilege_develops_and_releases_trader_without_collection(self):
         game = self.game()

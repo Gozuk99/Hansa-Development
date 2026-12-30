@@ -4,8 +4,8 @@ import unittest
 
 from map_data.map_attributes import BonusMarker
 from tests import test_self_play_training as st
-from tests.test_closed_place_cycle import ClosedPlaceCycleTests
-from tests.test_extra_action_marker_noop_credit import ExtraActionMarkerNoopCreditTests
+from tests import test_closed_place_cycle as ct_fixture
+from tests import test_extra_action_marker_noop_credit as marker_fixture
 
 
 class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
         st.validate_game(game)
 
     def test_proven_unused_income_cannot_increase_plus_three_or_plus_four(self):
-        t = ExtraActionMarkerNoopCreditTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
         for marker, kind, expected in ((595, "3Actions", 50 / 3), (596, "4Actions", 75 / 4)):
             game = t._game((kind,))
             _, direct = t._trace(game, (marker, 0, 1, 258))
@@ -40,7 +40,7 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
                     )
 
     def test_proven_income_refund_can_remove_entire_marker_credit(self):
-        t = ExtraActionMarkerNoopCreditTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
         game = t._game()
         _, direct = t._trace(game, (595, 0, 258))
         _, detour = t._trace(game, (595, 0, 576, 258))
@@ -52,7 +52,7 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
         self.assertFalse(detour.decisions[-2].receives_terminal_credit)
 
     def test_actual_useful_income_and_free_interleaving_are_not_refunded(self):
-        t = ExtraActionMarkerNoopCreditTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
         for script, expected in (
             ((595, 0, 1, 576, 3, 258), 50),
             ((576, 595, 0, 1, 258), 2 * 50 / 3),
@@ -64,7 +64,7 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
                 self.assertTrue(income.receives_terminal_credit)
 
     def test_multi_marker_income_refund_preserves_earlier_full_grant(self):
-        t = ExtraActionMarkerNoopCreditTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
         game = t._game(("3Actions", "4Actions"))
         _, direct = t._trace(game, (595, 596, 0, 1, 576, 3, 4, 258))
         _, detour = t._trace(game, (595, 596, 0, 1, 576, 3, 4, 576, 258))
@@ -78,8 +78,8 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
         self.assertFalse(detour.decisions[-2].receives_terminal_credit)
 
     def test_exact_closed_place_and_clear_cycle_refunds_all_redundant_slots_all_maps(self):
-        t = ExtraActionMarkerNoopCreditTests()
-        ct = ClosedPlaceCycleTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
+        ct = ct_fixture.ClosedPlaceCycleTests()
         for case in ct.CLOSED:
             game, places, clear, winner = ct.build(case)
             self._markers(game, ("3Actions",))
@@ -107,8 +107,8 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
                 )
 
     def test_cycle_refund_across_multiple_grants_preserves_needed_first_unit(self):
-        t = ExtraActionMarkerNoopCreditTests()
-        ct = ClosedPlaceCycleTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
+        ct = ct_fixture.ClosedPlaceCycleTests()
         game, places, clear, winner = ct.build(ct.CLOSED[1])
         self._markers(game, ("3Actions", "4Actions"))
         prefix = (0, 1, 2, 576, 5, 595, 596)
@@ -122,8 +122,8 @@ class ExtraActionMarkerCycleRefundTests(unittest.TestCase):
         self.assertEqual(detour.decisions[-2].immediate_reward, -200)
 
     def test_cycle_with_a_genuine_upgrade_alternative_is_not_proved_waste(self):
-        t = ExtraActionMarkerNoopCreditTests()
-        ct = ClosedPlaceCycleTests()
+        t = marker_fixture.ExtraActionMarkerNoopCreditTests()
+        ct = ct_fixture.ClosedPlaceCycleTests()
         game, places, clear, winner = ct.build(ct.CASES[1])
         self._markers(game, ("3Actions",))
         result = ct.run_trace(game, (0, 1, 595) + places + (clear, winner))

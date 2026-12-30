@@ -121,12 +121,30 @@ class HumanTeacherTests(unittest.TestCase):
     def test_corrupt_archive_no_mutation(self):
         model = FixedPolicy()
         runner = self.runner(model)
+        # Invalid archives must not touch an existing, warm optimizer either.
+        optimizer = runner.trainer.optimizer
+        model.bias.sum().backward()
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        before = deepcopy(model.state_dict())
+        adam = deepcopy(optimizer.state_dict())
         with TemporaryDirectory() as folder:
             path = Path(folder) / "played_games/map2/3p/broken.htn"
             path.parent.mkdir(parents=True)
             path.write_text("invalid")
             path.with_suffix(".json").write_text("{}")
-            result = teacher.teach_batch(runner, root=folder)
+            with patch.object(teacher, "optimize_preferences") as optimize:
+                result = teacher.teach_batch(runner, root=folder)
+            optimize.assert_not_called()
             self.assertEqual(result["statuses"]["invalid_or_unsupported"], 1)
             self.assertFalse(result["updated"])
             self.assertEqual(path.read_text(), "invalid")
+        for key, value in before.items():
+            self.assertTrue(torch.equal(value, model.state_dict()[key]))
+        actual = optimizer.state_dict()
+        self.assertEqual(actual["param_groups"], adam["param_groups"])
+        self.assertEqual(actual["state"].keys(), adam["state"].keys())
+        for index, state in adam["state"].items():
+            self.assertEqual(actual["state"][index].keys(), state.keys())
+            for key, value in state.items():
+                self.assertTrue(torch.equal(value, actual["state"][index][key]))

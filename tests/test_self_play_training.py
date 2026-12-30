@@ -3455,6 +3455,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         self.assertEqual(eligible, frozenset({4}))
         self.assertEqual(reward, MOVE_CLAIM_COMBO_REWARD)
+        self.assertEqual(reward, 250)
 
     def test_move_pickup_route_claimability_preserves_first_observation(self):
         observed = set()
@@ -3490,9 +3491,6 @@ class SelfPlayTrainingTests(unittest.TestCase):
 
         self.assertEqual(eligible, frozenset({7}))
         self.assertEqual(reward, MOVE_CLAIM_COMBO_REWARD)
-
-    def test_move_reward_values(self):
-        self.assertEqual(MOVE_CLAIM_COMBO_REWARD, 250)
 
     def test_office_snapshot_only_counts_a_normal_route_claim(self):
         game, player = object(), object()
@@ -7476,20 +7474,68 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self._assert_capture_gameplay_equal(captured, uncaptured)
 
     def test_move1_scaffold_preserves_seeded_trace_when_condition_never_fires(self):
-        scaffolded_trainer = self.trainer(seed=101)
-        unscaffolded_trainer = self.trainer(seed=101)
-        unscaffolded_trainer.model.load_state_dict(scaffolded_trainer.model.state_dict())
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        player.perform_upgrade("Actions")
+        player.start_turn()
+        player.score = 19
+        office = game.selected_map.routes[2].cities[1].offices[0]
+        office.controller = player
+        office.owner_piece_shape = office.shape
+        office.color = player.color
+        player.personal_supply_squares -= 1
+        source = post_contexts_by_slot(game)[0][2]
+        source.claim(player, "square")
+        player.personal_supply_squares -= 1
+        validate_game(game)
 
-        scaffolded = scaffolded_trainer.collect_game(STATE)
-        with mock.patch(
-            "training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED",
-            False,
-        ):
-            unscaffolded = unscaffolded_trainer.collect_game(STATE)
+        # The only movable piece can be relocated to Kampen–Osnabruck.
+        # Then Place the other trader and claim to win. Use real seeded
+        # semantic action selection, not scripted action selection.
+        pickup = torch.zeros((1, ACTION_SPACE_SIZE))
+        pickup[0, 0] = 100
+        place = torch.zeros_like(pickup)
+        place[0, 7:9] = 100
+        claim = torch.zeros_like(pickup)
+        claim[0, 258] = 100
 
+        def collect(enabled):
+            trainer = SelfPlayTrainer(
+                model=TinyDualHead(),
+                config=TrainingConfig(
+                    max_actions=4,
+                    disable_move_action=False,
+                    tier_top_k=(1,) * 5,
+                    tier_epsilons=(0.0,) * 5,
+                    seed=101,
+                ),
+            )
+            with (
+                mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
+                mock.patch.object(
+                    trainer,
+                    "_model_outputs",
+                    side_effect=[
+                        HansaNNOutput(scores, scores) for scores in (pickup, place, place, claim)
+                    ],
+                ),
+                mock.patch("training.self_play.MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED", enabled),
+            ):
+                return trainer.collect_game(STATE)
+
+        scaffolded = collect(True)
+        unscaffolded = collect(False)
+        self.assertTrue(scaffolded.completed)
+        self.assertEqual(scaffolded.move_action_count, 1)
+        self.assertEqual(scaffolded.normal_move_effective_capacity_total, 1)
+        self.assertEqual(scaffolded.normal_move_pieces_moved_total, 1)
+        self.assertEqual(scaffolded.spent_action_count, 3)
+        self.assertEqual(scaffolded.action_trace[0], 0)
+        self.assertEqual(set(scaffolded.action_trace[1:3]), {7, 8})
+        self.assertEqual(scaffolded.action_trace[-1], 258)
         self.assertEqual(scaffolded.move1_scaffold_mask_states, 0)
-        self.assertEqual(scaffolded.action_trace, unscaffolded.action_trace)
-        self.assertEqual(scaffolded.final_scores, unscaffolded.final_scores)
+        self._assert_capture_gameplay_equal(scaffolded, unscaffolded)
 
     def test_zero_extended_legacy_model_preserves_seeded_self_play_trace(self):
         config = TrainingConfig(max_actions=200, seed=417)
