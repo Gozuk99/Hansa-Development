@@ -65,7 +65,7 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
         self.assertEqual(direct.spent_action_count, detour.spent_action_count)
         direct_claim = direct.decisions[len(self.PREFIX)]
         detour_claim = detour.decisions[-1]
-        self.assertEqual((direct_claim.immediate_reward, detour_claim.immediate_reward), (300, 300))
+        self.assertEqual((direct_claim.immediate_reward, detour_claim.immediate_reward), (450, 450))
         self.assertEqual(direct_claim.setup_claim_receipts, detour_claim.setup_claim_receipts)
         self.assertEqual(tuple(row[0] for row in detour_claim.setup_claim_receipts), (19, 25, 26))
         self.assertEqual(
@@ -79,7 +79,7 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
         # Move from the complete Book route to a genuinely different,
         # previously emptied Privilege route.
         result = self.collect(self.game(), self.PREFIX + (66, 67, 68, 85, 86, 87, 490))
-        self.assertEqual(result.decisions[-1].immediate_reward, 550)
+        self.assertEqual(result.decisions[-1].immediate_reward, 700)
         self.assertEqual(result.decisions[-1].setup_claim_receipts[0][1], "move")
         self.assertTrue(all(row.receives_terminal_credit for row in result.decisions[-7:]))
 
@@ -88,7 +88,7 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
             self.game(),
             self.PREFIX + self.BOOK_TRANSFER + (72, 37, 38, 39, 2, 576, 40, 464),
         )
-        self.assertEqual(result.decisions[-1].immediate_reward, 300)
+        self.assertEqual(result.decisions[-1].immediate_reward, 450)
         self.assertEqual(result.decisions[-1].setup_claim_receipts[0][1], "move")
         start = len(self.PREFIX)
         self.assertTrue(

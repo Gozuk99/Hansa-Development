@@ -137,8 +137,8 @@ class EqualPlaceMoveClaimTests(unittest.TestCase):
             with self.subTest(m=m):
                 direct = self.collect(self.game(m), prefix + place, complete=False)
                 detour = self.collect(self.game(m), prefix + move, complete=False)
-                self.assertEqual(direct.decisions[-1].immediate_reward, 300)
-                self.assertEqual(detour.decisions[-1].immediate_reward, 300)
+                self.assertEqual(direct.decisions[-1].immediate_reward, 450)
+                self.assertEqual(detour.decisions[-1].immediate_reward, 450)
                 self.assertEqual(detour.move_claim_conversions, 1)
                 self.assertEqual(detour.move_claim_reward_awarded, 0)
 

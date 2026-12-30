@@ -403,6 +403,18 @@ Tests must verify:
 - model weights do not change during an active game.
 
 
+### Early development bonus (early-development-v1)
+
+Add +150 to each actual, non-final advance of Actions, Bank, Book, or Privilege
+while all three game-ending clocks are early: highest live VP <= 10, at least
+six of the original twelve replacement markers remain, and fewer than half
+of the map's city completion limit is full. Evaluate the state before the
+action, but do not award an early bonus if that action triggers game end.
+The bonus is local to the upgrade, does not change real score, does not
+reward a maxed ability, and does not change Keys, office rewards, or terminal
+credit. Public board progress, not the turn or round number, determines the
+window.
+
 ### Claim-linked setup credit (immediate-linked-setup-v2)
 
 One useful actual paid route claim may add a +25 **learning-only** pool split
