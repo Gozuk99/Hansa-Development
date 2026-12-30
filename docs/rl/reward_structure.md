@@ -95,7 +95,7 @@ documented below:
 - buying Emperor's Favour; and
 - blocking or denying an opponent.
 
-They still receive a reward when their completed interaction changes the acting player's authoritative projected score.
+They still receive a reward when their completed interaction changes the acting player's authoritative projected score. For a tile purchase, the actual buyer's projected-score delta is attributed once to the observed tile choice. If the payment resolves immediately, that delta is already on the correct choice. If a separately selected bonus-marker payment resolves the purchase, the delta is transferred from the final payment decision to the initiating choice only when the purchase is observed to succeed. An incomplete or unobserved purchase receives no invented credit; the transfer does not change official scoring.
 
 ### Income efficiency
 
@@ -144,8 +144,19 @@ The current trainer also applies these deliberately shaped signals:
   bonus marker, actual/projected points, or permanent marker. A route with a
   permanent marker remains exempt even if its effect cannot be used. An actual
   Keys track advance counts even if the multiplier stays the same;
-- `+25` for newly blocking the next player's otherwise fully controlled route,
-  with the blocking piece still in place when the Move ends;
+- one flat `+25` for a verified new defensive action against the next player:
+  a displacement that disrupts their already completed valuable route, or a
+  normal Move placement that leaves a blocker on their otherwise fully
+  controlled route. The latter requires a legal, useful claim after one
+  compatible Place or Move in a simulated unblocked position. No speculative
+  Income, subsequent marker uses or general strategic value are assumed.
+  Credit belongs to the original paid displacement choice or the retained
+  blocking placement (shared across qualifying placements within a single
+  Move), never to the opponent's mandatory response or an unrelated final
+  placement. The existing once-per-blocker/threatened-player/route ledger
+  prevents repeated removal and restoration from farming this reward; a
+  genuine claim by the threatened player resets the corresponding threat.
+  This does not add a base reward or penalty for Place or Displace;
 - `+5` for placing on a route where the player already has a piece, or `+3` when
   doing so through displacement;
 - `+250` for an intermediate Privilege, Book, Actions, or Bank upgrade, except
@@ -178,6 +189,11 @@ The current trainer also applies these deliberately shaped signals:
   trained toward at least `1.0` Q above the selected restoration, with
   auxiliary weight `0.25`. This is not a reward, does not punish earlier
   pickups, and is skipped when the final placement has no such alternative;
+- an observed ordinary Move 3 marker workflow that ends with the same owners
+  and shapes (including equivalent non-maritime post rearrangements) receives
+  no winner terminal credit on its activation or subsequent interactions.
+  Actual immediate rewards are preserved and no new penalty applies. Maritime
+  posts remain distinct. A genuine relocation retains normal eligibility;
 - a local `-1,000` target for a permanent Move Any 2 workflow that restores
   the same owners and shapes or equivalent non-maritime posts;
 - a local `-1,500` target for the third and every subsequent consecutive
@@ -235,14 +251,16 @@ Paid action counts come from the original turn owner's counter, not the remainin
 actions. A free terminal response can forfeit unused actions without spending
 one; the last mandatory displacement response charges the original turn owner.
 
-The full reward vector remains the authoritative event ledger for diagnostics.
-For example, Green claiming a route may award Blue a point. Blue’s recorded
-delta is not assigned to an earlier Blue decision, nor is it treated as
-Green’s reward. Any explicit penalty already charged to Green on that claim
-remains Green’s immediate training reward. Likewise, a defense reward
-recorded for the displacer on a later opponent response is retained in the
-ledger but is not assigned to an invented or earlier learning decision.
-Official scores, winners, and all recorded deltas remain unchanged.
+The full reward vector records rewards for every seat, including passive score
+deltas for diagnostics. For example, Green claiming a route may award Blue a
+point. Blue’s recorded delta is not assigned to an earlier Blue decision, nor
+is it treated as Green’s reward. Any explicit penalty already charged to Green
+on that claim remains Green’s immediate training reward. The two verified
+workflow-local exceptions assign the existing defensive reward to the actual
+displacer or blocking placement, and an actual tile purchase's own score delta
+to the observed purchase choice instead of the payment response. These are
+exact receipt-based assignments, not general backward propagation. Official
+scores, winners and total reward amounts are unchanged by the reassignment.
 
 Only the winner terminal reward is propagated backward. Training discounts
 each seat’s terminal credit once per own turn; an eligible decision’s target
@@ -256,8 +274,9 @@ A decision ineligible for terminal credit uses its own immediate reward only.
 All interactions within a player turn have the same terminal discount; other
 players’ decisions cannot receive or replace that terminal credit. Gamma is
 `0.99` by default, stored in the training configuration and checkpoint.
-Immediate rewards and penalties never propagate backward, including within
-the same turn. Thus a losing Place (+0), Place (+5), Claim (+450) sequence
+Ordinary immediate rewards and penalties never propagate backward, including
+within the same turn. The explicitly verified workflow receipts described above
+attach a result only to the action responsible for it. Thus a losing Place (+0), Place (+5), Claim (+450) sequence
 trains on `0, 5, 450`; if the same player wins and eligible terminal credit is
 `2,000` at that turn, the targets are `2,000, 2,005, 2,450`.
 Verified demonstration ranking preferences are unchanged and their return
@@ -305,8 +324,9 @@ fixed games by win rate, final score, and game length in addition to loss. A
 falling loss alone is not evidence that the policy is improving.
 
 Reward leakage is controlled by recording a reward vector for every interaction,
-using only the acting player’s immediate reward, and maintaining separate
-terminal credit for each player. Opponent rewards never enter another player’s
+using only the acting player’s immediate reward (including the verified
+same-player workflow receipts), and maintaining separate terminal credit for
+each player. Opponent rewards never enter another player’s
 learning target. Explicit penalties, such as giving an opponent prestige during
 a route completion, remain part of the acting player’s immediate reward.
 
@@ -323,7 +343,12 @@ Tests must verify:
 - the end-game trigger bonus goes only to a triggering winner;
 - losing players retain legitimate immediate rewards;
 - ordinary rewards and penalties remain local, even within a turn;
-- passive score/reward deltas remain in the event ledger without reassignment;
+- passive score/reward deltas remain in the event ledger without general reassignment;
+- verified displacement/Move defense credit belongs only to its actual causal
+  choice and cannot be collected repeatedly from the same threat;
+- a no-op ordinary Move 3 loses only winner eligibility, not its actual immediate rewards;
+- successful observed deferred tile purchases transfer the exact score delta once,
+  without multiplying rewards or crediting bonus-marker selection;
 - only eligible terminal credit propagates, and never between seats;
 - interactions within one player turn do not discount each other;
 - gamma is configurable and checkpointed; and

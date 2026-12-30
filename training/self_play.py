@@ -94,6 +94,7 @@ from game.structured_actions import (
     PieceShape,
     PostInteraction,
     RouteInteraction,
+    TileInteraction,
 )
 from game.turn_state import TurnPhase
 from map_data.constants import (
@@ -2932,6 +2933,133 @@ def defensive_route_reward(rewarded, actor_index, threatened_index, route_slots)
     return float(MOVE_BLOCK_REWARD if new_keys else 0)
 
 
+def _credit_defensive_decision(decisions, decision_index, actor_index, reward):
+    """Attach a deferred verified reward to its real preceding decision."""
+    row = decisions[decision_index]
+    if row.acting_player_index != actor_index:
+        raise ValueError("Defensive receipt points at another player's decision")
+    deltas = list(row.player_reward_deltas)
+    deltas[actor_index] += reward
+    decisions[decision_index] = replace(
+        row,
+        player_reward_deltas=tuple(deltas),
+        immediate_reward=row.immediate_reward + reward,
+    )
+
+
+def _defensive_claim_benefits(game, actor):
+    player = game.players[actor]
+    return (
+        player.score,
+        game.projected_scores()[actor],
+        _office_count(game, player),
+        player.actions_index,
+        player.keys_index,
+        player.book,
+        player.bank,
+        PRIVILEGE_COLORS.index(player.privilege),
+        len(player.bonus_markers) + len(player.used_bonus_markers),
+    )
+
+
+def _has_useful_claim_after_unblocked_setup(game, route_slot, post_index, threatened_index):
+    """Prove a next-seat Place or Move followed by a useful Claim.
+
+    Only called for a new, retained, all-but-one occupied threatened route.
+    This proof deliberately does not speculate about additional income, marker
+    uses, or other opponents' future decisions.
+    """
+    threatened = game.players[threatened_index]
+    route = game.selected_map.routes[route_slot]
+    post = route.posts[post_index]
+    if game.turn_phase not in (TurnPhase.ACTIONS, TurnPhase.TURN_COMPLETE):
+        return False
+    if threatened.actions < 2:
+        return False
+    shapes = tuple(
+        shape
+        for shape in (PieceShape.TRADER, PieceShape.MERCHANT)
+        if post.required_shape in (None, "square" if shape is PieceShape.TRADER else "circle")
+    )
+    if not (
+        route.bonus_marker
+        or route.permanent_bonus_marker
+        or any(city.upgrade_city_type for city in route.cities)
+        or any(city.determine_controller() is threatened for city in route.cities)
+        or any(
+            city.color != DARK_GREEN
+            and city.has_empty_office()
+            and threatened.player_can_claim_office(city.get_next_open_office_color())
+            for city in route.cities
+        )
+    ):
+        return False
+    post_slot = sum(len(r.posts) for r in game.selected_map.routes[:route_slot]) + post_index
+    trial = deepcopy(game)
+    old_post = trial.selected_map.routes[route_slot].posts[post_index]
+    # Return just the hypothetical blocker to its owner's stock; no piece is
+    # invented and the live board is untouched.
+    owner = old_post.owner
+    stock_attr = f"general_stock_{old_post.owner_piece_shape}s"
+    setattr(owner, stock_attr, getattr(owner, stock_attr) + 1)
+    old_post.reset_post()
+    if trial.current_player_index != threatened_index:
+        trial.current_player.actions_remaining = 0
+        trial.current_player.ending_turn = False
+        trial.current_player_index = trial.active_player = threatened_index
+        trial.current_player = trial.players[threatened_index]
+        trial.turn_number += 1
+        if threatened_index == 0:
+            trial.round_number += 1
+        trial.current_player.start_turn(
+            extra_actions=int(trial.OneActionOwner is trial.current_player)
+        )
+        if trial.map_num == 3:
+            trial.current_player.refresh_map3_priv_actions(trial)
+    if trial.turn_phase is not TurnPhase.ACTIONS:
+        return False
+    legal = set(trial.get_legal_actions())
+    contexts = _post_contexts_by_slot(trial)
+    for shape in shapes:
+        placement = PostInteraction(post_slot, shape)
+        placed = None
+        if placement in legal:
+            placed = deepcopy(trial)
+            placed.apply_structured_action(placement)
+        else:
+            # A one-piece Move also fills this route in one paid action. The
+            # first legal compatible donor suffices: ownership/shape on the
+            # threatened route is identical regardless of which donor moves.
+            actual_shape = "square" if shape is PieceShape.TRADER else "circle"
+            for donor_slot, (donor_route_slot, _, donor) in enumerate(contexts):
+                pickup = PostInteraction(donor_slot, shape)
+                if (
+                    donor_route_slot != route_slot
+                    and donor.owner is trial.current_player
+                    and donor.owner_piece_shape == actual_shape
+                    and trial.current_player.is_valid_region_transition(donor.region, post.region)
+                    and pickup in legal
+                ):
+                    moved = deepcopy(trial)
+                    moved.apply_structured_action(pickup)
+                    if placement in moved.get_legal_actions():
+                        moved.apply_structured_action(placement)
+                        placed = moved
+                        break
+        if placed is None or placed.turn_phase is not TurnPhase.ACTIONS:
+            continue
+        before = _defensive_claim_benefits(placed, threatened_index)
+        for claim in placed.get_legal_actions():
+            if not isinstance(claim, RouteInteraction) or claim.route_slot != route_slot:
+                continue
+            claimed = deepcopy(placed)
+            claimed.apply_structured_action(claim)
+            after = _defensive_claim_benefits(claimed, threatened_index)
+            if any(new > old for old, new in zip(before, after, strict=True)):
+                return True
+    return False
+
+
 def reset_defensive_route_rewards(rewarded, claiming_index, route_slot):
     """A threatened player's completed paid claim establishes a new threat."""
     rewarded.difference_update(
@@ -3080,7 +3208,7 @@ class ClaimDeferredReceipt:
 
 
 def _claim_effect_occupancy(game):
-    """Observe actual permanent relocations, ignoring equivalent land-post swaps."""
+    """Observe marker relocations, ignoring equivalent non-maritime post swaps."""
     result = []
     for route in game.selected_map.routes:
         values = tuple(
@@ -4854,7 +4982,7 @@ class SelfPlayTrainer:
         # This is terminal-credit provenance, not another reward or combo counter.
         retained_move_claims = {}
         turn_move_workflow_ids = []
-        move_blocking_posts = set()
+        move_blocking_posts = {}
         move_completed_routes_before = set()
         move_tracking_active = False
         move_pieces_picked_up = 0
@@ -4863,6 +4991,9 @@ class SelfPlayTrainer:
         move_destination_posts = []
         permanent_move_tracking_active = False
         permanent_move_board_before = None
+        # Only attribute complete workflows whose activation was actually observed.
+        ordinary_move3_receipt = None
+        tile_purchase_receipt = None
         next_movement_workflow_id = 1
         normal_move_workflow_id = None
         permanent_move_workflow_id = None
@@ -4938,7 +5069,7 @@ class SelfPlayTrainer:
                     pending_terminal_move_workflows = []
                     pending_terminal_completed_routes = set()
                     turn_move_workflow_ids = []
-                    move_blocking_posts = set()
+                    move_blocking_posts = {}
                     move_completed_routes_before = set()
                     move_tracking_active = False
                     move_pieces_picked_up = 0
@@ -5425,6 +5556,7 @@ class SelfPlayTrainer:
                                     next_player_index,
                                     route_index,
                                     len(valuable_routes),
+                                    len(decisions),
                                 )
                     bank_capacity = acting_player.bank
                     normal_move_in_progress = _is_normal_move_in_progress(
@@ -5618,7 +5750,7 @@ class SelfPlayTrainer:
                         and context is not None
                         and context[2].owner is acting_player
                     ):
-                        move_blocking_posts = set()
+                        move_blocking_posts = {}
                         move_completed_routes_before = {
                             route_index
                             for route_index, route in enumerate(game.selected_map.routes)
@@ -5780,7 +5912,35 @@ class SelfPlayTrainer:
                         normal_move_in_progress,
                         scripted_step is not None and not demonstrated,
                     )
+                    starts_ordinary_move3 = (
+                        isinstance(action, BonusMarkerInteraction)
+                        and action.marker_slot == BONUS_MARKER_SLOT_BY_TYPE["Move3"]
+                        and action_phase
+                        in (
+                            TurnPhase.ACTIONS,
+                            TurnPhase.TURN_COMPLETE,
+                            TurnPhase.REPLACE_BONUS_MARKERS,
+                        )
+                        and not game.waiting_for_bm_move3
+                        and not game.waiting_for_buy_tile_with_bm
+                    )
+                    move3_board_before = (
+                        _claim_effect_occupancy(game) if starts_ordinary_move3 else None
+                    )
+                    starts_tile_purchase = (
+                        isinstance(action, TileInteraction)
+                        and not game.waiting_for_buy_tile_with_bm
+                    )
+                    tile_count_before = len(acting_player.tiles) if starts_tile_purchase else None
                     game._apply_prevalidated_ai_action(action_index, mask)
+                    if move3_board_before is not None and game.waiting_for_bm_move3:
+                        ordinary_move3_receipt = (len(decisions), move3_board_before)
+                    if starts_tile_purchase and game.waiting_for_buy_tile_with_bm:
+                        tile_purchase_receipt = (
+                            len(decisions),
+                            observation.observer_index,
+                            tile_count_before,
+                        )
                     if upgrade_tracks_before is not None:
                         _record_earned_upgrades(
                             earned_upgrades[observation.observer_index],
@@ -6142,7 +6302,7 @@ class SelfPlayTrainer:
                 )
                 movement_metrics.repeated_move_penalties += int(bool(repeated_move_penalty))
                 if move_blocks_next_player:
-                    move_blocking_posts.add(move_placement_post)
+                    move_blocking_posts[move_placement_post] = len(decisions)
                 if action_was_spent:
                     movement_metrics.spent_action_count += 1
                     # Count the paid action, not an inferred full-Move classification.
@@ -6257,21 +6417,44 @@ class SelfPlayTrainer:
                                     game.players
                                 )
                                 threatened_player = game.players[threatened_index]
-                                retained_blocked_routes = {
-                                    post_route_indices[post]
-                                    for post in move_blocking_posts
-                                    if post.owner is acting_player
-                                    and all(
-                                        other is post or other.owner is threatened_player
-                                        for other in post_routes[post].posts
-                                    )
-                                }
-                                adjusted[observation.observer_index] += defensive_route_reward(
+                                retained_blocked_routes = {}
+                                for post, row_index in move_blocking_posts.items():
+                                    slot = post_route_indices[post]
+                                    key = (observation.observer_index, threatened_index, slot)
+                                    if (
+                                        key not in rewarded_defensive_routes
+                                        and post.owner is acting_player
+                                        and all(
+                                            other is post or other.owner is threatened_player
+                                            for other in post_routes[post].posts
+                                        )
+                                        and _has_useful_claim_after_unblocked_setup(
+                                            game,
+                                            slot,
+                                            post_routes[post].posts.index(post),
+                                            threatened_index,
+                                        )
+                                    ):
+                                        retained_blocked_routes[slot] = row_index
+                                reward = defensive_route_reward(
                                     rewarded_defensive_routes,
                                     observation.observer_index,
                                     threatened_index,
                                     retained_blocked_routes,
                                 )
+                                if reward:
+                                    rows = set(retained_blocked_routes.values())
+                                    for row_index in rows:
+                                        share = reward / len(rows)
+                                        if row_index == len(decisions):
+                                            adjusted[observation.observer_index] += share
+                                        else:
+                                            _credit_defensive_decision(
+                                                decisions,
+                                                row_index,
+                                                observation.observer_index,
+                                                share,
+                                            )
                             acting_player.rewarded_move_focus_route_slots = update_move_route_focus(
                                 acting_player.rewarded_move_focus_route_slots,
                                 Counter(
@@ -6279,7 +6462,7 @@ class SelfPlayTrainer:
                                 ),
                             )
                         player_reward_deltas = tuple(adjusted)
-                        move_blocking_posts = set()
+                        move_blocking_posts = {}
                         move_completed_routes_before = set()
                         move_tracking_active = False
                         move_pieces_picked_up = 0
@@ -6412,10 +6595,18 @@ class SelfPlayTrainer:
                     acting_player_index=observation.observer_index,
                     projected_reward_deltas=score_reward_deltas,
                 )
-                if pending_disruption is not None and game.turn_phase is TurnPhase.ACTIONS:
-                    disrupting_player, threatened_player, route_slot, threats_before = (
-                        pending_disruption
-                    )
+                if (
+                    pending_disruption is not None
+                    and not game.waiting_for_displaced_player
+                    and action_was_spent
+                ):
+                    (
+                        disrupting_player,
+                        threatened_player,
+                        route_slot,
+                        threats_before,
+                        row_index,
+                    ) = pending_disruption
                     threats_after = valuable_completed_route_slots(
                         game, game.players[threatened_player]
                     )
@@ -6427,9 +6618,14 @@ class SelfPlayTrainer:
                             (route_slot,),
                         )
                         if reward:
-                            adjusted = list(player_reward_deltas)
-                            adjusted[disrupting_player] += reward
-                            player_reward_deltas = tuple(adjusted)
+                            if row_index == len(decisions):
+                                adjusted = list(player_reward_deltas)
+                                adjusted[disrupting_player] += reward
+                                player_reward_deltas = tuple(adjusted)
+                            else:
+                                _credit_defensive_decision(
+                                    decisions, row_index, disrupting_player, reward
+                                )
                     pending_disruption = None
                 setup_receipts = setup_tracker.after(
                     setup_before,
@@ -6536,6 +6732,43 @@ class SelfPlayTrainer:
                         ),
                     )
                 )
+                if ordinary_move3_receipt is not None and not game.waiting_for_bm_move3:
+                    start_index, board_before = ordinary_move3_receipt
+                    ordinary_move3_receipt = None
+                    # Used and unused markers have equal scoring value. Spending
+                    # Move3 without changing any strategic occupancy is not a
+                    # useful action, even if the player later wins. Preserve its
+                    # immediate rewards, if any; add no penalty.
+                    if _claim_effect_occupancy(game) == board_before:
+                        for row_index in range(start_index, len(decisions)):
+                            decisions[row_index] = replace(
+                                decisions[row_index], receives_terminal_credit=False
+                            )
+                if tile_purchase_receipt is not None and not game.waiting_for_buy_tile_with_bm:
+                    start_index, buyer_index, tiles_before = tile_purchase_receipt
+                    tile_purchase_receipt = None
+                    # A tile with two markers resolves on the tile-choice row.
+                    # With three or more, the same purchase resolves on the
+                    # final payment row. Move the actual score delta, once, to
+                    # the initiating choice so payment does not inherit it.
+                    if (
+                        observation.observer_index == buyer_index
+                        and len(acting_player.tiles) == tiles_before + 1
+                    ):
+                        tile_reward = score_reward_deltas[buyer_index]
+                        if tile_reward:
+                            for row_index, adjustment in (
+                                (start_index, tile_reward),
+                                (len(decisions) - 1, -tile_reward),
+                            ):
+                                row = decisions[row_index]
+                                deltas = list(row.player_reward_deltas)
+                                deltas[buyer_index] += adjustment
+                                decisions[row_index] = replace(
+                                    row,
+                                    immediate_reward=row.immediate_reward + adjustment,
+                                    player_reward_deltas=tuple(deltas),
+                                )
                 if permanent_no_change:
                     for row_index in range(len(decisions) - 1, -1, -1):
                         row = decisions[row_index]
