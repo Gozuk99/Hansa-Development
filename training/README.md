@@ -780,9 +780,12 @@ movement, displacement, upgrades, income and other paid actions retain the
 normal marker-use rules.
 
 Current training checkpoints and new result/archive rows identify
-`reward_attribution_protocol=immediate-linked-setup-v2` after the defensive,
-movement and bonus-marker attribution corrections. The earlier
-`immediate-linked-setup-v1` rows retain their original attribution label. Missing historical
+`reward_attribution_protocol=immediate-linked-setup-v2+early-development-v1`.
+Early non-final Actions, Bank, Book and Privilege track advances earn an extra
+150 while the highest VP is at most 10, at least half of the draw supply remains,
+and fewer than half of the city completion limit is reached. Keys, final upgrades,
+office scores, and ordinary winner rewards are unchanged. The earlier
+`immediate-linked-setup-v1` and `immediate-linked-setup-v2` rows retain their original attribution labels. Missing historical
 values are labeled `legacy-reward-to-go` in reporting. Historical rows remain
 unchanged apart from metadata/header migration; their old four-part chart keys
 remain valid. The runner resumes existing checkpoints with model weights, Adam

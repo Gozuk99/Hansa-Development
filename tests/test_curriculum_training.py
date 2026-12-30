@@ -1567,7 +1567,10 @@ class CurriculumTrainingTests(unittest.TestCase):
                 None,
                 3,
             )
-            self.assertEqual(current["reward_attribution_protocol"], "immediate-linked-setup-v2")
+            self.assertEqual(
+                current["reward_attribution_protocol"],
+                "immediate-linked-setup-v2+early-development-v1",
+            )
             runner._append_csv((current,))
             with path.open(newline="", encoding="utf-8") as stream:
                 rows = list(csv.DictReader(stream))
@@ -1577,7 +1580,10 @@ class CurriculumTrainingTests(unittest.TestCase):
             self.assertEqual(rows[1]["reward_attribution_protocol"], "immediate-linked-setup-v1")
             self.assertEqual(rows[1]["linked_setup_claim_count"], "3")
             self.assertEqual(rows[1]["linked_setup_credit_total"], "75")
-            self.assertEqual(rows[2]["reward_attribution_protocol"], "immediate-linked-setup-v2")
+            self.assertEqual(
+                rows[2]["reward_attribution_protocol"],
+                "immediate-linked-setup-v2+early-development-v1",
+            )
             self.assertEqual(rows[2]["linked_setup_claim_count"], "2")
             self.assertEqual(float(rows[2]["linked_setup_credit_total"]), 50.0)
 

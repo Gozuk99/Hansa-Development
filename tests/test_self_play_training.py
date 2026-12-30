@@ -8032,7 +8032,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
             trainer.save_checkpoint(checkpoint, (STATE,), curriculum_state=curriculum_state)
             payload = torch.load(checkpoint, weights_only=True)
             self.assertEqual(
-                payload.pop("reward_attribution_protocol"), "immediate-linked-setup-v2"
+                payload.pop("reward_attribution_protocol"),
+                "immediate-linked-setup-v2+early-development-v1",
             )
             torch.save(
                 dict(payload, reward_attribution_protocol="immediate-linked-setup-v1"), checkpoint
@@ -8110,7 +8111,8 @@ class SelfPlayTrainingTests(unittest.TestCase):
             restored.save_checkpoint(checkpoint, (STATE,))
             reloaded = SelfPlayTrainer.from_checkpoint(checkpoint)
             self.assertEqual(
-                reloaded.loaded_reward_attribution_protocol, "immediate-linked-setup-v2"
+                reloaded.loaded_reward_attribution_protocol,
+                "immediate-linked-setup-v2+early-development-v1",
             )
             self.assertEqual(reloaded.curriculum_state, curriculum_state)
             self.assertEqual(reloaded.progress.training_updates, 2)

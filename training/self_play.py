@@ -88,7 +88,7 @@ from game.action_schema import (
 )
 from game.game_actions import InvalidActionError
 from game.green_city_rules import GreenCityCapacityError
-from game.game_info import GREEN_CITY_SKIP_INDEX
+from game.game_info import GAME_END_SCORE, GREEN_CITY_SKIP_INDEX
 from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
@@ -167,6 +167,7 @@ POINTLESS_ROUTE_CLAIM_PENALTY = -250
 ALL_MOVE_TURN_LOCAL_TARGET = -500
 INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
 FIRST_ACTIONS_UPGRADE_REWARD = 400
+EARLY_DEVELOPMENT_UPGRADE_BONUS = 150
 KEYS_TRACK_ADVANCEMENT_REWARD = 25
 EXTRA_ACTION_MARKER_REWARDS = {
     BONUS_MARKER_SLOT_BY_TYPE["3Actions"]: (3, 50.0),
@@ -3558,7 +3559,23 @@ def pointless_route_claim_penalty(
     return 0.0 if gained_outcome else float(POINTLESS_ROUTE_CLAIM_PENALTY)
 
 
-def intermediate_ability_upgrade_reward(values_before, values_after):
+def early_development_window(game):
+    """Remain early only while all three public game-ending clocks are below halfway.
+
+    The draw supply always starts with twelve markers, including promo games.
+    Use its remaining count, never the hidden marker types or order.
+    """
+    starting_supply = sum(game.selected_map.STANDARD_BONUS_MARKER_SUPPLY.values())
+    return (
+        not game.game_end
+        and not game.game_end_pending_immediate_resolution
+        and max(player.score for player in game.players) <= GAME_END_SCORE / 2
+        and 2 * len(game.selected_map.bonus_marker_pool) >= starting_supply
+        and 2 * game.current_full_cities_count < game.selected_map.max_full_cities
+    )
+
+
+def intermediate_ability_upgrade_reward(values_before, values_after, *, early_development=False):
     """Reward non-final steps on the four non-Keys ability tracks."""
     reward = 0
     for ability, before, after in zip(INTERMEDIATE_REWARDED_ABILITIES, values_before, values_after):
@@ -3571,6 +3588,8 @@ def intermediate_ability_upgrade_reward(values_before, values_after):
                 if ability == "actions" and before == 0 and after == 1
                 else INTERMEDIATE_ABILITY_UPGRADE_REWARD
             )
+            if early_development:
+                reward += EARLY_DEVELOPMENT_UPGRADE_BONUS
     return float(reward)
 
 
@@ -6258,6 +6277,7 @@ class SelfPlayTrainer:
                         else getattr(acting_player, ability)
                         for ability in INTERMEDIATE_REWARDED_ABILITIES
                     )
+                    early_development_before = early_development_window(game)
                     if detailed_profiling:
                         context_seconds += perf_counter() - context_started
                     end_was_pending = game.game_end or game.game_end_pending_immediate_resolution
@@ -6448,7 +6468,10 @@ class SelfPlayTrainer:
                 # Each Keys track advance releases a square into personal supply.
                 # Network point gains already appear in score_reward_deltas.
                 ability_upgrade_reward = intermediate_ability_upgrade_reward(
-                    abilities_before, abilities_after
+                    abilities_before,
+                    abilities_after,
+                    early_development=early_development_before
+                    and not (game.game_end or game.game_end_pending_immediate_resolution),
                 ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
                     0, acting_player.keys_index - keys_index_before
                 )
