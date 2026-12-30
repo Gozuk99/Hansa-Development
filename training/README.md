@@ -97,26 +97,17 @@ not a backup copy. For the canonical-post trial:
 python tools/chart_training_results.py --input training_output/expanded_owner_post_symmetry/training_checkpoint.pth.run/results.csv --open
 ```
 
-The dashboard header identifies the source CSV and model representation, and
-lists the available historical cohorts. By default, it shows only the latest
-layout/owner/post/action-selection cohort, retaining original game and batch
-coordinates. To view an older cohort, pass the key displayed in the header
-(e.g. `--representation 2:2:0:legacy`). To retain the full historical chart,
-pass `--representation all`; this explicitly mixed view hides the latest-ten
-summary rather than combining different models into a current-model metric.
-No CSV rows are changed or removed.
-Rerun the command to include new results; reopening or refreshing an already
-generated HTML file does not reread the CSV.
-The dashboard calculates rolling loss statistics from the recorded `latest_loss`.
+The main chart defaults to Fresh training games. Change the dropdowns to view
+other starting stages, fixed evaluation, individual maps, player counts or
+metrics. Each point is a batch average (median for loss); dashed lines show a
+straight trend across batches. Tier score and win tables have their own scope.
+Detailed upgrade and movement diagnostics are collapsed below.
 
-Every training and evaluation row also records the raw paid-action movement
-counters: Move and spent-action counts, pointless Move workflows, repeated-Move
-and all-Move-turn penalty counts, route-creating Moves, and immediate
-Move-to-Claim conversions. The dashboard derives ratios safely from those raw
-counters. It aggregates the
-fixed evaluation games by batch and applies its existing map and player filters.
-The dashboard separates Standard and Fresh evaluation results. These values
-are diagnostics and do not add or change any reward.
+**Model and results history** shows the source and available model/reward
+versions. The default is the latest comparable version. To view an older
+version, pass its key (e.g. `--representation 2:2:0:legacy`).
+`--representation all` shows mixed history but disables the main trend lines.
+No CSV rows are changed. Rerun the command to include new games.
 
 ### Try the new model inputs without replacing your model
 

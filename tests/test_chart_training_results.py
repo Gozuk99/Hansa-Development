@@ -544,7 +544,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertEqual(chart.count("data-evaluation-panel"), 1)
             self.assertNotIn("data-map=", chart)
             top_sections = (
-                "Winner percentage by tier",
+                "Batch trends",
                 "Tier performance by player count",
                 "Scores when each tier wins or loses",
                 "Evaluation — Fresh",
@@ -554,7 +554,7 @@ class TrainingResultsChartTests(unittest.TestCase):
                 sorted(dashboard.index(title) for title in top_sections),
             )
             self.assertIn(
-                "Cumulative across all training-history games in results.csv.",
+                "completed games in the selected results history, all maps and table sizes.",
                 dashboard,
             )
 
