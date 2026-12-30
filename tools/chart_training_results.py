@@ -1535,8 +1535,8 @@ def _tier_player_count_charts(
 def _tier_scope_dashboard(counts):
     scopes = counts.get("tier_scopes", {})
     options = (
-        ("training_fresh", "Training — Fresh", "training_fresh"),
         ("training_all", "Training — all stages", "training_all"),
+        ("training_fresh", "Training — Fresh", "training_fresh"),
         (
             "evaluation_fresh",
             "Fixed evaluation — Fresh",
@@ -1556,7 +1556,7 @@ def _tier_scope_dashboard(counts):
             heading=False,
         )
         parts.append(
-            f'<div data-tier-view="{key}"{" hidden" if key != "training_fresh" else ""}>{chart or "<p>No completed tier data in this selection.</p>"}</div>'
+            f'<div data-tier-view="{key}"{" hidden" if key != "training_all" else ""}>{chart or "<p>No completed tier data in this selection.</p>"}</div>'
         )
     choices = "".join(f'<option value="{key}">{title}</option>' for key, title, _ in options)
     return f'<section class="card tier-scope"><h2>Tier performance by player count</h2><label>Tier statistics: <select data-tier-scope>{choices}</select></label>{"".join(parts)}</section>'
@@ -1993,7 +1993,7 @@ def _earned_upgrades_dashboard(counts):
         )
         sections = []
         for group, title in (
-            ("stage", "By starting stage"),
+            ("stage", "Upgrades by starting stage"),
             ("tier", "By tier"),
             ("seat", "By player seat"),
             ("stage_tier", "By starting stage and tier"),
@@ -2009,26 +2009,31 @@ def _earned_upgrades_dashboard(counts):
                 record = groups[key]
                 games = record["player_games"]
                 totals = record["totals"]
-                cells = "".join(f"<td>{n:,} / {n / games:.2f}</td>" for n in totals)
+
+                def cell(total):
+                    return f"<td><strong>{total / games:.2f} avg</strong><br><span>{total:,} total</span></td>"
+
+                cells = "".join(cell(n) for n in totals)
                 name = f"{stage.title()} · {label}" if group.startswith("stage_") else label
                 rows.append(
                     f"<tr><td>{html.escape(name)}</td><td>{games:,}</td>"
-                    f"{cells}<td>{sum(totals):,} / {sum(totals) / games:.2f}</td></tr>"
+                    f"{cells}{cell(sum(totals))}</tr>"
                 )
             sections.append(
                 f'<details class="diagnostic-section"><summary>{title}</summary>'
                 f'<div class="score-summary"><table><thead><tr><th>Group</th>'
-                f"<th>Player-games</th>{headings}<th>All upgrades</th></tr></thead>"
+                f"<th>Players counted</th>{headings}<th>All upgrades</th></tr></thead>"
                 f"<tbody>{''.join(rows)}</tbody></table></div></details>"
             )
         panels.append(
             f"<h3>{run_type.title()}</h3>"
             f"<p>Measured {known:,} completed games; {unknown:,} historical/unknown excluded. "
-            f"{overall['player_games']:,} player-games.</p>"
+            f"{overall['player_games']:,} players counted across those games.</p>"
             f"<table><thead><tr><th>Ability</th><th>Total graph</th><th>Total</th>"
-            f"<th>Average/player-game</th></tr></thead><tbody>{bars}</tbody></table>"
+            f"<th>Average per player</th></tr></thead><tbody>{bars}</tbody></table>"
             f"<p>Total independently earned upgrades: {sum(overall['totals']):,}. "
-            "Breakdowns below show total / average per player-game.</p>"
+            "Each cell shows upgrades per player (top) and the total (bottom). "
+            "Each player in each game counts once, even if they earn no upgrades.</p>"
             + _earned_upgrade_batch_graph(counts, run_type)
             + "".join(sections)
         )
@@ -2134,8 +2139,8 @@ border-radius:8px; background:#172033; }}
 {_representation_scope(counts, row_count, source_path)}
 
 {summary}
-{overview_html(counts)}
 {_tier_scope_dashboard(counts)}
+{overview_html(counts)}
 <details class="card"><summary>Detailed upgrade breakdowns</summary>{_earned_upgrades_dashboard(counts)}</details>
 <details class="card"><summary>Detailed training statistics</summary>{_training_turn_dashboard(counts)}</details>
 <details class="card"><summary>Detailed evaluation and movement diagnostics</summary>{_evaluation_dashboard(counts)}</details>
