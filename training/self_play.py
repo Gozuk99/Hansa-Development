@@ -93,6 +93,7 @@ from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.public_seat_facts import public_facts_and_projected_scores
+from game.route_planning import select_route_plan, step_matches
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
@@ -141,7 +142,7 @@ from training.upgrade_detour import (
 )
 from training.prepared_opening import PreparedOpeningGoal, goal_is_useful, validate_prepared_start
 from training.tou_schedule import pause_training, paused_seconds
-from training.results_schema import EARNED_UPGRADE_ABILITIES
+from training.results_schema import EARNED_UPGRADE_ABILITIES, ROUTE_PLANNING_PROTOCOL
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -377,8 +378,11 @@ class TrainingConfig:
     tier_epsilons: tuple[float, ...] = DEFAULT_TIER_EPSILONS
     tier_rosters: TierRosterConfig = field(default_factory=TierRosterConfig)
     learn_avoidable_move_undos: bool = False
+    route_planning: bool = False
 
     def __post_init__(self):
+        if type(self.route_planning) is not bool:
+            raise ValueError("route_planning must be a boolean")
         if type(self.learn_avoidable_move_undos) is not bool:
             raise ValueError("learn_avoidable_move_undos must be a boolean")
         if type(self.full_income_square_green_city) is not bool:
@@ -464,6 +468,8 @@ class ActionSelection:
     legal_action_count: int
     equivalent_action_indices: tuple[int, ...] = ()
     semantic_q_scores: tuple[float, ...] = ()
+    route_planned: bool = False
+    route_plan_original_action: int | None = None
 
 
 @dataclass(frozen=True)
@@ -551,6 +557,8 @@ class TrainingDecision:
     setup_claim_receipts: tuple[tuple[int, str, tuple[int, ...]], ...] = ()
     setup_claim_eligible: bool = False
     setup_claim_forced_posts: int = 0
+    route_planned: bool = False
+    route_plan_original_action: int | None = None
 
 
 @dataclass(frozen=True)
@@ -699,6 +707,13 @@ class CompletedTrajectory:
     earned_upgrades_by_seat: tuple[tuple[int, ...], ...] | None = None
     linked_setup_claim_count: int = 0
     linked_setup_credit_total: float = 0.0
+    route_planning_enabled: bool = False
+    route_plan_attempts: int = 0
+    route_plans_committed: int = 0
+    route_plans_converted: int = 0
+    route_plans_aborted: int = 0
+    route_plan_interactions: int = 0
+    route_plan_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -819,7 +834,7 @@ class PointlessMoveAttributionAudit:
 
     @staticmethod
     def _selection_source(selection):
-        if selection is None or selection.role != "initial_pickup":
+        if selection is None or selection.role != "initial_pickup" or selection.scripted:
             return "other"
         if selection.used_epsilon:
             return "epsilon_random"
@@ -4753,6 +4768,7 @@ class SelfPlayTrainer:
         green_city_tribute_rules_version=0,
         use_emperors_favour=None,
         earned_upgrades_by_seat=None,
+        route_plan_metrics=None,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
@@ -4888,6 +4904,7 @@ class SelfPlayTrainer:
             earned_upgrades_by_seat=earned_upgrades_by_seat if completed else None,
             linked_setup_claim_count=linked_claim_count,
             linked_setup_credit_total=sum(linked_amounts.values()),
+            **(route_plan_metrics or {}),
         )
         if completed:
             self.progress.completed_games += 1
@@ -5165,6 +5182,137 @@ class SelfPlayTrainer:
             else NORMAL_EXPLORATION_MODE
         )
         decisions = []
+        # Route planning is AI-only and deliberately opt-in. A scripted
+        # demonstration or prepared first choice is never replaced.
+        route_planning_enabled = bool(
+            self.config.route_planning
+            and not saved_practice
+            and map2_practice_first_action is None
+            and not use_income_green_policy
+        )
+        plan_steps = []
+        route_plan_metrics = {
+            "route_planning_enabled": route_planning_enabled,
+            "route_plan_attempts": 0,
+            "route_plans_committed": 0,
+            "route_plans_converted": 0,
+            "route_plans_aborted": 0,
+            "route_plan_interactions": 0,
+            "route_plan_seconds": 0.0,
+        }
+
+        def abort_route_plan():
+            if plan_steps:
+                route_plan_metrics["route_plans_aborted"] += 1
+                plan_steps.clear()
+
+        def take_route_step(groups, legal, q_values):
+            # Do not sample epsilon or TopK again between committed steps.
+            if not plan_steps:
+                return None
+            step = plan_steps[0]
+            if not step_matches(game, step, legal):
+                abort_route_plan()
+                return None
+            group = next((group for group in groups if step.action_index in group), None)
+            if group is None:
+                abort_route_plan()
+                return None
+            plan_steps.pop(0)
+            return ActionSelection(
+                step.action_index,
+                False,
+                0,  # Not a model-ranked selection.
+                len(groups),
+                group,
+                self._group_mean_scores(q_values, groups),
+                route_planned=True,
+            )
+
+        def prove_route_plan(chosen, legal, groups, q_values, observer_index):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player.actions_remaining < 2
+            ):
+                return chosen
+            candidate_action = _ACTIONS_BY_INDEX[chosen.action_index]
+            if not (
+                isinstance(candidate_action, IncomeInteraction)
+                or isinstance(candidate_action, PostInteraction)
+                and post_contexts[candidate_action.post_slot][2].owner
+                in (None, game.current_player)
+            ):
+                return chosen
+            route_plan_metrics["route_plan_attempts"] += 1
+            started = perf_counter()
+            try:
+
+                def score_board(board):
+                    if board.active_player != observer_index:
+                        raise ValueError("Planner cannot score a different actor's private view")
+                    return (
+                        self._model_outputs(
+                            self.encoder.build(board).features.float().unsqueeze(0).to(device),
+                            model=(
+                                None
+                                if evaluation_models_by_seat is None
+                                else evaluation_models_by_seat[observer_index]
+                            ),
+                        )
+                        .q_values[0]
+                        .tolist()
+                    )
+
+                def legal_for_board(board):
+                    branch_mask = training_action_mask(
+                        board,
+                        disable_move_action=self.config.disable_move_action,
+                        move_general_stock_threshold=self.config.move_general_stock_threshold,
+                        restrict_prepared_opening=bool(prepared_goals),
+                        restrict_fresh_opening=restrict_fresh_opening and not evaluation,
+                    )
+                    available = _action_index_tuple(branch_mask.nonzero(as_tuple=False).flatten())
+                    if (
+                        board.waiting_for_bm_swap_office
+                        or branch_mask[SWAP_OFFICE_ACTIVATION_INDEX]
+                    ):
+                        available = ai_swap_office_indices(board, available)
+                    return available
+
+                plan = select_route_plan(
+                    game,
+                    chosen.action_index,
+                    legal,
+                    groups,
+                    q_values.tolist(),
+                    score_board,
+                    legal_for_board=legal_for_board,
+                )
+                if (
+                    plan is None
+                    or not plan.steps
+                    or not step_matches(game, plan.steps[0], legal)
+                    or not any(plan.steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(plan.steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                if first is None:
+                    # A candidate must match the live board before commitment.
+                    return chosen
+                return replace(first, route_plan_original_action=chosen.action_index)
+            except (ValueError, RuntimeError, GameInvariantError):
+                # Optional speculative clone work never authorizes a live action.
+                # A failed proof leaves the original policy choice intact.
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
         setup_tracker = SetupTracker(post_contexts)
         closed_place_cycle = ClosedPlaceCycle()
         pending_claim_receipt = None
@@ -5417,6 +5565,7 @@ class SelfPlayTrainer:
                     if detailed_profiling:
                         legality_seconds += perf_counter() - legality_started
                     if legal_indices.numel() == 0:
+                        abort_route_plan()
                         self.progress.game_completion_failures += 1
                         if (
                             game.turn_phase == TurnPhase.REPLACE_BONUS_MARKERS
@@ -5452,6 +5601,7 @@ class SelfPlayTrainer:
                                 britannia_rules_version=game.britannia_rules_version,
                                 green_city_tribute_rules_version=game.green_city_tribute_rules_version,
                                 use_emperors_favour=game.use_emperors_favour,
+                                route_plan_metrics=route_plan_metrics,
                             )
                         error = IncompleteGameError(
                             "The game has no legal interaction at "
@@ -5511,7 +5661,12 @@ class SelfPlayTrainer:
                             (index,) for index in legal_action_indices
                         )
                         training_semantic_action_groups = semantic_action_groups
-                        if saved_practice and action_number == 1:
+                        queued_selection = take_route_step(
+                            semantic_action_groups, legal_action_indices, scores
+                        )
+                        if queued_selection is not None:
+                            selection = queued_selection
+                        elif saved_practice and action_number == 1:
                             group_scores = self._group_mean_scores(scores, semantic_action_groups)
                             if not all(math.isfinite(score) for score in group_scores):
                                 raise ValueError("Model returned invalid scores for saved practice")
@@ -5687,13 +5842,19 @@ class SelfPlayTrainer:
                         )
                         if training_semantic_action_groups is None:
                             training_semantic_action_groups = semantic_action_groups
-                        selection = self._select_workflow_action(
-                            scores,
-                            legal_action_indices,
-                            tier,
-                            exploration_categories,
-                            scaffold_semantic_q_scores,
+                        queued_selection = take_route_step(
+                            semantic_action_groups, legal_action_indices, scores
                         )
+                        if queued_selection is not None:
+                            selection = queued_selection
+                        else:
+                            selection = self._select_workflow_action(
+                                scores,
+                                legal_action_indices,
+                                tier,
+                                exploration_categories,
+                                scaffold_semantic_q_scores,
+                            )
                     if scripted_step is not None:
                         actor_index, forced_index, _teach = scripted_step
                         if actor_index != observation.observer_index:
@@ -5754,9 +5915,23 @@ class SelfPlayTrainer:
                                     "Optional secondary upgrade is not legal at the taught goal"
                                 )
                     if (
+                        scripted_step is None
+                        and not prepared_first
+                        and not prepared_forced
+                        and not forced_opening
+                    ):
+                        selection = prove_route_plan(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
+                    if (
                         game.turn_phase is TurnPhase.ACTIONS
                         and scripted_step is None
                         and not prepared_forced
+                        and not selection.route_planned
                     ):
                         record_shadow_policy_metrics(
                             shadow_policy_metrics,
@@ -5769,6 +5944,7 @@ class SelfPlayTrainer:
                         and not forced_opening
                         and not prepared_forced
                         and scripted_step is None
+                        and not selection.route_planned
                     ):
                         shadow_filter_metrics.record(
                             len(decisions),
@@ -6040,7 +6216,7 @@ class SelfPlayTrainer:
                                 movement_role,
                                 selection.used_epsilon,
                                 selection.model_rank,
-                                scripted_step is not None,
+                                scripted_step is not None or selection.route_planned,
                             )
                         )
                     movement_capacity = acting_player.book
@@ -6212,6 +6388,7 @@ class SelfPlayTrainer:
                     if (
                         final_placement_pool is not None
                         and scripted_step is None
+                        and not selection.route_planned
                         and selection.model_rank == 1
                         and pointless_final_selected_type == "exact_restoration"
                         and pointless_final_nonpointless_action_groups
@@ -7212,6 +7389,8 @@ class SelfPlayTrainer:
                         setup_claim_receipts=setup_receipts,
                         setup_claim_eligible=setup_tracker.last_claim_eligible,
                         setup_claim_forced_posts=setup_tracker.last_claim_forced,
+                        route_planned=selection.route_planned,
+                        route_plan_original_action=selection.route_plan_original_action,
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=claim_terminal_eligible
@@ -7291,6 +7470,17 @@ class SelfPlayTrainer:
                         evaluation=evaluation,
                         reward_eligible=not (normal_move_completed and no_change_type),
                     )
+                if selection.route_planned:
+                    route_plan_metrics["route_plan_interactions"] += 1
+                    if not plan_steps:
+                        if (
+                            isinstance(action, RouteInteraction)
+                            and action_was_spent
+                            and realized_claim_benefit
+                        ):
+                            route_plan_metrics["route_plans_converted"] += 1
+                        else:
+                            route_plan_metrics["route_plans_aborted"] += 1
                 cycle_rows = closed_place_cycle.after(
                     game, action_index, spent=action_was_spent, beneficial=realized_claim_benefit
                 )
@@ -7404,6 +7594,7 @@ class SelfPlayTrainer:
                     tracked_turn_player.paid_actions_spent_this_turn,
                     pointless_move_audit_enabled=pointless_move_audit_enabled,
                 )
+                abort_route_plan()
                 self.progress.game_completion_failures += 1
                 error = ActionLimitExceeded(
                     f"Game did not finish within {self.config.max_actions} interactions"
@@ -7433,8 +7624,10 @@ class SelfPlayTrainer:
                     britannia_rules_version=game.britannia_rules_version,
                     green_city_tribute_rules_version=game.green_city_tribute_rules_version,
                     use_emperors_favour=game.use_emperors_favour,
+                    route_plan_metrics=route_plan_metrics,
                 )
 
+        abort_route_plan()
         if len(action_trace) < len(demonstration):
             raise IncompleteGameError("Game ended before its upgrade demonstration finished")
         if demonstration and len(decisions) <= len(demonstration):
@@ -7475,6 +7668,7 @@ class SelfPlayTrainer:
             green_city_tribute_rules_version=game.green_city_tribute_rules_version,
             use_emperors_favour=game.use_emperors_favour,
             earned_upgrades_by_seat=tuple(tuple(counts) for counts in earned_upgrades),
+            route_plan_metrics=route_plan_metrics,
         )
 
         if credited_opening_upgrades:
@@ -7506,6 +7700,7 @@ class SelfPlayTrainer:
                 or getattr(decision, "prepared_opening_forced_claim", False)
                 or decision.upgrade_demonstration
                 or decision.scripted_filler
+                or getattr(decision, "route_planned", False)
             ):
                 continue  # This was not a tier-selected move.
             tier = decision.policy_tier
@@ -8915,6 +9110,9 @@ class SelfPlayTrainer:
             "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
             "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
             "reward_attribution_protocol": REWARD_ATTRIBUTION_PROTOCOL,
+            "route_planning_protocol": ROUTE_PLANNING_PROTOCOL
+            if self.config.route_planning
+            else "off",
             "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
             "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
             "state_dict": self.model.state_dict(),
@@ -9015,6 +9213,9 @@ class SelfPlayTrainer:
                 config_values.pop(legacy_key, None)
             config_values["tier_rosters"] = TierRosterConfig.from_serialized(serialized_rosters)
         config = TrainingConfig(**config_values)
+        stored_planner = checkpoint.get("route_planning_protocol", "off")
+        if stored_planner != (ROUTE_PLANNING_PROTOCOL if config.route_planning else "off"):
+            raise ValueError("Checkpoint route-planning policy does not match its config")
         owner_version = validate_owner_input(checkpoint, "Training checkpoint")
         hidden_version = validate_hidden_width(checkpoint, "Training checkpoint")
         trainer = cls(

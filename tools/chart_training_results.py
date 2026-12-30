@@ -857,7 +857,10 @@ def _representation(row):
     representation += ":wide" if str(row.get("hidden_width_version") or "0") == "1" else ""
     reward_protocol = str(row.get("reward_attribution_protocol") or "").strip()
     if reward_protocol and reward_protocol != "legacy-reward-to-go":
-        return f"{representation}:{reward_protocol}"
+        representation += f":{reward_protocol}"
+    planner_protocol = str(row.get("route_planning_protocol") or "").strip()
+    if planner_protocol and planner_protocol != "off":
+        representation += f":route-planning-{planner_protocol}"
     return representation
 
 
@@ -1811,7 +1814,7 @@ def _representation_scope(counts, row_count=0, source_path=""):
         '<details class="scope-details"><summary>Model and results history</summary>'
         f"<p>{row_count:,} total CSV records: {html.escape(str(source_path))}</p>"
         f"<p><strong>Representation:</strong> {html.escape(technical)}. "
-        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised).</p>"
+        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised) : route planning (if enabled).</p>"
         f'<p class="hint">Available history:<br>{cohorts}. '
         "Use --representation KEY to view one cohort, or --representation all for mixed history.</p></details>"
     )

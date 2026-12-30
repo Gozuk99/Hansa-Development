@@ -813,6 +813,40 @@ already comparable windows are retained on subsequent resumes. Model weights,
 optimizer state, counters and historical results remain unchanged. Improvement
 in playing strength must be measured separately.
 
+### Experimental same-turn route planning
+
+Add `--route-planning` to a training command to test a bounded Move-to-Claim
+planner. It is **off by default**. This is an action-selection experiment, not
+a new reward, model, or rule. The normal neural network and training rewards
+remain in use. The planner checks a concrete legal same-turn sequence moving
+at full capacity and claiming a beneficial route against the selected action
+and its deterministic greedy-Q continuation for two paid actions. It does not
+replace a currently available useful upgrade, and rejects incomparable
+scoring or resource tradeoffs. This is not a proof against every possible
+future opponent response. The planner uses known standard draw supplies
+(including visible randomized starter locations); it falls back on custom or
+unknown marker supplies and unresolved private effects. Deterministic
+operation limits bound each proof (four candidate routes, 512 assignment
+nodes, 32 clones, four candidate-score calls and 24 rival interactions).
+A 0.5-second wall-time fail-safe can also fall back under load.
+Random exploration and prescribed demonstration actions are preserved.
+Keep the planner separate from the previous optional action-selection
+experiments and mixed curriculum.
+
+With this flag, evaluation uses the same planner so results measure that
+policy, not the unassisted network. Use disposable checkpoint copies for
+comparisons. When continuing a checkpoint that used planning, explicitly
+supply `--route-planning` again, or use `--no-route-planning` to return to
+ordinary play. A policy change requires a completed batch (or a checkpoint
+without curriculum history), not a partially saved batch. Neither switch
+clears model weights or historical results.
+The separate CSV policy tag and planner attempt, commitment, completed-claim,
+abort, interaction, and wall-time counters distinguish these runs from prior
+ordinary results. Planned interactions are not ordinary top-ranked choices.
+A successful planned claim verifies the action sequence, not stronger play
+or faster NN learning. Human/desktop play, recorded-game replay and teaching rules
+are not changed by this flag. It is not enabled in desktop practice.
+
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than
 by seat.

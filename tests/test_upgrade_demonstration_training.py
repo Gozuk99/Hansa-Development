@@ -674,14 +674,17 @@ class UpgradeRankingCSVTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
             stage = runner.config.stages[0]
-            for action, actor, turn, legal, expected in (
-                (2, 0, 3, True, True),
-                (1, 0, 3, True, False),
-                (1, 0, 3, False, None),
-                (2, 0, 4, True, None),
-                (2, 1, 3, True, None),
+            for action, actor, turn, legal, planned, expected in (
+                (2, 0, 3, True, False, True),
+                (1, 0, 3, True, False, False),
+                (1, 0, 3, False, False, None),
+                (2, 0, 4, True, False, None),
+                (2, 1, 3, True, False, None),
+                (2, 0, 3, True, True, None),
             ):
-                with self.subTest(action=action, actor=actor, turn=turn, legal=legal):
+                with self.subTest(
+                    action=action, actor=actor, turn=turn, legal=legal, planned=planned
+                ):
                     mask = ordinary.legal_action_mask.clone()
                     mask[2] = legal
                     trajectory.decisions = (
@@ -697,6 +700,7 @@ class UpgradeRankingCSVTests(unittest.TestCase):
                             acting_player_index=actor,
                             game_turn_number=turn,
                             legal_action_mask=mask,
+                            route_planned=planned,
                         ),
                     )
                     row = runner._trajectory_row(

@@ -315,6 +315,20 @@ def parse_args(argv=None):
         action="store_true",
         help="For a separate self-play run, take full ordinary Income and use only squares for green offices",
     )
+    planner = parser.add_mutually_exclusive_group()
+    planner.add_argument(
+        "--route-planning",
+        dest="route_planning",
+        action="store_true",
+        default=None,
+        help="EXPERIMENT: prove and commit useful same-turn Move/Claim sequences in training and evaluation",
+    )
+    planner.add_argument(
+        "--no-route-planning",
+        dest="route_planning",
+        action="store_false",
+        help="Explicitly return to ordinary action selection when resuming a route-planning checkpoint",
+    )
     parser.add_argument(
         "--shadow-filter-audit",
         action="store_true",
@@ -346,6 +360,27 @@ def parse_args(argv=None):
     )
     parser.add_argument("--skip-tier-one-promotion-check", action="store_true")
     return parser.parse_args(argv)
+
+
+def _route_planning_choice(requested, *, checkpoint_config=None, curriculum_state=None):
+    """Choose an explicit policy without changing it inside a saved partial batch."""
+    previous = getattr(checkpoint_config, "route_planning", False) is True
+    if requested is None and previous:
+        raise SystemExit(
+            "This checkpoint used route planning; pass --route-planning to continue "
+            "or --no-route-planning to return to ordinary play. Results stay separate."
+        )
+    enabled = requested is True
+    if (
+        previous != enabled
+        and curriculum_state
+        and curriculum_state.get("batch_complete") is not True
+    ):
+        raise SystemExit(
+            "Route planning can only be changed at a verified completed batch. "
+            "Resume the current policy or restore a completed checkpoint."
+        )
+    return enabled
 
 
 def _same_output(left, right):
@@ -515,6 +550,7 @@ def _mixed_experiment(args):
             args.opening_upgrade_bonus,
             args.shadow_filter_audit,
             args.full_income_square_green_city,
+            args.route_planning,
         )
     ):
         raise ValueError("Start the mixed run without other experimental switches")
@@ -541,6 +577,7 @@ def _mixed_experiment(args):
     if (
         runner.trainer.config.full_income_square_green_city
         or runner.trainer.config.learn_avoidable_move_undos
+        or getattr(runner.trainer.config, "route_planning", False) is True
     ):
         raise ValueError("Mixed training requires its original action-selection policy")
     runner.trainer.config = replace(
@@ -619,6 +656,17 @@ def _run(args):
     using_wide = production_wide or args.wide_owner_input
     schedule = current_schedule()
     stop_after_evaluation = schedule.stop_after_batch if schedule is not None else None
+    if args.route_planning and any(
+        (
+            args.learn_opening_placement,
+            args.learn_avoidable_move_undos,
+            args.full_income_square_green_city,
+            args.opening_upgrade_bonus,
+        )
+    ):
+        raise SystemExit(
+            "Keep route planning separate from prior optional action-selection experiments."
+        )
     if args.human_teaching and not args.upgrade_demonstration:
         raise SystemExit("Human teaching requires --upgrade-demonstration.")
     if args.targeted_search_teaching and not (args.search_teaching and args.upgrade_demonstration):
@@ -945,6 +993,11 @@ def _run(args):
         )
     if args.checkpoint.exists():
         trainer = SelfPlayTrainer.from_checkpoint(args.checkpoint)
+        route_planning = _route_planning_choice(
+            args.route_planning,
+            checkpoint_config=trainer.config,
+            curriculum_state=getattr(trainer, "curriculum_state", None),
+        )
         owner_input = getattr(getattr(trainer, "model", None), "owner_input_version", SCALAR)
         if (owner_input == EXPANDED) != args.expanded_owner_input:
             raise SystemExit(
@@ -1050,11 +1103,16 @@ def _run(args):
             or learn_opening
         ):
             raise SystemExit("The Income and green-office policy requires its own separate run.")
+        if route_planning and any((income_green_policy, learn_opening, learn_undo)):
+            raise SystemExit(
+                "Keep route planning separate from prior optional action-selection experiments."
+            )
         trainer.config = replace(
             trainer.config,
             full_income_square_green_city=income_green_policy,
             opening_placement_preference=learn_opening,
             learn_avoidable_move_undos=learn_undo,
+            route_planning=route_planning,
             detailed_profiling=args.detailed_profiling,
             shadow_filter_audit_enabled=args.shadow_filter_audit,
         )
@@ -1083,6 +1141,7 @@ def _run(args):
             config=TrainingConfig(
                 seed=args.seed,
                 full_income_square_green_city=args.full_income_square_green_city,
+                route_planning=_route_planning_choice(args.route_planning),
                 detailed_profiling=args.detailed_profiling,
                 shadow_filter_audit_enabled=args.shadow_filter_audit,
             ),
@@ -1097,6 +1156,10 @@ def _run(args):
         raise SystemExit("Search teaching requires the ordinary AI action-selection policy.")
     with _TrainingRunLog(log_directory) as report:
         config = _curriculum_config(args)
+        if trainer.config.route_planning is True:
+            report(
+                "Route planning: enabled (experimental training and evaluation action selection)."
+            )
         if schedule is not None:
             schedule.report = report
             # Checkpoint and command validations above run first; avoid

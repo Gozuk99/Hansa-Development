@@ -8,6 +8,15 @@ from typing import Mapping
 
 EARNED_UPGRADE_ABILITIES = ("actions", "bank", "book", "privilege", "keys")
 
+ROUTE_PLANNING_PROTOCOL = "move-claim-v1"
+ROUTE_PLAN_COUNT_FIELDS = (
+    "route_plan_attempts",
+    "route_plans_committed",
+    "route_plans_converted",
+    "route_plans_aborted",
+    "route_plan_interactions",
+)
+
 TRAINING_MATURITIES = frozenset(("fresh", "early", "mid", "late", "end"))
 
 

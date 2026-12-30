@@ -14,6 +14,7 @@ from game.action_schema import (
 )
 from game.persistence import load_game
 from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, configure_simulation_rules
+from training.results_schema import ROUTE_PLAN_COUNT_FIELDS
 
 
 FORMAT = "hansa-evaluation-v1"
@@ -72,6 +73,13 @@ def save_evaluation_record(directory, start, trajectory, row):
             trajectory, "green_city_tribute_rules_version", 0
         ),
     }
+    # The trace is replayed exactly, independent of whichever policy selected it.
+    # Add the opt-in policy provenance only to new planner-enabled records.
+    if row.get("route_planning_enabled") is True:
+        record["route_planning_enabled"] = True
+        record["route_planning_protocol"] = row["route_planning_protocol"]
+        record.update({field: row[field] for field in ROUTE_PLAN_COUNT_FIELDS})
+        record["route_plan_seconds"] = row["route_plan_seconds"]
     favour = getattr(trajectory, "use_emperors_favour", None)
     if favour is None:
         favour = row.get("emperors_favour_enabled")
