@@ -287,4 +287,4 @@ class EarnedUpgradeReportingTests(unittest.TestCase):
             self.assertEqual(
                 counts["earned_upgrade_batches"]["evaluation", 101]["totals"], [1, 1, 2, 1, 1]
             )
-            self.assertIn("Measured upgrades per player-game by batch", html)
+            self.assertIn("All-stage ability averages by batch", html)

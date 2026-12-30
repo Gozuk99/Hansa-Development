@@ -25,6 +25,14 @@ from training.results_schema import (  # noqa: E402
     maturity_from_stage_name,
 )
 
+from tools.training_chart_overview import (  # noqa: E402
+    OVERVIEW_SCRIPT,
+    PLAYER_COLORS,
+    earned_upgrade_values,
+    overview_html,
+    record_overview,
+)
+
 DEFAULT_INPUT = WIDE_RESULTS_PATH
 DEFAULT_OUTPUT = WIDE_RESULTS_PATH.with_name("results_chart.html")
 CHART_COLUMNS = (("latest_loss", "Latest training loss"),)
@@ -137,9 +145,10 @@ document.querySelectorAll('.chart').forEach(section => {
 
   const percentile = (values, fraction) => {
     const sorted = [...values].sort((a, b) => a - b);
+    if (!sorted.length) return null;
     const position = (sorted.length - 1) * fraction;
     const lower = Math.floor(position), upper = Math.min(lower + 1, sorted.length - 1);
-    return sorted[lower] * (upper - position) + sorted[upper] * (position - lower);
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
   };
   const format = value => value.toLocaleString(undefined, {maximumFractionDigits: 2});
   const aggregate = points => {
@@ -167,6 +176,7 @@ document.querySelectorAll('.chart').forEach(section => {
   function draw() {
     const ratio = window.devicePixelRatio || 1;
     const width = canvas.clientWidth, height = 390;
+    if (width <= 0) return;
     canvas.width = width * ratio; canvas.height = height * ratio;
     canvas.style.height = `${height}px`; context.setTransform(ratio, 0, 0, ratio, 0, 0);
     const margin = {left: 68, right: 20, top: 18, bottom: 38};
@@ -178,9 +188,10 @@ document.querySelectorAll('.chart').forEach(section => {
     const visible = all.filter(point => point[0] >= minX && point[0] <= maxX);
     const rawValues = visible.map(point => point[1]);
     const positiveValues = rawValues.filter(value => value > 0);
+    if (!rawValues.length) return;
     const cap = state.focus ? percentile(rawValues, .95) : Math.max(...rawValues);
     const floor = Math.max(
-      state.focus ? percentile(positiveValues, .05) : Math.min(...positiveValues), 1e-9
+      positiveValues.length ? (state.focus ? percentile(positiveValues, .05) : Math.min(...positiveValues)) : 1e-9, 1e-9
     );
     const transform = value => state.log ? Math.log10(Math.max(value, floor)) : value;
     const minY = state.log ? transform(floor) : Math.min(0, ...rawValues);
@@ -575,7 +586,7 @@ function renderEvaluationPanel(container) {
     'Tier 1 win rate by player count',
     'Descriptive rolling 10-batch win share across the same fixed fresh positions; relative share is not a standalone measure of model strength.',
     ordered,['3','4','5'].map((playerCount,index) => ({label:`Tier 1 — ${playerCount}P`,
-      color:['#2563eb','#7c3aed','#16a34a'][index],values:evaluationRolling((() => {
+      color:['#60a5fa','#4ade80','#fb923c'][index],values:evaluationRolling((() => {
         const playerBatches = new Map(filteredEvaluationBatches(
           records,map,players === 'all' ? playerCount : players
         ).map(entry => [entry.batch,entry]));
@@ -775,22 +786,12 @@ def _json_list(value: str | None):
 def _record_earned_upgrade_row(counts, row, interpreted, tiers):
     """Only known, completed games contribute; every observed seat counts (including zero)."""
     run_type = interpreted.run_type
-    values = _json_list(row.get("earned_upgrades_by_seat"))
     try:
         player_count = int(row.get("player_count") or 0)
     except (ValueError, TypeError):
         player_count = 0
-    if not (
-        player_count in (3, 4, 5)
-        and len(values) == len(tiers) == player_count
-        and all(
-            isinstance(seat, list)
-            and len(seat) == len(EARNED_UPGRADE_ABILITIES)
-            and all(type(value) is int and value >= 0 for value in seat)
-            for seat in values
-        )
-        and all(type(tier) is int and 1 <= tier <= 5 for tier in tiers)
-    ):
+    values = earned_upgrade_values(row, player_count, tiers)
+    if values is None:
         counts["earned_upgrade_coverage"][run_type, "unknown"] += 1
         return
 
@@ -889,9 +890,56 @@ def _representations(path):
     return latest, inventory
 
 
+TIER_STAT_FIELDS = (
+    "tier_games",
+    "tier_wins",
+    "tier_games_by_player_count",
+    "tier_wins_by_player_count",
+    "tier_score_total_by_player_count",
+    "tier_score_games_by_player_count",
+    "winning_score_total",
+    "winning_score_count",
+    "winning_score_min",
+    "winning_score_max",
+    "losing_score_total",
+    "losing_score_count",
+    "losing_score_min",
+    "losing_score_max",
+    "ties_by_player_count",
+)
+
+
+def _record_tier_stats(counts, player_count, assigned_tiers, winner_tiers, final_scores):
+    for tier in assigned_tiers:
+        counts["tier_games"][str(tier)] += 1
+        counts["tier_games_by_player_count"][(player_count, str(tier))] += 1
+    win_share = 1 / len(winner_tiers) if winner_tiers else 0
+    for tier in winner_tiers:
+        counts["tier_wins"][str(tier)] += win_share
+        counts["tier_wins_by_player_count"][(player_count, str(tier))] += win_share
+    if len(winner_tiers) > 1:
+        counts["ties_by_player_count"][player_count] += 1
+    winning_tier_ids = {str(tier) for tier in winner_tiers}
+    for tier, score in zip(assigned_tiers, final_scores):
+        if isinstance(score, int | float):
+            tier = str(tier)
+            key = (player_count, tier)
+            counts["tier_score_total_by_player_count"][key] += score
+            counts["tier_score_games_by_player_count"][key] += 1
+            if not winning_tier_ids:
+                continue  # Unrecorded winner is not evidence every seat lost.
+            result = "winning" if tier in winning_tier_ids else "losing"
+            counts[f"{result}_score_total"][key] += score
+            counts[f"{result}_score_count"][key] += 1
+            minimums = counts[f"{result}_score_min"]
+            maximums = counts[f"{result}_score_max"]
+            minimums[key] = score if key not in minimums else min(minimums[key], score)
+            maximums[key] = score if key not in maximums else max(maximums[key], score)
+
+
 def read_results(path: Path, max_points: int, representation="latest"):
-    latest, inventory = _representations(path)
-    selected = latest if representation == "latest" else representation
+    latest_representation, inventory = _representations(path)
+    selected = latest_representation if representation == "latest" else representation
     if selected not in (None, "all") and selected not in inventory:
         raise ValueError(f"Unknown representation {selected!r}; available: {', '.join(inventory)}")
     selected_rows = 0
@@ -936,6 +984,8 @@ def read_results(path: Path, max_points: int, representation="latest"):
         "earned_upgrade_coverage": Counter(),
         "earned_upgrade_batches": {},
         "fresh_earned_upgrade_batches": {},
+        "overview_batches": {},
+        "tier_scopes": {},
     }
     row_count = 0
     training_game_number = 0
@@ -967,6 +1017,13 @@ def read_results(path: Path, max_points: int, representation="latest"):
                 continue
             selected_rows += 1
             counts["run"][interpreted.run] += 1
+            record_overview(
+                counts["overview_batches"],
+                row,
+                interpreted,
+                completed,
+                _turn_count(row) if completed else None,
+            )
             if run_type == "training" and not completed:
                 counts["completion_reason"][completion_reason] += 1
                 continue
@@ -1111,29 +1168,29 @@ def read_results(path: Path, max_points: int, representation="latest"):
                             evaluation["tier_wins"][tier] += evaluation_win_share
                 if not completed:
                     assigned_tiers = winner_tiers = final_scores = ()
-            for tier in assigned_tiers:
-                counts["tier_games"][str(tier)] += 1
-                counts["tier_games_by_player_count"][(player_count, str(tier))] += 1
-            win_share = 1 / len(winner_tiers) if winner_tiers else 0
-            for tier in winner_tiers:
-                counts["tier_wins"][str(tier)] += win_share
-                counts["tier_wins_by_player_count"][(player_count, str(tier))] += win_share
-            if len(winner_tiers) > 1:
-                counts["ties_by_player_count"][player_count] += 1
-            winning_tier_ids = {str(tier) for tier in winner_tiers}
-            for tier, score in zip(assigned_tiers, final_scores):
-                if isinstance(score, int | float):
-                    tier = str(tier)
-                    key = (player_count, tier)
-                    counts["tier_score_total_by_player_count"][key] += score
-                    counts["tier_score_games_by_player_count"][key] += 1
-                    result = "winning" if tier in winning_tier_ids else "losing"
-                    counts[f"{result}_score_total"][key] += score
-                    counts[f"{result}_score_count"][key] += 1
-                    minimums = counts[f"{result}_score_min"]
-                    maximums = counts[f"{result}_score_max"]
-                    minimums[key] = score if key not in minimums else min(minimums[key], score)
-                    maximums[key] = score if key not in maximums else max(maximums[key], score)
+            _record_tier_stats(counts, player_count, assigned_tiers, winner_tiers, final_scores)
+            if completed:
+                if run_type == "training":
+                    scopes = ["training_all"]
+                    if interpreted.run.removesuffix("_zero_epsilon") == "training_fresh":
+                        scopes.append("training_fresh")
+                else:
+                    # Suite-version filtering matches the main evaluation view.
+                    scopes = [
+                        (
+                            "evaluation_fresh"
+                            if evaluation_set == "fresh"
+                            else "evaluation_standard",
+                            suite_version,
+                        )
+                    ]
+                for scope in scopes:
+                    scoped = counts["tier_scopes"].setdefault(
+                        scope, {field: Counter() for field in TIER_STAT_FIELDS}
+                    )
+                    _record_tier_stats(
+                        scoped, player_count, assigned_tiers, winner_tiers, final_scores
+                    )
             for column, _title in CHART_COLUMNS:
                 value = _row_value(row, column)
                 if value is not None:
@@ -1152,7 +1209,7 @@ def read_results(path: Path, max_points: int, representation="latest"):
         counts["fresh_evaluation_map_player_batches"] = latest["map_player_batches"]
     counts["representation"] = {
         "selected": selected,
-        "latest": latest,
+        "latest": latest_representation,
         "inventory": inventory,
         "selected_rows": selected_rows,
         "mixed": selected == "all" and len(inventory) > 1,
@@ -1240,28 +1297,6 @@ def _dashboard_summary(counts):
     )
 
 
-def _tier_chart(games: Counter, wins: Counter):
-    tiers = sorted(
-        games, key=lambda value: (not value.isdigit(), int(value) if value.isdigit() else value)
-    )
-    rows = []
-    for tier in tiers:
-        played = games[tier]
-        won = wins[tier]
-        rate = won / played * 100 if played else 0
-        rows.append(
-            f"<tr><td>Tier {html.escape(tier)}</td><td>{won:,.1f} / {played:,}</td>"
-            f"<td>{rate:.1f}%</td><td><div class='bar' style='width:{rate:.1f}%'></div></td></tr>"
-        )
-    return (
-        "<section class='card'><h2>Winner percentage by tier</h2>"
-        "<p class='scope-note'>Cumulative across all training-history games in results.csv.</p>"
-        "<table><tr><th>Tier</th><th>Win share / games</th><th>Win rate</th><th></th></tr>"
-        + "".join(rows)
-        + "</table></section>"
-    )
-
-
 def _svg_grouped_bar_chart(
     values, *, maximum, suffix="", baselines=None, group_by_player_count=False
 ):
@@ -1269,7 +1304,7 @@ def _svg_grouped_bar_chart(
     width, height = 1000, 320
     left, right, top, bottom = 52, 986, 18, 240
     plot_height = bottom - top
-    colors = {"3": "#2563eb", "4": "#7c3aed", "5": "#16a34a"}
+    colors = PLAYER_COLORS
 
     def y_position(value):
         return bottom - min(max(value, 0), maximum) / maximum * plot_height
@@ -1396,7 +1431,12 @@ def _score_result_summary(player_count, tiers, counts):
     )
 
 
-def _tier_player_count_charts(counts):
+def _tier_player_count_charts(
+    counts,
+    scope="Completed training and evaluation games in the selected results history.",
+    *,
+    heading=True,
+):
     games = counts["tier_games_by_player_count"]
     player_counts = ["3", "4", "5"] if games else []
     tiers = sorted(
@@ -1474,10 +1514,10 @@ def _tier_player_count_charts(counts):
         group_by_player_count=True,
     )
     return (
-        '<section class="card tier-performance"><h2>Tier performance by player count</h2>'
-        "<p class='scope-note'>Cumulative across all training-history games in results.csv.</p>"
-        "<p>Blue bars are 3-player games, purple bars are 4-player games, and green bars "
-        "are 5-player games. Orange ticks show the matching random-win baseline "
+        '<section class="card tier-performance">'
+        + ("<h2>Tier performance by player count</h2>" if heading else "")
+        + f"<p class='scope-note'>{html.escape(scope)}</p>"
+        "<p>Blue = 3P, green = 4P, orange = 5P. Gray ticks show the matching random-win baseline "
         "(33.3%, 25%, or 20%). Only tiers assigned at that player count are shown. "
         "Rulebook tie-breakers are applied; remaining shared victories split one chart win. "
         f'Shared victories: {html.escape(shared)}.</p><div class="performance-grid"><div>'
@@ -1490,6 +1530,36 @@ def _tier_player_count_charts(counts):
         f'the number of games.</p><div class="score-summary-grid">{summaries}</div></div>'
         "</section>"
     )
+
+
+def _tier_scope_dashboard(counts):
+    scopes = counts.get("tier_scopes", {})
+    options = (
+        ("training_fresh", "Training — Fresh", "training_fresh"),
+        ("training_all", "Training — all stages", "training_all"),
+        (
+            "evaluation_fresh",
+            "Fixed evaluation — Fresh",
+            ("evaluation_fresh", counts.get("current_fresh_evaluation_suite_version")),
+        ),
+        (
+            "evaluation_standard",
+            "Fixed evaluation — mid/late/end",
+            ("evaluation_standard", counts.get("current_evaluation_suite_version")),
+        ),
+    )
+    parts = []
+    for key, title, lookup in options:
+        chart = _tier_player_count_charts(
+            scopes.get(lookup, {field: Counter() for field in TIER_STAT_FIELDS}),
+            f"{title}; completed games in the selected results history, all maps and table sizes.",
+            heading=False,
+        )
+        parts.append(
+            f'<div data-tier-view="{key}"{" hidden" if key != "training_fresh" else ""}>{chart or "<p>No completed tier data in this selection.</p>"}</div>'
+        )
+    choices = "".join(f'<option value="{key}">{title}</option>' for key, title, _ in options)
+    return f'<section class="card tier-scope"><h2>Tier performance by player count</h2><label>Tier statistics: <select data-tier-scope>{choices}</select></label>{"".join(parts)}</section>'
 
 
 def _evaluation_records(map_player_batches):
@@ -1707,27 +1777,43 @@ def _evaluation_dashboard(counts):
     """
 
 
-def _representation_scope(counts):
+def _representation_scope(counts, row_count=0, source_path=""):
     scope = counts.get("representation", {})
     if not scope:
         return ""
     inventory = scope["inventory"]
     selected = scope["selected"]
-    label = (
+    entry = inventory.get(selected, {})
+    if scope["mixed"]:
+        label = "Mixed historical results — not directly comparable"
+    elif entry:
+        span = (
+            f"batch #{entry['first']}"
+            if entry["first"] == entry["last"]
+            else f"batches {entry['first']}–{entry['last']}"
+        )
+        label = f"Current results: {span}"
+        if selected != scope["latest"]:
+            label = f"Selected historical results: {span}"
+    else:
+        label = "No recorded results"
+    cohorts = "<br>".join(
+        f"{html.escape(key)}: batches {entry['first']}–{entry['last']} ({entry['rows']:,} rows)"
+        for key, entry in inventory.items()
+    )
+    technical = (
         "Mixed historical overview (not current-model measurements)"
         if scope["mixed"]
         else selected or "No recorded representation"
     )
-    cohorts = " · ".join(
-        f"{html.escape(key)}: batches {entry['first']}–{entry['last']} ({entry['rows']:,} rows)"
-        for key, entry in inventory.items()
-    )
     return (
-        f"<p><strong>Representation:</strong> {html.escape(label)} "
-        f"({scope['selected_rows']:,} selected rows). "
+        f"<p><strong>{html.escape(label)}</strong> · {scope['selected_rows']:,} selected records.</p>"
+        '<details class="scope-details"><summary>Model and results history</summary>'
+        f"<p>{row_count:,} total CSV records: {html.escape(str(source_path))}</p>"
+        f"<p><strong>Representation:</strong> {html.escape(technical)}. "
         "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised).</p>"
-        f'<p class="hint">Available history: {cohorts}. '
-        "Use --representation KEY to view one cohort, or --representation all for mixed history.</p>"
+        f'<p class="hint">Available history:<br>{cohorts}. '
+        "Use --representation KEY to view one cohort, or --representation all for mixed history.</p></details>"
     )
 
 
@@ -1777,7 +1863,7 @@ def _earned_upgrade_batch_graph(counts, run_type):
         for label, color in zip(labels, colors)
     )
     return (
-        "<h4>Measured upgrades per player-game by batch</h4>"
+        "<h4>All-stage ability averages by batch</h4>"
         f'<p class="hint">{legend}</p><svg class="tier-svg" viewBox="0 0 {width} {height}" '
         f'role="img">{"".join(svg)}</svg>'
     )
@@ -1822,11 +1908,7 @@ def _fresh_upgrade_player_count_graph(counts):
     start, end = batches[0], batches[-1]
 
     def x(batch):
-        return (
-            (left + right) / 2
-            if start == end
-            else left + (right - left) * (batch - start) / (end - start)
-        )
+        return left + (right - left) * (batch - start) / max(1, end - start)
 
     def y(value):
         return bottom - (bottom - top) * (value - minimum) / (maximum - minimum)
@@ -1951,8 +2033,8 @@ def _earned_upgrades_dashboard(counts):
             + "".join(sections)
         )
     return (
-        '<section class="card"><h2>Independently earned ability upgrades</h2>'
-        "<p>Actual track advances during play, including a 3→3 Actions step and "
+        '<section class="card"><h2>Earned upgrades by ability</h2>'
+        "<p>Advances earned during play, including a 3→3 Actions step and "
         "bonus-marker upgrades. Starting upgrades and forced lesson actions are excluded. "
         "Zero means measured no advances; unknown historical games are not counted. "
         "Stage is the starting board stage, not when the upgrade occurred.</p>"
@@ -2009,7 +2091,7 @@ td:last-child {{ text-align:right; }} .legend span {{ margin-right:18px; }}
 .tier-svg {{ width:100%; height:auto; }} .tier-svg text {{ font:11px system-ui; fill:#cbd5e1; }}
 .tier-svg .tier-label {{ font-weight:600; }} .svg-grid {{ stroke:#475569; stroke-width:1; }}
 .svg-x-grid {{ stroke:#334155; stroke-width:1; }}
-.svg-baseline {{ stroke:#f97316; stroke-width:2; stroke-dasharray:8 5; }}
+.svg-baseline {{ stroke:#94a3b8; stroke-width:2; stroke-dasharray:8 5; }}
 .tier-legend {{ margin:2px 0 0; font-size:12px; }} .tier-legend span {{ margin-right:18px; }}
 .win-rate-key {{ color:#60a5fa; }} .random-key {{ color:#fb923c; }}
 .score-summary {{ overflow-x:auto; margin-top:18px; }} .score-summary th,
@@ -2040,23 +2122,26 @@ border-radius:8px; background:#172033; }}
 .compact-summary strong {{ color:#94a3b8; font-size:12px; }}
 .compact-summary span {{ font-size:22px; font-weight:700; margin-top:3px; }}
 .compact-summary p {{ grid-column:1/-1; margin:0; }}
+.overview-controls {{ display:flex; flex-wrap:wrap; gap:12px; align-items:end; }}
+.overview-controls label {{ display:flex; flex-direction:column; gap:4px; font-size:13px; }}
+.overview-controls select {{ max-width:100%; }} .card > summary,.scope-details > summary {{ cursor:pointer; font-weight:600; }}
+.tier-scope .tier-performance {{ margin:10px 0 0; padding:0; border:0; background:transparent; box-shadow:none; }}
+.tier-scope label {{ display:block; margin-bottom:8px; }}
+.scope-details {{ color:#94a3b8; font-size:12px; overflow-wrap:anywhere; }}
 @media (max-width:620px) {{ .compact-summary {{ grid-template-columns:1fr; }} }}
 </style></head><body>
 <h1>Hansa training results</h1>
-<p>{row_count:,} rows read from {html.escape(str(source_path))}</p>
-{_representation_scope(counts)}
-<p class="legend"><span style="color:{COLORS["training"]}">Training</span>
-<span style="color:{COLORS["evaluation"]}">Evaluation</span></p>
+{_representation_scope(counts, row_count, source_path)}
+
 {summary}
-{_tier_chart(counts["tier_games"], counts["tier_wins"])}
-{_tier_player_count_charts(counts)}
-{_training_turn_dashboard(counts)}
-{_earned_upgrades_dashboard(counts)}
-{_evaluation_dashboard(counts)}
-<section class="card optimization-heading"><h2>Optimization diagnostics</h2>
-<p>Raw loss remains available for optimization monitoring; gameplay and fixed evaluation
-metrics above are the primary model-quality views.</p></section>
-{charts}
+{overview_html(counts)}
+{_tier_scope_dashboard(counts)}
+<details class="card"><summary>Detailed upgrade breakdowns</summary>{_earned_upgrades_dashboard(counts)}</details>
+<details class="card"><summary>Detailed training statistics</summary>{_training_turn_dashboard(counts)}</details>
+<details class="card"><summary>Detailed evaluation and movement diagnostics</summary>{_evaluation_dashboard(counts)}</details>
+<details class="card optimization-heading"><summary>Optimization diagnostics</summary>
+<p>Raw loss helps monitor optimization, not playing strength.</p>{charts}</details>
+<script>{OVERVIEW_SCRIPT}</script>
 <script>{DASHBOARD_SCRIPT}</script></body></html>"""  # noqa: E501 - Embedded CSS/HTML.
 
 
