@@ -11,6 +11,7 @@ from tools.chart_training_results import (
     _chart_ceiling,
     _evaluation_dashboard,
     _evaluation_records,
+    _fresh_upgrade_trend,
     _latest_complete_evaluation_summary,
     _statistics,
     _tier_player_count_charts,
@@ -20,6 +21,84 @@ from tools.chart_training_results import (
 
 
 class TrainingResultsChartTests(unittest.TestCase):
+    def test_fresh_upgrade_chart_separates_table_sizes_batches_and_eval(self):
+        fields = (
+            "game#",
+            "batch#",
+            "run",
+            "player_count",
+            "tier_to_seat_assignments",
+            "completion_reason",
+            "earned_upgrades_by_seat",
+        )
+
+        def row(game, batch, run, n, total, reason="normal"):
+            values = [[0] * 5 for _ in range(n)]
+            if total is not None:
+                for i in range(total):
+                    values[i % n][(i // n) % 5] += 1
+            return (
+                game,
+                batch,
+                run,
+                n,
+                json.dumps(list(range(1, n + 1))),
+                reason,
+                json.dumps(values) if total is not None else "",
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            with path.open("w", newline="", encoding="utf-8") as output:
+                writer = csv.writer(output)
+                writer.writerow(fields)
+                writer.writerows(
+                    (
+                        row(1, 1008, "training_fresh", 3, 6),
+                        row(2, 1008, "training_fresh_zero_epsilon", 3, 7),
+                        row(3, 1008, "training_fresh", 4, 9),
+                        row(4, 1008, "training_fresh", 5, 0),
+                        row(5, 1008, "training_fresh", 5, None),
+                        row(6, 1008, "evaluation_fresh", 3, 12),
+                        row(7, 1008, "training_early", 3, 12),
+                        row(8, 1008, "training_fresh", 3, 12, "action_limit"),
+                        row(9, 1009, "training_fresh", 3, 3),
+                        row(10, 1011, "training_fresh", 3, 15),
+                        row(11, 1011, "training_fresh", 5, 9),
+                    )
+                )
+            count, series, counts = read_results(path, 100)
+            page = build_dashboard(count, series, counts, path)
+        self.assertEqual(
+            counts["fresh_earned_upgrade_batches"],
+            {
+                (1008, 3): {"games": 2, "upgrades": 13},
+                (1008, 4): {"games": 1, "upgrades": 9},
+                (1008, 5): {"games": 1, "upgrades": 0},
+                (1009, 3): {"games": 1, "upgrades": 3},
+                (1011, 3): {"games": 1, "upgrades": 15},
+                (1011, 5): {"games": 1, "upgrades": 9},
+            },
+        )
+        self.assertEqual(page.count('id="fresh-upgrades-by-player-count"'), 1)
+        self.assertIn("Batch 1008: 3P — 2.17 upgrades/player (2 games)", page)
+        self.assertIn("Batch 1008: 4P — 2.25 upgrades/player (1 games)", page)
+        self.assertIn("Batch 1008: 5P — 0.00 upgrades/player (1 games)", page)
+        self.assertIn("Batch 1011: 5P — 1.80 upgrades/player (1 games)", page)
+        self.assertIn('class="fresh-upgrade-trend" data-player-count="3"', page)
+        self.assertIn('class="fresh-upgrade-trend" data-player-count="5"', page)
+        self.assertNotIn('class="fresh-upgrade-trend" data-player-count="4"', page)
+        self.assertEqual(page.count('class="fresh-upgrade-point"'), 6)
+
+    def test_fresh_upgrade_trend_is_least_squares_on_actual_batch_numbers(self):
+        self.assertEqual(_fresh_upgrade_trend([(1008, 2.13, 15)]), ())
+        trend = _fresh_upgrade_trend([(1008, 2, 15), (1010, 4, 2), (1013, 7, 3)])
+        self.assertEqual(tuple(batch for batch, _ in trend), (1008, 1013))
+        self.assertAlmostEqual(trend[0][1], 2)
+        self.assertAlmostEqual(trend[-1][1], 7)
+        trend = _fresh_upgrade_trend([(1008, 2, 5), (1009, 5, 5), (1010, 2, 5)])
+        self.assertEqual(trend, ((1008, 3), (1010, 3)))
+
     def test_incomplete_training_rows_do_not_count_as_learned_games(self):
         fields = (
             "game#",

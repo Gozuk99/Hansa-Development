@@ -810,6 +810,12 @@ def _record_earned_upgrade_row(counts, row, interpreted, tiers):
     groups = counts["earned_upgrade_groups"]
     batch = _number(row.get("batch#"))
     if batch is not None and batch >= 0 and batch.is_integer():
+        if run_type == "training" and stage == "fresh":
+            fresh = counts["fresh_earned_upgrade_batches"].setdefault(
+                (int(batch), player_count), {"games": 0, "upgrades": 0}
+            )
+            fresh["games"] += 1
+            fresh["upgrades"] += sum(sum(advances) for advances in values)
         record = counts["earned_upgrade_batches"].setdefault(
             (run_type, int(batch)),
             {"player_games": 0, "totals": [0] * len(EARNED_UPGRADE_ABILITIES)},
@@ -929,6 +935,7 @@ def read_results(path: Path, max_points: int, representation="latest"):
         "earned_upgrade_groups": {},
         "earned_upgrade_coverage": Counter(),
         "earned_upgrade_batches": {},
+        "fresh_earned_upgrade_batches": {},
     }
     row_count = 0
     training_game_number = 0
@@ -1776,6 +1783,106 @@ def _earned_upgrade_batch_graph(counts, run_type):
     )
 
 
+def _fresh_upgrade_trend(points):
+    """Least-squares fit across recorded batch numbers, not a rolling average."""
+    if len(points) < 2:
+        return ()
+    mean_x = statistics.fmean(batch for batch, _, _ in points)
+    mean_y = statistics.fmean(value for _, value, _ in points)
+    variance = sum((batch - mean_x) ** 2 for batch, _, _ in points)
+    if not variance:
+        return ()
+    slope = sum((batch - mean_x) * (value - mean_y) for batch, value, _ in points) / variance
+    return tuple(
+        (batch, mean_y + slope * (batch - mean_x)) for batch in (points[0][0], points[-1][0])
+    )
+
+
+def _fresh_upgrade_player_count_graph(counts):
+    """One comparable series per table size, excluding evaluation and other stages."""
+    records = counts.get("fresh_earned_upgrade_batches", {})
+    points = {
+        n: [
+            (batch, record["upgrades"] / (n * record["games"]), record["games"])
+            for (batch, size), record in sorted(records.items())
+            if size == n
+        ]
+        for n in (3, 4, 5)
+    }
+    title = "Fresh training: average earned upgrades per player, by player count"
+    if not records:
+        return f"<h3>{title}</h3><p>No measured Fresh training games in this selection.</p>"
+    trends = {n: _fresh_upgrade_trend(values) for n, values in points.items()}
+    batches = sorted({batch for values in points.values() for batch, _, _ in values})
+    y_values = [value for values in points.values() for _, value, _ in values]
+    y_values.extend(value for trend in trends.values() for _, value in trend)
+    minimum = min(0, math.floor(min(y_values)))
+    maximum = max(1, math.ceil(max(y_values)))
+    left, right, top, bottom = 62, 972, 24, 240
+    start, end = batches[0], batches[-1]
+
+    def x(batch):
+        return (
+            (left + right) / 2
+            if start == end
+            else left + (right - left) * (batch - start) / (end - start)
+        )
+
+    def y(value):
+        return bottom - (bottom - top) * (value - minimum) / (maximum - minimum)
+
+    svg = []
+    for fraction in (0, 0.25, 0.5, 0.75, 1):
+        value = minimum + fraction * (maximum - minimum)
+        yy = y(value)
+        svg.append(
+            f'<line x1="{left}" x2="{right}" y1="{yy:.2f}" y2="{yy:.2f}" class="svg-grid"/>'
+            f'<text x="{left - 7}" y="{yy + 4:.2f}" text-anchor="end">{value:.2f}</text>'
+        )
+    # At most seven evenly spaced observed batch labels; every point is retained.
+    indices = sorted({round(i * (len(batches) - 1) / 6) for i in range(7)})
+    for i in indices:
+        batch = batches[i]
+        svg.append(f'<text x="{x(batch):.2f}" y="260" text-anchor="middle">{batch}</text>')
+    svg.append('<text x="517" y="280" text-anchor="middle">Training batch</text>')
+    legend = []
+    for n, color in zip((3, 4, 5), ("#60a5fa", "#4ade80", "#fb923c")):
+        values = points[n]
+        if not values:
+            legend.append(f'<span style="color:{color}">{n}P: no measured games</span>')
+            continue
+        batch, value, games = values[-1]
+        legend.append(
+            f'<span style="color:{color}">{n}P: {value:.2f} (batch {batch}, {games} games)</span>'
+        )
+        if trends[n]:
+            (a, av), (b, bv) = trends[n]
+            svg.append(
+                f'<line class="fresh-upgrade-trend" data-player-count="{n}" '
+                f'x1="{x(a):.2f}" y1="{y(av):.2f}" x2="{x(b):.2f}" y2="{y(bv):.2f}" '
+                f'stroke="{color}" stroke-width="2" stroke-dasharray="8 5"/>'
+            )
+        svg.append(
+            f'<polyline fill="none" stroke="{color}" stroke-width="2" '
+            f'points="{" ".join(f"{x(batch):.2f},{y(value):.2f}" for batch, value, _ in values)}"/>'
+        )
+        for batch, value, games in values:
+            svg.append(
+                f'<circle class="fresh-upgrade-point" data-player-count="{n}" '
+                f'cx="{x(batch):.2f}" cy="{y(value):.2f}" r="4" fill="{color}">'
+                f"<title>Batch {batch}: {n}P — {value:.2f} upgrades/player ({games} games)</title></circle>"
+            )
+    return (
+        f"<h3>{title}</h3>"
+        '<p class="hint">Actual independently earned ability upgrades divided by player seats. '
+        "Solid lines = batch averages; dashed lines = straight least-squares trend (two or more batches). "
+        "Hover over points for exact averages and game counts. Unknown games are excluded; measured zero counts.</p>"
+        f'<p class="tier-legend">{" · ".join(legend)}</p>'
+        f'<svg class="tier-svg" id="fresh-upgrades-by-player-count" viewBox="0 0 1000 290" '
+        f'role="img" aria-label="{title}">{"".join(svg)}</svg>'
+    )
+
+
 def _earned_upgrades_dashboard(counts):
     """Separate actual training and evaluation advancements, with denominators and coverage."""
     groups = counts.get("earned_upgrade_groups", {})
@@ -1849,6 +1956,7 @@ def _earned_upgrades_dashboard(counts):
         "bonus-marker upgrades. Starting upgrades and forced lesson actions are excluded. "
         "Zero means measured no advances; unknown historical games are not counted. "
         "Stage is the starting board stage, not when the upgrade occurred.</p>"
+        + _fresh_upgrade_player_count_graph(counts)
         + "".join(panels)
         + "</section>"
     )
