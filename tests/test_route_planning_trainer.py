@@ -56,7 +56,7 @@ def witnessed_plan(game):
 
 
 class RoutePlanningTrainerTests(TestCase):
-    def collect(self, *, enabled, epsilon=False, invalidate=False):
+    def collect(self, *, enabled, epsilon=False, invalidate=False, income_policy=False):
         game = route_fixture()
         plan = witnessed_plan(game)
         if invalidate:
@@ -66,7 +66,10 @@ class RoutePlanningTrainerTests(TestCase):
         trainer = SelfPlayTrainer(
             model=fixtures.TinyDualHead(),
             config=TrainingConfig(
-                max_actions=len(TRACE), route_planning=enabled, disable_move_action=False
+                max_actions=len(TRACE),
+                route_planning=enabled,
+                disable_move_action=False,
+                full_income_square_green_city=income_policy,
             ),
         )
         scores = torch.zeros((1, ACTION_SPACE_SIZE))
@@ -83,17 +86,38 @@ class RoutePlanningTrainerTests(TestCase):
             group = next(group for group in groups if index in group)
             return ActionSelection(index, epsilon, 1, len(groups), group, (0.0,) * len(groups))
 
+        def prove_plan(board, _action, legal, _groups, _q, _score, *, legal_for_board):
+            self.assertEqual(set(legal_for_board(board)), set(legal))
+            if income_policy:
+                # Construct a legal stock distribution where full Income needs
+                # a merchant; raw mask permits the smaller Income but the
+                # inherited policy masks it. The hypothetical proof must too.
+                from game.action_schema import INCOME
+
+                branch = deepcopy(board)
+                actor = branch.current_player
+                actor.personal_supply_squares += actor.general_stock_squares - 1
+                actor.general_stock_squares = 1
+                if not actor.general_stock_circles:
+                    actor.personal_supply_circles -= 1
+                    actor.general_stock_circles += 1
+                validate_game(branch)
+                self.assertTrue(branch.ai_action_mask()[INCOME.start])
+                self.assertNotIn(INCOME.start, legal_for_board(branch))
+                self.assertIn(INCOME.start + 1, legal_for_board(branch))
+            return plan
+
         with (
             mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
             mock.patch.object(
                 trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
             ),
             mock.patch.object(trainer, "_select_action", side_effect=choose),
-            mock.patch("training.self_play.select_route_plan", return_value=plan) as prove,
+            mock.patch("training.self_play.select_route_plan", side_effect=prove_plan) as prove,
             mock.patch.object(trainer.optimizer, "step") as optimizer_step,
         ):
             result = trainer.collect_game(
-                fixtures.STATE, evaluation=True, capture_action_limit=True
+                fixtures.STATE, evaluation=not income_policy, capture_action_limit=True
             )
         optimizer_step.assert_not_called()
         self.assertEqual(result.action_trace, TRACE)
@@ -151,6 +175,17 @@ class RoutePlanningTrainerTests(TestCase):
         self.assertEqual(result.route_plan_interactions, 1)
         self.assertTrue(result.decisions[0].route_planned)
         self.assertFalse(any(row.route_planned for row in result.decisions[1:]))
+
+    def test_existing_income_green_policy_still_filters_speculative_choices(self):
+        trainer, result, calls, proof_calls = self.collect(enabled=True, income_policy=True)
+        self.assertTrue(trainer.config.full_income_square_green_city)
+        self.assertEqual(calls, [TRACE[0]])
+        self.assertEqual(proof_calls, 1)
+        self.assertEqual(result.route_plans_committed, 1)
+        self.assertEqual(result.route_plans_converted, 1)
+        self.assertEqual(result.route_plan_interactions, len(TRACE))
+        # Unfinished training trace discarded as before.
+        self.assertFalse(result.decisions)
 
     def test_pointless_audit_never_attributes_planned_rank_zero_to_top_k(self):
         self.assertEqual(

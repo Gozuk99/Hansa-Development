@@ -5185,10 +5185,7 @@ class SelfPlayTrainer:
         # Route planning is AI-only and deliberately opt-in. A scripted
         # demonstration or prepared first choice is never replaced.
         route_planning_enabled = bool(
-            self.config.route_planning
-            and not saved_practice
-            and map2_practice_first_action is None
-            and not use_income_green_policy
+            self.config.route_planning and not saved_practice and map2_practice_first_action is None
         )
         plan_steps = []
         route_plan_metrics = {
@@ -5274,6 +5271,12 @@ class SelfPlayTrainer:
                         restrict_prepared_opening=bool(prepared_goals),
                         restrict_fresh_opening=restrict_fresh_opening and not evaluation,
                     )
+                    if use_income_green_policy and apply_full_income_square_green_city_policy(
+                        board, branch_mask
+                    ):
+                        # The planner never inserts free automatic green-city
+                        # responses into a speculative paid-action sequence.
+                        return ()
                     available = _action_index_tuple(branch_mask.nonzero(as_tuple=False).flatten())
                     if (
                         board.waiting_for_bm_swap_office

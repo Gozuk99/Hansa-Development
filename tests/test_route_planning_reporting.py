@@ -61,6 +61,39 @@ class RoutePlanningReportingTests(unittest.TestCase):
             # explicit request to switch; real runner appends separate cohorts.
             self.assertEqual(csv_path.read_bytes(), history)
 
+    def test_cli_enables_planning_without_discarding_existing_income_green_policy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "training_checkpoint.pth"
+            checkpoint.touch()
+            trainer = fixtures.FakeTrainer()
+            trainer.config = replace(trainer.config, full_income_square_green_city=True)
+            playable = root / "playable.pth"
+            playable.touch()
+            args = [
+                "--checkpoint",
+                str(checkpoint),
+                "--playable-model",
+                str(playable),
+                "--csv",
+                str(root / "results.csv"),
+                "--upgrade-demonstration",
+                "--iterations",
+                "10",
+                "--route-planning",
+            ]
+            with (
+                patch.object(cli, "SelfPlayTrainer") as load,
+                patch.object(cli, "UpgradeDemonstrationCurriculumRunner") as runner,
+                patch("builtins.print"),
+            ):
+                load.from_checkpoint.return_value = trainer
+                runner.return_value.stopped_after_evaluation = False
+                self.assertEqual(cli.main(args), 0)
+                self.assertTrue(trainer.config.route_planning)
+                self.assertTrue(trainer.config.full_income_square_green_city)
+                runner.assert_called_once()
+
     def test_policy_switch_is_rejected_during_partial_or_unverified_batches(self):
         for previous in (False, True):
             config = TrainingConfig(route_planning=previous)

@@ -660,12 +660,11 @@ def _run(args):
         (
             args.learn_opening_placement,
             args.learn_avoidable_move_undos,
-            args.full_income_square_green_city,
             args.opening_upgrade_bonus,
         )
     ):
         raise SystemExit(
-            "Keep route planning separate from prior optional action-selection experiments."
+            "Keep route planning separate from prior optional opening/undo experiments."
         )
     if args.human_teaching and not args.upgrade_demonstration:
         raise SystemExit("Human teaching requires --upgrade-demonstration.")
@@ -1103,9 +1102,9 @@ def _run(args):
             or learn_opening
         ):
             raise SystemExit("The Income and green-office policy requires its own separate run.")
-        if route_planning and any((income_green_policy, learn_opening, learn_undo)):
+        if route_planning and any((learn_opening, learn_undo)):
             raise SystemExit(
-                "Keep route planning separate from prior optional action-selection experiments."
+                "Keep route planning separate from prior optional opening/undo experiments."
             )
         trainer.config = replace(
             trainer.config,

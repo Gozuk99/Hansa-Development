@@ -830,8 +830,9 @@ operation limits bound each proof (four candidate routes, 512 assignment
 nodes, 32 clones, four candidate-score calls and 24 rival interactions).
 A 0.5-second wall-time fail-safe can also fall back under load.
 Random exploration and prescribed demonstration actions are preserved.
-Keep the planner separate from the previous optional action-selection
-experiments and mixed curriculum.
+The existing full-Income/square-green-office policy remains in effect
+during ordinary training and every planner proof. Keep the planner separate
+from optional opening/undo experiments and mixed curriculum.
 
 With this flag, evaluation uses the same planner so results measure that
 policy, not the unassisted network. Use disposable checkpoint copies for
