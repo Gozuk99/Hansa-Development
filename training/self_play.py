@@ -2549,9 +2549,9 @@ def apply_income_efficiency_penalty(
     return tuple(adjusted)
 
 
-def movement_efficiency_penalty(pieces_moved, movement_capacity):
-    """Penalize only clearly inefficient completed normal Move actions."""
-    if pieces_moved == 2 and movement_capacity >= 3:
+def movement_efficiency_penalty(pieces_moved, effective_capacity):
+    """Penalize two-piece Moves only when at least three pickups were available."""
+    if pieces_moved == 2 and effective_capacity >= 3:
         return -100.0
     return 0.0
 
@@ -6263,7 +6263,9 @@ class SelfPlayTrainer:
                         movement_local_adjustment = repeated_move_penalty + (
                             0.0
                             if pieces_moved == 1
-                            else movement_efficiency_penalty(pieces_moved, movement_capacity)
+                            else movement_efficiency_penalty(
+                                pieces_moved, normal_move_effective_capacity
+                            )
                         )
                 elif permanent_move_completed:
                     no_change_type = pointless_movement_type(

@@ -175,7 +175,8 @@ The current trainer also applies these deliberately shaped signals:
   semantic pickup is trained `1.0` Q above every premature placement with
   auxiliary weight `0.50`. Neither lesson is a reward or TD target;
 - a workflow-local additive `-100` for moving only two pieces when the player's
-  Book permits at least three, and `-200` for a second consecutive Move when
+  Book permits at least three and at least three legal pickups were available,
+  and `-200` for a second consecutive Move when
   Book permits at least four. These adjustments modify only the offending
   Move's calculated return and do not enter the reward stream for earlier
   decisions;

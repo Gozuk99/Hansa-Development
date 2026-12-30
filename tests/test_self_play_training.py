@@ -6329,6 +6329,76 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(trajectory.move1_utilization_penalties_applied, 0)
                 self.assertIsNone(trajectory.decisions[0].local_training_target)
 
+    def test_two_piece_move_penalty_requires_a_third_legal_pickup_on_all_maps(self):
+        for map_num in (1, 2, 3):
+            for book in (3, 4, 5):
+                for available in (2, 3):
+                    with self.subTest(map=map_num, book=book, available=available):
+                        game = create_headless_game(map_num, 3, seed=124)
+                        game.set_interactive_errors(False)
+                        player = game.current_player
+                        while player.book < book:
+                            self.assertTrue(player.perform_upgrade("Book"))
+                        contexts = post_contexts_by_slot(game)
+                        ordinary = {}
+                        for slot, (route_slot, route, post) in enumerate(contexts):
+                            if (
+                                post.region is None
+                                and post.required_shape is None
+                                and not route.required_circles
+                            ):
+                                ordinary.setdefault(route_slot, []).append(slot)
+                        source, target = [slots for slots in ordinary.values() if len(slots) >= 3][
+                            :2
+                        ]
+                        for slot in source[:available]:
+                            contexts[slot][2].claim(player, "square")
+                            player.general_stock_squares -= 1
+                        validate_game(game)
+                        script = (*source[:2], *target[:2])
+                        replay = deepcopy(game)
+                        for index in script:
+                            self.assertTrue(replay.ai_action_mask()[index])
+                            replay.apply_ai_action(index)
+                            validate_game(replay)
+                        trajectory = self._collect_scripted_reward_trace(game, script)
+                        self.assertEqual(trajectory.move_action_count, 1)
+                        self.assertEqual(trajectory.normal_move_nominal_capacity_total, book)
+                        self.assertEqual(trajectory.normal_move_effective_capacity_total, available)
+                        self.assertEqual(trajectory.normal_move_pieces_moved_total, 2)
+                        expected = 0 if available == 2 else -100
+                        self.assertEqual(
+                            [
+                                decision.local_training_adjustment
+                                for decision in trajectory.decisions
+                            ],
+                            [expected] * len(script),
+                        )
+
+    def test_winning_useful_move_with_only_two_available_is_not_penalized(self):
+        game = self._retained_move_credit_game()
+        player = game.current_player
+        self.assertTrue(player.perform_upgrade("Book"))
+        player.start_turn()
+        validate_game(game)
+        trajectory = self._collect_scripted_reward_trace(
+            game, (0, 1, 7, 8, 258), completed=True, evaluation=False
+        )
+        self.assertEqual(trajectory.final_scores, (23, 0, 0))
+        self.assertEqual(trajectory.terminal_rewards, (2450, 0, 0))
+        self.assertEqual(trajectory.spent_action_count, 2)
+        self.assertEqual(trajectory.normal_move_nominal_capacity_total, 3)
+        self.assertEqual(trajectory.normal_move_effective_capacity_total, 2)
+        self.assertEqual(trajectory.linked_setup_credit_total, 25)
+        self.assertEqual(
+            [decision.local_training_adjustment for decision in trajectory.decisions],
+            [0] * 5,
+        )
+        self.assertEqual(
+            [decision.reward_to_go for decision in trajectory.decisions],
+            [2456.25] * 4 + [2850],
+        )
+
     def test_interleaved_full_book_three_move_is_not_penalized_as_two_piece_move(self):
         game = create_headless_game(1, 3, seed=124)
         game.set_interactive_errors(False)
