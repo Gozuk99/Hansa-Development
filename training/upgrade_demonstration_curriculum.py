@@ -5,11 +5,13 @@ import json
 from collections import defaultdict
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from io import StringIO
 from random import Random
 from pathlib import Path
 
 from game.persistence import save_game
+from game.game_config import GameConfiguration, human_players
 from game.green_city_rules import green_city_overflow
 from training.balanced_state_generator import (
     BRITANNIA_END_TRAINING_SCORE_SPREAD,
@@ -17,7 +19,11 @@ from training.balanced_state_generator import (
 )
 from training.balanced_curriculum import (
     BalancedCurriculumRunner,
+    MATURITY_CYCLE,
     _PROFILE_BY_NAME,
+    _optional_start_metadata,
+    _select_fresh_optional_modules,
+    bonus_marker_configuration,
     starting_bonus_marker_routes,
 )
 from training.curriculum import (
@@ -29,6 +35,7 @@ from training.curriculum import (
 from training.focused_plan import FOCUSED_SEED_WINDOW, focused_recovery_seed, focused_seed
 from training.legacy_partial_recovery import validate_legacy_upgrade_partial
 from training.practice_overlap import verified_holdout
+from training.prepared_opening import prepare_opening
 from training.targeted_state_generator import _development_total, StateGenerationError
 from training.training_balance import CONFIGURATIONS, configuration_at
 from training.upgrade_demonstrations import (
@@ -65,6 +72,78 @@ class UpgradeDemonstrationSlot:
     defender_shape: str | None = None
     network_size: int | None = None
     dual_upgrade: bool = False
+
+
+@lru_cache(maxsize=64)
+def prepared_opening_schedule(seed, block, origin_index=0):
+    """20 prepared Fresh ordinary slots per 50; ten forced and ten free.
+
+    Every cell gets at least two prepared boards and one of each mode.
+    Preserve the previous ordinary maturity counts exactly, swapping only
+    where a cell otherwise has insufficient Fresh slots.
+    """
+    start = origin_index + block * 50
+    rng = Random(seed + 823_317 + start * 1_000_003)
+    maturities = []
+    by_cell = defaultdict(list)
+    for offset in range(50):
+        index = start + offset
+        maturity_block, within = divmod(index, len(MATURITY_CYCLE))
+        profiles = list(MATURITY_CYCLE)
+        Random(seed + 500_009 + maturity_block * 1_000_003).shuffle(profiles)
+        maturities.append(profiles[within])
+        by_cell[configuration_at(seed, index)].append(offset)
+    cells = list(CONFIGURATIONS)
+    rng.shuffle(cells)
+    extra_cells = set(cells[:2])
+    chosen_by_cell = {}
+    for cell in cells:
+        choices = by_cell[cell]
+        rng.shuffle(choices)
+        choices.sort(key=lambda offset: not maturities[offset].fresh)
+        chosen_by_cell[cell] = choices[: 2 + int(cell in extra_cells)]
+    chosen = {offset for offsets in chosen_by_cell.values() for offset in offsets}
+    assert len(chosen) == 20
+    unused_fresh = [
+        i for i, maturity in enumerate(maturities) if maturity.fresh and i not in chosen
+    ]
+    rng.shuffle(unused_fresh)
+    for offset in sorted(chosen):
+        if not maturities[offset].fresh:
+            replacement = unused_fresh.pop()
+            maturities[offset], maturities[replacement] = (
+                maturities[replacement],
+                maturities[offset],
+            )
+    forced = set()
+    for cell in cells:
+        options = chosen_by_cell[cell]
+        rng.shuffle(options)
+        forced.add(options[0])
+    forced.add(chosen_by_cell[cells[0]][1])
+    return tuple(
+        ("forced" if i in forced else "free" if i in chosen else None, maturity)
+        for i, maturity in enumerate(maturities)
+    )
+
+
+def prepared_opening_mode(seed, ordinary_index, origin_index=0):
+    block, offset = divmod(ordinary_index - origin_index, 50)
+    return prepared_opening_schedule(seed, block, origin_index)[offset][0]
+
+
+def prepared_opening_resume_origin(saved, ordinary_cursor, *, partial, batch_size):
+    """A restarted partial batch begins a new complete scheduling block.
+
+    Smaller smoke batches may retain the global schedule; a 500-game batch
+    always starts aligned, even after a previous short run.
+    """
+    origin = saved.get("prepared_opening_origin_index", ordinary_cursor)
+    if type(origin) is not int or not 0 <= origin <= ordinary_cursor:
+        raise ValueError("Invalid prepared opening schedule origin")
+    if partial or (batch_size == 500 and (ordinary_cursor - origin) % 50):
+        return ordinary_cursor
+    return origin
 
 
 def upgrade_demonstration_slot(seed, completed_since_origin):
@@ -479,6 +558,18 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
         self.demonstration_resume_offset = (
             self.training_generation_number - self.demonstration_origin_generation
         ) % 10
+        # Anchor the new 500-game mix to the first newly scheduled ordinary
+        # slot, rather than historical demonstration origin. This preserves
+        # exact 20/500 even for a legacy nonzero resume offset.
+        ordinary_cursor = (
+            self.training_generation_number - self.demonstration_origin_generation
+        ) // 10
+        self.prepared_opening_origin_index = prepared_opening_resume_origin(
+            saved,
+            ordinary_cursor,
+            partial=partial,
+            batch_size=config.training_games_per_batch,
+        )
         if partial:
             self._report(
                 f"Continuing from saved training weights; batch {self.report_batch_number} "
@@ -502,7 +593,12 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
 
     def _maturity_for_game(self, generation_number=None):
         if generation_number is None:
-            generation_number = self._current_slot().index
+            slot = self._current_slot()
+            generation_number = slot.index
+            if not slot.demonstration:
+                origin = self.prepared_opening_origin_index
+                block, offset = divmod(slot.index - origin, 50)
+                return prepared_opening_schedule(self.config.seed, block, origin)[offset][1]
         return super()._maturity_for_game(generation_number)
 
     def _move_continuation_spec(self, maturity, generation_number=None):
@@ -519,6 +615,7 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             "upgrade_demonstration_rank_summary": self.demonstration_rank_summary,
             "upgrade_demonstration_policy": _policy_identity(self.trainer.config, self.config),
             "upgrade_demonstration_resume_offset": self.demonstration_resume_offset,
+            "prepared_opening_origin_index": self.prepared_opening_origin_index,
         }
         if self.legacy_partial_evidence is not None:
             state["upgrade_demonstration_legacy_recovery"] = self.legacy_partial_evidence
@@ -581,12 +678,28 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                 "Emergency Fresh setup does not match its ordinary game"
             )
         self._verify_origin(descriptor.map_num, descriptor.player_count, seed, setup_seed)
-        if reason is None:
-            reason = f"no legal {slot.stage} {slot.ability} demonstration"
-        self._report(
-            f"Training Setup recovered: {reason} for map {slot.map_num}/{slot.player_count}; "
-            "playing an ordinary Fresh game instead (no demonstration)"
+        mode = (
+            None
+            if slot.demonstration
+            else prepared_opening_mode(
+                self.config.seed, slot.index, self.prepared_opening_origin_index
+            )
         )
+        if mode is not None:
+            descriptor = replace(descriptor, scenario=f"fresh+prepared_opening_{mode}_fallback")
+            self._latest_descriptor = descriptor
+            self._report(
+                f"Training Setup recovered: prepared opening {mode} exhausted for map "
+                f"{slot.map_num}/{slot.player_count}; playing ordinary Fresh instead "
+                "(not counted as a completed prepared lesson)"
+            )
+        else:
+            if reason is None:
+                reason = f"no legal {slot.stage} {slot.ability} demonstration"
+            self._report(
+                f"Training Setup recovered: {reason} for map {slot.map_num}/{slot.player_count}; "
+                "playing an ordinary Fresh game instead (no demonstration)"
+            )
         return descriptor
 
     def _generate_state(
@@ -651,10 +764,61 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             allow_fallback=retry_count == 2 * group_size - 1,
         )
 
+    def _generate_prepared_opening(self, slot, seed, directory, mode):
+        rng = Random(seed)
+        use_missions, use_favour, marker_setup = _select_fresh_optional_modules(rng, slot.map_num)
+        use_promos, promo_mode, promo_markers = bonus_marker_configuration(marker_setup, seed)
+        game = GameConfiguration(
+            map_num=slot.map_num,
+            player_count=slot.player_count,
+            player_controls=human_players(slot.player_count),
+            use_mission_cards=use_missions,
+            use_emperors_favour=use_favour,
+            use_promo_markers=use_promos,
+            promo_marker_mode=promo_mode,
+            promo_markers=promo_markers,
+            randomize_starting_bonus_marker_locations=True,
+            seed=seed,
+        ).create_game()
+        self._latest_descriptor = StateDescriptor(
+            Path(directory) / f"pending-{seed}.hansa",
+            None,
+            slot.map_num,
+            slot.player_count,
+            seed,
+            scenario=f"fresh+prepared_opening_{mode}",
+            starting_position="fresh",
+        )
+        with redirect_stdout(StringIO()):
+            goals = prepare_opening(game)
+        self._verify_origin(slot.map_num, slot.player_count, game.seed, seed)
+        path = save_game(game, directory / f"prepared-opening-{mode}-{seed}.hansa")
+        descriptor = StateDescriptor(
+            path,
+            None,
+            slot.map_num,
+            slot.player_count,
+            seed,
+            scenario=f"fresh+prepared_opening_{mode}",
+            starting_position="fresh",
+            starting_scores_by_seat=tuple(p.score for p in game.players),
+            starting_development_by_seat=tuple(0 for _ in game.players),
+            prepared_opening_goals=goals,
+            prepared_opening_force=mode == "forced",
+            **_optional_start_metadata(game, marker_setup),
+        )
+        self._latest_descriptor = descriptor
+        return descriptor
+
     def _generate_slot_state(
         self, stage, directory, slot, setup_seed, *, allow_fallback, fresh_only=False
     ):
         if not slot.demonstration:
+            mode = prepared_opening_mode(
+                self.config.seed, slot.index, self.prepared_opening_origin_index
+            )
+            if mode is not None and not fresh_only:
+                return self._generate_prepared_opening(slot, setup_seed, directory, mode)
             descriptor = super()._generate_state(
                 stage, setup_seed, directory, fresh_only=fresh_only
             )
@@ -668,6 +832,12 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
             self._verify_origin(
                 descriptor.map_num, descriptor.player_count, actual_seed, setup_seed
             )
+            if mode is not None and fresh_only:
+                descriptor = replace(descriptor, scenario=f"fresh+prepared_opening_{mode}_fallback")
+                self._latest_descriptor = descriptor
+                self._report(
+                    f"Prepared opening {mode} recovered as ordinary Fresh (no prepared lesson)"
+                )
             return descriptor
         original_slot = slot
         # Report the attempted lesson even when generation fails before a board exists.

@@ -104,6 +104,7 @@ from map_data.constants import (
     PRIVILEGE_COLORS,
     UPGRADE_MAX_VALUES,
 )
+from training.prepared_opening import PreparedOpeningGoal, goal_is_useful, validate_prepared_start
 from training.tou_schedule import pause_training, paused_seconds
 from training.results_schema import EARNED_UPGRADE_ABILITIES
 from training.opening_upgrade import (
@@ -502,6 +503,9 @@ class TrainingDecision:
     pointless_final_placement_type: str | None = None
     pointless_final_placement_piece_count: int = 0
     forced_map2_opening: bool = False
+    prepared_opening_first_choice: bool = False
+    prepared_opening_forced_claim: bool = False
+    prepared_opening_designated_claim: bool = False
     opening_placement_groups: tuple[tuple[int, ...], ...] = ()
     opening_income_indices: tuple[int, ...] = ()
     undo_initial_alternative_groups: tuple[tuple[int, ...], ...] = ()
@@ -1947,6 +1951,7 @@ def training_action_mask(
     base_mask=None,
     post_contexts=None,
     restrict_fresh_opening=False,
+    restrict_prepared_opening=False,
 ) -> torch.Tensor:
     """Filter policy choices without changing game legality."""
     mask = (
@@ -1955,6 +1960,13 @@ def training_action_mask(
         else base_mask.to(dtype=torch.bool).clone()
     )
     if game.turn_phase is not TurnPhase.ACTIONS:
+        return mask
+
+    if restrict_prepared_opening and game.round_number == 1:
+        # Prepared routes already contain pieces: Move and Displace remain legal.
+        for index in mask.nonzero(as_tuple=False).flatten().tolist():
+            if isinstance(_ACTIONS_BY_INDEX[index], IncomeInteraction):
+                mask[index] = False
         return mask
 
     opening = restrict_fresh_opening and game.round_number == 1
@@ -4543,10 +4555,27 @@ class SelfPlayTrainer:
         upgrade_demonstration_actions=(),
         upgrade_demonstration_goal=None,
         upgrade_demonstration_secondary=None,
+        prepared_opening_goals=(),
+        prepared_opening_force=False,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
         saved_practice = saved_practice_rank is not None
         demonstration = tuple(upgrade_demonstration_actions)
+        prepared_goals = tuple(prepared_opening_goals)
+        if prepared_opening_force and not prepared_goals:
+            raise ValueError("Forced prepared opening requires designated goals")
+        if prepared_goals and (
+            evaluation
+            or saved_practice
+            or demonstration
+            or restrict_fresh_opening
+            or map2_practice_first_action is not None
+            or opening_upgrade_bonus
+            or self.config.opening_placement_preference
+            or any(not isinstance(goal, PreparedOpeningGoal) for goal in prepared_goals)
+        ):
+            raise ValueError("Prepared openings require a distinct ordinary training game")
+        prepared_seen = set()
         demonstration_route_slot = None
         secondary_action_index = None
         if upgrade_demonstration_secondary is not None and not demonstration:
@@ -4721,6 +4750,8 @@ class SelfPlayTrainer:
             # A generated or historical start outside the current house-rule
             # cap is recoverable setup failure, never a training example.
             raise IncompleteGameError(str(error)) from error
+        if prepared_goals:
+            validate_prepared_start(game, prepared_goals)
         start_turn = game.turn_number
         if opening_upgrade_bonus and (
             game.game_end
@@ -4936,6 +4967,17 @@ class SelfPlayTrainer:
                     pending_blocked_move_claim_routes = frozenset()
                 action_attempted = False
                 forced_opening = action_number == 1 and map2_practice_first_action is not None
+                prepared_first = bool(
+                    prepared_goals
+                    and game.round_number == 1
+                    and game.turn_phase is TurnPhase.ACTIONS
+                    and game.current_player.paid_actions_spent_this_turn == 0
+                    and game.active_player not in prepared_seen
+                )
+                prepared_goal = prepared_goals[game.active_player] if prepared_first else None
+                prepared_forced = False
+                if prepared_first:
+                    prepared_seen.add(game.active_player)
                 scripted_step = (
                     demonstration[action_number - 1]
                     if action_number <= len(demonstration)
@@ -4957,6 +4999,7 @@ class SelfPlayTrainer:
                         move_general_stock_threshold=self.config.move_general_stock_threshold,
                         base_mask=observation.legal_action_mask,
                         post_contexts=post_contexts,
+                        restrict_prepared_opening=bool(prepared_goals),
                         restrict_fresh_opening=(
                             restrict_fresh_opening
                             and not evaluation
@@ -5102,6 +5145,28 @@ class SelfPlayTrainer:
                                 group,
                                 group_scores,
                             )
+                        elif (
+                            prepared_opening_force
+                            and prepared_goal is not None
+                            and prepared_goal.action_index in legal_action_indices
+                            and goal_is_useful(game, prepared_goal)
+                        ):
+                            forced = prepared_goal.action_index
+                            group_index, group = next(
+                                (i, group)
+                                for i, group in enumerate(semantic_action_groups)
+                                if forced in group
+                            )
+                            group_scores = self._group_mean_scores(scores, semantic_action_groups)
+                            selection = ActionSelection(
+                                forced,
+                                False,
+                                self._model_rank(group_scores, group_index),
+                                len(semantic_action_groups),
+                                group,
+                                group_scores,
+                            )
+                            prepared_forced = True
                         elif forced_opening:
                             forced = map2_practice_first_action
                             if forced not in legal_action_indices:
@@ -5304,14 +5369,23 @@ class SelfPlayTrainer:
                                 raise IncompleteGameError(
                                     "Optional secondary upgrade is not legal at the taught goal"
                                 )
-                    if game.turn_phase is TurnPhase.ACTIONS and scripted_step is None:
+                    if (
+                        game.turn_phase is TurnPhase.ACTIONS
+                        and scripted_step is None
+                        and not prepared_forced
+                    ):
                         record_shadow_policy_metrics(
                             shadow_policy_metrics,
                             selection.semantic_q_scores,
                             policy_logits,
                             semantic_action_groups,
                         )
-                    if collect_shadow_filter and not forced_opening and scripted_step is None:
+                    if (
+                        collect_shadow_filter
+                        and not forced_opening
+                        and not prepared_forced
+                        and scripted_step is None
+                    ):
                         shadow_filter_metrics.record(
                             len(decisions),
                             selection,
@@ -5319,6 +5393,11 @@ class SelfPlayTrainer:
                             semantic_action_groups,
                         )
                     action_index = selection.action_index
+                    prepared_designated = bool(
+                        prepared_goal is not None
+                        and action_index == prepared_goal.action_index
+                        and (prepared_forced or goal_is_useful(game, prepared_goal))
+                    )
                     action = _ACTIONS_BY_INDEX[action_index]
                     if detailed_profiling:
                         selection_seconds += perf_counter() - selection_started
@@ -5685,6 +5764,7 @@ class SelfPlayTrainer:
                     independent_choice = (
                         scripted_step is None
                         and not forced_opening
+                        and not prepared_forced
                         and not (saved_practice and action_number == 1)
                     )
                     upgrade_tracks_before = (
@@ -6399,6 +6479,9 @@ class SelfPlayTrainer:
                             group for group in training_semantic_action_groups if len(group) > 1
                         ),
                         forced_map2_opening=forced_opening,
+                        prepared_opening_first_choice=prepared_first,
+                        prepared_opening_forced_claim=prepared_forced,
+                        prepared_opening_designated_claim=prepared_designated,
                         upgrade_demonstration=demonstrated,
                         upgrade_demonstration_alternative_groups=demonstration_alternatives,
                         scripted_filler=scripted_step is not None and not demonstrated,
@@ -6598,6 +6681,7 @@ class SelfPlayTrainer:
         for decision in trajectory.decisions:
             if (
                 decision.forced_map2_opening
+                or getattr(decision, "prepared_opening_forced_claim", False)
                 or decision.upgrade_demonstration
                 or decision.scripted_filler
             ):
@@ -6661,6 +6745,10 @@ class SelfPlayTrainer:
             batch_size = math.ceil(sample_size / batch_count)
         if batch_count == 1:
             self.rng.shuffle(decisions)
+            if any(getattr(d, "prepared_opening_designated_claim", False) for d in decisions):
+                decisions.sort(
+                    key=lambda d: not getattr(d, "prepared_opening_designated_claim", False)
+                )
             return (decisions[:sample_size],)
 
         grouped = {}
@@ -6680,11 +6768,21 @@ class SelfPlayTrainer:
         selected_keys = {final_key}
         ordered_selected_keys = [final_key]
         selected_count = len(grouped[final_key])
+        for key, group in grouped.items():
+            if (
+                key not in selected_keys
+                and any(getattr(d, "prepared_opening_designated_claim", False) for d in group)
+                and selected_count + len(group) <= sample_size
+                and len(group) <= batch_size
+            ):
+                selected_keys.add(key)
+                ordered_selected_keys.append(key)
+                selected_count += len(group)
         priority_groups = sorted(
             (
                 (key, group)
                 for key, group in grouped.items()
-                if key != final_key
+                if key not in selected_keys
                 and any(_training_priority_value(decision) for decision in group)
             ),
             key=lambda item: max(_training_priority_value(decision) for decision in item[1]),

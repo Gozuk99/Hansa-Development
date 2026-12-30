@@ -237,6 +237,7 @@ CSV_FIELDS = (
     "upgrade_demonstration_loss",
     "upgrade_demonstration_rankings",
     "earned_upgrades_by_seat",
+    "prepared_opening_choices",
     "move_action_count",
     "spent_action_count",
     "pointless_move_workflows",
@@ -484,6 +485,8 @@ class StateDescriptor:
     upgrade_demonstration_actions: tuple[tuple[int, int, bool], ...] = ()
     upgrade_demonstration_goal: tuple[int, str, int, int] | None = None
     upgrade_demonstration_secondary: tuple[str, int, int] | None = None
+    prepared_opening_goals: tuple = ()
+    prepared_opening_force: bool = False
 
     @property
     def action_seed(self):
@@ -1397,6 +1400,16 @@ class CurriculumRunner:
                     chosen_next = following.action_index == secondary_index
                 goal["planned_secondary_chosen_next"] = chosen_next
             demonstration_rankings = json.dumps(rankings, separators=(",", ":"), allow_nan=False)
+        prepared_choices = None
+        if is_training and descriptor.prepared_opening_goals and trajectory.completed:
+            from training.prepared_opening import prepared_opening_choice_records
+
+            prepared_choices = json.dumps(
+                prepared_opening_choice_records(
+                    descriptor.prepared_opening_goals, trajectory.decisions
+                ),
+                separators=(",", ":"),
+            )
         row = {
             "game#": game_number,
             "batch#": self.report_batch_number,
@@ -1463,6 +1476,7 @@ class CurriculumRunner:
                 and getattr(trajectory, "earned_upgrades_by_seat", None) is not None
                 else None
             ),
+            "prepared_opening_choices": prepared_choices,
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,
             "pointless_move_workflows": getattr(trajectory, "pointless_move_workflows", 0),
@@ -2009,6 +2023,10 @@ class CurriculumRunner:
                         zero_epsilon=(training_exploration_mode == ZERO_EPSILON_EXPLORATION_MODE),
                         restrict_fresh_opening=(
                             descriptor.scenario == "fresh"
+                            or (
+                                (descriptor.scenario or "").startswith("fresh+prepared_opening_")
+                                and (descriptor.scenario or "").endswith("_fallback")
+                            )
                             or bool(
                                 descriptor.upgrade_demonstration_actions
                                 and (descriptor.scenario or "").startswith("fresh+upgrade_demo_")
@@ -2021,6 +2039,14 @@ class CurriculumRunner:
                                 "upgrade_demonstration_secondary": descriptor.upgrade_demonstration_secondary,
                             }
                             if descriptor.upgrade_demonstration_actions
+                            else {}
+                        ),
+                        **(
+                            {
+                                "prepared_opening_goals": descriptor.prepared_opening_goals,
+                                "prepared_opening_force": descriptor.prepared_opening_force,
+                            }
+                            if descriptor.prepared_opening_goals
                             else {}
                         ),
                         **(

@@ -25,6 +25,7 @@ from training.upgrade_demonstration_curriculum import (
     summarize_upgrade_rankings,
     upgrade_ranking_summary_lines,
     upgrade_demonstration_slot,
+    prepared_opening_mode,
 )
 
 
@@ -523,7 +524,12 @@ class UpgradeDemonstrationRetryTests(unittest.TestCase):
     def test_ordinary_recovery_preserves_map_and_validates_seed(self):
         runner = object.__new__(UpgradeDemonstrationCurriculumRunner)
         runner.demonstration_holdout_origins = set()
-        slot = UpgradeDemonstrationSlot(99, False, 2, 5)
+        runner.config = SimpleNamespace(seed=self.seed)
+        runner.prepared_opening_origin_index = 0
+        # Exercise an ordinary unprepared slot, rather than accidentally
+        # selecting the newly scheduled prepared opening.
+        index = next(i for i in range(50) if prepared_opening_mode(self.seed, i) is None)
+        slot = UpgradeDemonstrationSlot(index, False, 2, 5)
         descriptor = SimpleNamespace(
             map_num=2,
             player_count=5,
