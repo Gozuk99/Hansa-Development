@@ -3688,7 +3688,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
     def test_permanent_claims_keep_generic_penalty_exemption_even_when_inert(self):
         for player_count in (3, 4, 5):
             for marker_type, index, useful_reward in (
-                ("+1Priv", 258, 300),
+                ("+1Priv", 258, 450),
                 ("ClaimGreenCity", 259, 50),
                 ("MoveAny2", 257, 50),
             ):
@@ -3733,7 +3733,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
     def test_inert_permanent_claim_does_not_earn_move_claim_combo(self):
         for player_count in (3, 4, 5):
             for marker_type, script, useful_reward in (
-                ("+1Priv", (0, 1, 127, 128, 258), 450),
+                ("+1Priv", (0, 1, 127, 128, 258), 600),
                 ("MoveAny2", (0, 1, 124, 125, 257), 200),
                 ("ClaimGreenCity", (0, 1, 130, 10, 259), 200),
             ):
@@ -4444,7 +4444,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(game.projected_scores()[0] - before_score, 0 if prior == 1 else 3)
 
     def test_free_keys_upgrade_marker_rewards_only_actual_track_advance(self):
-        for prior, choice, expected in ((0, 720, 25), (4, 721, 250)):
+        for prior, choice, expected in ((0, 720, 25), (4, 721, 400)):
             with self.subTest(prior=prior):
                 game = create_headless_game(1, 3, seed=124)
                 game.set_interactive_errors(False)
@@ -5163,7 +5163,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertTrue(
                     all(item.receives_terminal_credit for item in trajectory.decisions[:4])
                 )
-                self.assertEqual(trajectory.decisions[-1].immediate_reward, 700)
+                self.assertEqual(trajectory.decisions[-1].immediate_reward, 850)
                 for index in script[:-1]:
                     trial.apply_ai_action(index)
                     validate_game(trial)
