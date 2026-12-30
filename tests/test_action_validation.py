@@ -14,6 +14,7 @@ from game.game_runner import (
 )
 from game.invariants import GameInvariantError, validate_game
 from game.structured_actions import PieceShape, PostInteraction, RouteInteraction
+from game.turn_state import TurnPhase
 from map_data.map_attributes import BonusMarker
 
 from tests.htn_fixtures import rules_of
@@ -155,6 +156,9 @@ class ExhaustiveActionValidationTests(unittest.TestCase):
     def test_terminal_state_exposes_no_actions(self):
         game = create_headless_game(2, 3, seed=124)
         game.game_end = True
+        self.assertEqual(game.turn_phase, TurnPhase.GAME_OVER)
+        self.assertEqual(game.get_legal_actions(), [])
+        self.assertEqual(legal_action_indices(game), ())
         result = self.validate_quietly(game)
         self.assertEqual(result.legal_action_count, 0)
 

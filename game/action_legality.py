@@ -1,3 +1,4 @@
+from game.income_rules import legacy_bank_all_replay_enabled
 from game.action_schema import (
     BONUS_MARKER_PAYMENT_TYPES,
     BONUS_MARKER_SLOT_BY_TYPE,
@@ -428,6 +429,13 @@ def mask_income_actions(game):
     max_merchant_count = min(game.current_player.bank, 4)
 
     if num_circles == 0 and num_squares == 0:
+        return income_tensor
+
+    # C means every unlocked piece in General Stock, including merchants.
+    # Historical partial indexed choices are available only during replay.
+    if game.current_player.bank == 50 and not legacy_bank_all_replay_enabled(game):
+        if num_circles < len(income_tensor):
+            income_tensor[num_circles] = 1
         return income_tensor
 
     if num_circles == 0:

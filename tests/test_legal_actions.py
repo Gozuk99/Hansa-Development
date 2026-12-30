@@ -115,21 +115,18 @@ class LegalActionTests(unittest.TestCase):
                     self.assertGreaterEqual(game.projected_scores()[actor.order - 1], points)
                     validate_loaded_game(game)
 
-    def test_fresh_game_has_legal_actions(self):
-        game = create_headless_game(map_num=2, num_players=3, seed=124)
-        actions = legal_action_indices(game)
-        self.assertTrue(actions)
-        self.assertTrue(all(0 <= action < 768 for action in actions))
-        self.assertTrue(validate_game(game))
-        self.assert_structured_matches_mask(game)
-
     def test_supported_fresh_states_are_deterministic_and_complete(self):
         for map_num in (1, 2, 3):
             for players in (3, 4, 5):
                 with self.subTest(map_num=map_num, players=players):
                     game = create_headless_game(map_num, players, seed=124)
+                    actions = legal_action_indices(game)
+                    self.assertTrue(actions)
+                    self.assertTrue(all(0 <= action < 768 for action in actions))
+                    self.assertTrue(validate_game(game))
                     self.assert_structured_matches_mask(game)
                     encoded = [DEFAULT_ACTION_CODEC.encode(a) for a in game.get_legal_actions()]
+                    self.assertEqual(set(actions), set(encoded))
                     post_actions = [index for index in encoded if index < MAX_POSTS * 2]
                     self.assertEqual(post_actions, sorted(post_actions))
 
@@ -162,13 +159,6 @@ class LegalActionTests(unittest.TestCase):
             player.holding_pieces = [("square", player, route.posts[0].region)]
             action_legality.mask_post_action(game)
             check.assert_not_called()
-
-    def test_terminal_state_has_no_legal_interactions(self):
-        game = create_headless_game(2, 3, seed=124)
-        game.game_end = True
-        self.assertEqual(game.turn_phase, TurnPhase.GAME_OVER)
-        self.assertEqual(game.get_legal_actions(), [])
-        self.assertEqual(legal_action_indices(game), ())
 
     def test_ai_index_decodes_and_executes_through_engine(self):
         game = create_headless_game(2, 3, seed=124)

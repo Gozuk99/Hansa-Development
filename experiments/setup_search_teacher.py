@@ -18,7 +18,11 @@ from ai.observation_encoder import ObservationEncoder
 from experiments import search_teacher as search
 from experiments.save_search import _HansaBatchAdapter, _validate_snapshot
 from game.action_codec import DEFAULT_ACTION_CODEC
-from game.action_groups import ai_swap_office_indices, unmasked_action_groups
+from game.action_groups import (
+    ai_exchange_loop_indices,
+    ai_swap_office_indices,
+    unmasked_action_groups,
+)
 from game.structured_actions import IncomeInteraction, PostInteraction
 from game.turn_state import TurnPhase
 from map_data.constants import (
@@ -91,8 +95,11 @@ class SetupWitnessPool:
             decoded = DEFAULT_ACTION_CODEC.decode(intended_action)
             if not isinstance(decoded, (IncomeInteraction, PostInteraction)):
                 return None
-            legal = ai_swap_office_indices(
-                game, tuple(i for i, allowed in enumerate(game.ai_action_mask()) if allowed)
+            legal = ai_exchange_loop_indices(
+                game,
+                ai_swap_office_indices(
+                    game, tuple(i for i, allowed in enumerate(game.ai_action_mask()) if allowed)
+                ),
             )
             if intended_action not in legal:
                 return None

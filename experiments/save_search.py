@@ -27,7 +27,13 @@ import math
 import random
 import time
 
-from game.action_groups import ExactPickupAliases, group_q_score, representative_action
+from game.action_groups import (
+    ExactPickupAliases,
+    ai_exchange_loop_indices,
+    ai_replacement_reservation_indices,
+    group_q_score,
+    representative_action,
+)
 
 
 @dataclass(frozen=True)
@@ -538,6 +544,9 @@ class _HansaBatchAdapter:
         structured = board.get_legal_actions()
         mask = self.codec.create_mask(structured)
         legal = tuple(index for index, enabled in enumerate(mask) if enabled)
+        # Only candidate choices are filtered. Encoding and prevalidated
+        # replay retain the real engine legality and structured observations.
+        legal = ai_replacement_reservation_indices(board, ai_exchange_loop_indices(board, legal))
         return _Decision(legal, mask, structured)
 
     @staticmethod

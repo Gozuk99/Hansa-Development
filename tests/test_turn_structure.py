@@ -3,6 +3,7 @@ import unittest
 from tests.action_helpers import legal_action_mask
 
 from game.game_runner import create_headless_game
+from game.loaded_state_validation import validate_loaded_game
 from game.turn_state import TurnPhase, TurnStateError
 from game.action_resolvers import resolve_control_interaction
 from game.game_actions import (
@@ -325,12 +326,27 @@ class TurnStructureTests(unittest.TestCase):
 
     def test_displacement_phase_masks_every_non_post_action(self):
         game = create_headless_game(map_num=2, num_players=3, seed=124)
-        game.waiting_for_displaced_player = True
-        game.displaced_player.player = game.players[1]
-        game.displaced_player.displaced_shape = "square"
-        game.displaced_player.total_pieces_to_place = 1
-        mask = legal_action_mask(game)
-        enabled = mask.nonzero(as_tuple=True)[0].tolist()
+        defender = game.players[1]
+        post = game.selected_map.routes[0].posts[0]
+        post.claim(defender, "square")
+        defender.personal_supply_squares -= 1
+        validate_loaded_game(game)
+        game.apply_action(0)
+        validate_loaded_game(game)
+
+        self.assertEqual(game.turn_phase, TurnPhase.DISPLACEMENT)
+        self.assertIs(game.players[game.active_player], defender)
+        enabled = legal_action_mask(game).nonzero(as_tuple=True)[0].tolist()
+        self.assertTrue(any(index < 121 for index in enabled))
+        self.assertTrue(all(index < 242 or index in (728, 736) for index in enabled))
+
+        # After the displaced Trader is placed, the defender may decline
+        # additional pieces, but still cannot choose an unrelated action.
+        game.apply_action(next(index for index in enabled if index < 121))
+        validate_loaded_game(game)
+        self.assertEqual(game.turn_phase, TurnPhase.DISPLACEMENT)
+        enabled = legal_action_mask(game).nonzero(as_tuple=True)[0].tolist()
+        self.assertIn(736, enabled)
         self.assertTrue(all(index < 242 or index in (728, 736) for index in enabled))
 
     def test_tile_payment_phase_masks_every_other_action_family(self):
@@ -389,14 +405,30 @@ class TurnStructureTests(unittest.TestCase):
 
     def test_legality_checks_do_not_consume_britannia_permission(self):
         game = create_headless_game(map_num=3, num_players=3, seed=124)
-        game.cardiff_priv = game.current_player
-        game.current_player.refresh_map3_priv_actions(game)
-        before = game.current_player.brown_priv_count
-
-        legal_action_mask(game)
-        legal_action_mask(game)
-
-        self.assertEqual(game.current_player.brown_priv_count, before)
+        player = game.current_player
+        cardiff = next(city for city in game.selected_map.cities if city.name == "Cardiff")
+        office = cardiff.offices[0]
+        office.controller = player
+        office.owner_piece_shape = office.shape
+        office.color = player.color
+        supply = f"personal_supply_{'circles' if office.shape == 'circle' else 'squares'}"
+        setattr(player, supply, getattr(player, supply) - 1)
+        player.refresh_map3_priv_actions(game)
+        validate_loaded_game(game)
+        self.assertEqual(player.brown_priv_count, 1)
+        target = next(
+            index
+            for index, post in enumerate(
+                post for route in game.selected_map.routes for post in route.posts
+            )
+            if post.region == "Wales" and post.required_shape in (None, "square")
+        )
+        first = legal_action_mask(game)
+        self.assertTrue(first[target])
+        self.assertEqual(player.brown_priv_count, 1)
+        self.assertTrue(first.equal(legal_action_mask(game)))
+        self.assertEqual(player.brown_priv_count, 1)
+        validate_loaded_game(game)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,8 @@ from drawing.win_odds import WIN_ODDS_WIDTH, draw_win_odds
 from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import (
     ai_swap_office_indices,
+    ai_exchange_loop_indices,
+    ai_replacement_reservation_indices,
     group_mean_scores,
     rank_group_positions,
     unmasked_action_groups,
@@ -498,7 +500,10 @@ class GameWindow:
     def _model_actions(self, legal_actions):
         if self.game.green_city_bonus_active:
             return [action for action in legal_actions if action != GREEN_CITY_SKIP_INDEX]
-        choices = ai_swap_office_indices(self.game, legal_actions)
+        choices = ai_replacement_reservation_indices(
+            self.game,
+            ai_exchange_loop_indices(self.game, ai_swap_office_indices(self.game, legal_actions)),
+        )
         return choices if isinstance(legal_actions, tuple) else list(choices)
 
     def choose_ai_action(self, legal_actions):

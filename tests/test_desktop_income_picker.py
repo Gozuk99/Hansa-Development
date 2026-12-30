@@ -77,6 +77,32 @@ class DesktopIncomePickerTests(unittest.TestCase):
         game.begin_tribute_income_responses([player])
         self.assertEqual(set(window.legal_actions()) & income_indices, {576, 577, 578})
 
+    def test_bank_all_desktop_click_has_one_choice_and_takes_every_shape(self):
+        window = self.make_window()
+        game = window.game
+        player = game.current_player
+        for _ in range(3):
+            player.perform_upgrade("Bank")
+            player.perform_upgrade("Book")
+        player.general_stock_circles += player.personal_supply_circles
+        player.personal_supply_circles = 0
+        validate_loaded_game(game)
+        stock = (player.general_stock_squares, player.general_stock_circles)
+        supply = (player.personal_supply_squares, player.personal_supply_circles)
+        choice = INCOME.start + stock[1]
+        self.assertEqual(
+            set(window.legal_actions()) & set(range(INCOME.start, INCOME.active_stop)),
+            {choice},
+        )
+        self.assertFalse(game.ai_action_mask()[INCOME.start])
+        self.click_sequence(window, [choice])
+        self.assertEqual((player.general_stock_squares, player.general_stock_circles), (0, 0))
+        self.assertEqual(
+            (player.personal_supply_squares, player.personal_supply_circles),
+            (supply[0] + stock[0], supply[1] + stock[1]),
+        )
+        self.assertEqual(window._htn_actions, [choice])
+
     def test_click_and_ai_use_the_same_filtered_income_choices(self):
         window = self.make_window()
         game = window.game

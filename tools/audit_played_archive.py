@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from game.action_groups import unmasked_action_groups  # noqa: E402
+from game.income_rules import legacy_partial_bank_all_index  # noqa: E402
 from game.game_runner import (  # noqa: E402
     FAVOUR_ACTION_TIMING_VERSION,
     create_headless_game,
@@ -107,6 +108,12 @@ def _verified_decisions(
             # An exact human Income choice has no AI label. Keep its board changes.
             if seat_of(game.active_player) not in humans:
                 raise ValueError("Exact Income must be recorded for a human seat")
+            apply_recorded_action(game, index)
+            validate_game(game)
+            continue
+        if legacy_partial_bank_all_index(game, index):
+            # Replay the explicit historic quantity but never train an action
+            # that is illegal for current Bank C gameplay.
             apply_recorded_action(game, index)
             validate_game(game)
             continue

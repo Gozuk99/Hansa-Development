@@ -18,6 +18,7 @@ from game.game_runner import (
     set_favour_replay_timing,
 )
 from game.invariants import GameInvariantError, validate_game
+from game.income_rules import replay_legacy_bank_all_income
 from game.loaded_state_validation import validate_loaded_game
 from game.structured_actions import (
     AbilityInteraction,
@@ -463,12 +464,15 @@ class _Translator:
             traders, merchants = int(squares), int(circles)
             # The AI index selects a merchant count and always fills the Bank.
             # Human records may take fewer. Use the same validated player operation.
-            if next_is_bonus and game.turn_phase is TurnPhase.ACTIONS:
-                game.apply_exact_income(traders, merchants, hold_turn=True)
-            elif traders == min(player.general_stock_squares, player.bank - merchants):
-                self.apply(IncomeInteraction(merchants))
-            else:
-                game.apply_exact_income(traders, merchants)
+            # A historic HTN explicitly records its actual quantities.
+            # Scope old partial-C support to this replay interaction only.
+            with replay_legacy_bank_all_income(game):
+                if next_is_bonus and game.turn_phase is TurnPhase.ACTIONS:
+                    game.apply_exact_income(traders, merchants, hold_turn=True)
+                elif traders == min(player.general_stock_squares, player.bank - merchants):
+                    self.apply(IncomeInteraction(merchants))
+                else:
+                    game.apply_exact_income(traders, merchants)
         elif text[0] in "PD":
             self.place(parts)
         elif text.startswith("M "):

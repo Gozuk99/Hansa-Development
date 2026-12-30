@@ -1,5 +1,6 @@
 # player_attributes.py
 
+from game.income_rules import legacy_bank_all_replay_player_enabled
 from game.setup import starting_inventory
 from map_data.constants import (
     ACTIONS_MAX_VALUES,
@@ -388,6 +389,16 @@ class Player:
             raise ValueError("Not enough traders in general stock")
         if num_circles > self.general_stock_circles:
             raise ValueError("Not enough merchants in general stock")
+        if (
+            self.bank == 50
+            and not tribute_income
+            and not legacy_bank_all_replay_player_enabled(self)
+            and (
+                num_squares != self.general_stock_squares
+                or num_circles != self.general_stock_circles
+            )
+        ):
+            raise ValueError("Bank C Income must take all Traders and Merchants in General Stock")
         if self.bank != 50 and total > self.bank:
             raise ValueError(
                 f"Income exceeds Bank capacity: requested {total}, capacity {self.bank}"
