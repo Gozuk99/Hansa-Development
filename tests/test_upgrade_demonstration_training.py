@@ -140,7 +140,7 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
         upgrade_demonstration_return_loss(q, negative).backward()
         self.assertTrue(torch.equal(q.grad, torch.tensor([0.5, 0.0, 0.5])))
 
-    def test_sequence_return_uses_same_reward_stream_as_ordinary_play(self):
+    def test_sequence_targets_use_same_immediate_and_terminal_rule_as_ordinary_play(self):
         decisions = tuple(
             replace(
                 self.demo(sample, alternatives=()),
@@ -150,10 +150,10 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
                 game_turn_number=1,
                 receives_terminal_credit=True,
             )
-            for sample, reward in zip(tiny_training_decisions(3), (0.0, 0.0, 450.0), strict=True)
+            for sample, reward in zip(tiny_training_decisions(3), (0.0, 5.0, 450.0), strict=True)
         )
         rewards = assign_reward_to_go(decisions, (0.0,), gamma=0.99)
-        self.assertEqual([d.reward_to_go for d in rewards], [450.0, 450.0, 450.0])
+        self.assertEqual([d.reward_to_go for d in rewards], [0.0, 5.0, 450.0])
         self.assertEqual(
             [d.reward_to_go for d in rewards],
             [
@@ -165,32 +165,37 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
                 )
             ],
         )
-        self.assertEqual(sum(d.immediate_reward for d in rewards), 450.0)
+        self.assertEqual(sum(d.immediate_reward for d in rewards), 455.0)
+        winners = assign_reward_to_go(decisions, (2000.0,), gamma=0.99)
+        self.assertEqual([d.reward_to_go for d in winners], [2000.0, 2005.0, 2450.0])
 
-    def test_signed_rewards_and_intervening_opponent_delta_discount_by_own_turn(self):
+    def test_signed_rewards_and_intervening_opponent_delta_stay_local(self):
         first, opponent, claim = tiny_training_decisions(3)
         decisions = (
             replace(
                 self.demo(first),
                 acting_player_index=0,
                 player_reward_deltas=(-100.0, 0.0, 0.0),
+                immediate_reward=-100.0,
                 game_turn_number=1,
             ),
             replace(
                 opponent,
                 acting_player_index=1,
                 player_reward_deltas=(-25.0, 0.0, 0.0),
+                immediate_reward=0.0,
                 game_turn_number=2,
             ),
             replace(
                 self.demo(claim),
                 acting_player_index=0,
                 player_reward_deltas=(450.0, 0.0, 0.0),
+                immediate_reward=450.0,
                 game_turn_number=4,
             ),
         )
         returns = assign_reward_to_go(decisions, (0.0, 0.0, 0.0), gamma=0.99)
-        self.assertAlmostEqual(returns[0].reward_to_go, -100.0 - 25.0 + 0.99 * 450.0)
+        self.assertEqual(returns[0].reward_to_go, -100.0)
         self.assertEqual(returns[1].reward_to_go, 0.0)
         self.assertEqual(returns[2].reward_to_go, 450.0)
 

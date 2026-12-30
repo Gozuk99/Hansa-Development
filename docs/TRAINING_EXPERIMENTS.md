@@ -483,7 +483,7 @@ python tools/run_curriculum_training.py --checkpoint experiments/upgrade.pth --i
 Only an actual, non-capping ability upgrade from claiming a route on a seat's
 first three turns can qualify. Each seat can qualify once per fresh training
 game. The extra credit goes to official winners only, after a game finishes,
-and follows the existing sequence discount. An Income, placement, office,
+and stays on that action only. An Income, placement, office,
 marker or unsuccessful upgrade alone earns no experimental credit. Pass the
 same flag again if you resume the experimental copy.
 

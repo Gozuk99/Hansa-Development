@@ -111,6 +111,44 @@ class DesktopTrialModelTests(unittest.TestCase):
 
 
 class RepresentationReportTests(unittest.TestCase):
+    def test_reward_attribution_is_an_independent_report_cohort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            common = {
+                "run": "training_end",
+                "map": 1,
+                "player_count": 3,
+                "model_layout_version": 2,
+                "owner_input_version": 2,
+                "post_symmetry_version": 0,
+                "action_selection_protocol": "exact-pickup-aliases-v1",
+                "spent_action_count": 100,
+            }
+            rows = [
+                dict(common, **{"game#": 1, "batch#": 1}, reward_attribution_protocol=""),
+                dict(
+                    common,
+                    **{"game#": 2, "batch#": 2},
+                    reward_attribution_protocol="immediate-linked-setup-v1",
+                ),
+            ]
+            rows.append(dict(rows[1], **{"game#": 3, "batch#": 3}, hidden_width_version=1))
+            rows = [
+                dict(row, hidden_width_version=row.get("hidden_width_version", 0)) for row in rows
+            ]
+            with path.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=rows[0])
+                writer.writeheader()
+                writer.writerows(rows)
+            _, _, counts = read_results(path, 12)
+            self.assertEqual(
+                counts["representation"]["selected"],
+                "2:2:0:exact-pickup-aliases-v1:wide:immediate-linked-setup-v1",
+            )
+            self.assertEqual(counts["representation"]["selected_rows"], 1)
+            _, _, old = read_results(path, 12, "2:2:0:exact-pickup-aliases-v1")
+            self.assertEqual(old["representation"]["selected_rows"], 1)
+
     def test_current_only_metrics_keep_historical_coordinates_and_old_views(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "results.csv"

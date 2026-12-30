@@ -847,7 +847,11 @@ def _representation(row):
             ("action_selection_protocol", "legacy"),
         )
     )
-    return representation + (":wide" if str(row.get("hidden_width_version") or "0") == "1" else "")
+    representation += ":wide" if str(row.get("hidden_width_version") or "0") == "1" else ""
+    reward_protocol = str(row.get("reward_attribution_protocol") or "").strip()
+    if reward_protocol and reward_protocol != "legacy-reward-to-go":
+        return f"{representation}:{reward_protocol}"
+    return representation
 
 
 def _valid_run(row):
@@ -1714,7 +1718,7 @@ def _representation_scope(counts):
     return (
         f"<p><strong>Representation:</strong> {html.escape(label)} "
         f"({scope['selected_rows']:,} selected rows). "
-        "Key: layout : owner input : canonical posts : action-selection protocol.</p>"
+        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised).</p>"
         f'<p class="hint">Available history: {cohorts}. '
         "Use --representation KEY to view one cohort, or --representation all for mixed history.</p>"
     )

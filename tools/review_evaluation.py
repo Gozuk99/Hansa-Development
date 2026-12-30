@@ -517,6 +517,8 @@ def summarize(path):
         "post_symmetry_version": record.get("post_symmetry_version", 0),
         "hidden_width_version": record.get("hidden_width_version", 0),
         "action_selection_protocol": record.get("action_selection_protocol", "legacy"),
+        "reward_attribution_protocol": record.get("reward_attribution_protocol")
+        or "legacy-reward-to-go",
         "completion_reason": record["completion_reason"],
         "censored": record["completion_reason"] == "action_limit",
         "interactions": len(interactions),
@@ -541,6 +543,7 @@ def summarize_archive(directory):
         "post_symmetry_version",
         "hidden_width_version",
         "action_selection_protocol",
+        "reward_attribution_protocol",
         "run",
         "map",
         "player_count",
@@ -555,7 +558,11 @@ def summarize_archive(directory):
         try:
             row = summarize(path)
             key = tuple(
-                row.get(field, 0) if field == "hidden_width_version" else row[field]
+                row.get(field, "legacy-reward-to-go")
+                if field == "reward_attribution_protocol"
+                else row.get(field, 0)
+                if field == "hidden_width_version"
+                else row[field]
                 for field in fields
             )
             groups.setdefault(key, []).append(row)

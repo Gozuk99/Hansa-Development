@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from training.linked_setup_credit import (
+    SetupTracker,
+    allocate_linked_credits,
+    apply_linked_credit,
+    REWARD_ATTRIBUTION_PROTOCOL,
+    LEGACY_REWARD_ATTRIBUTION_PROTOCOL,
+)
+
 import hashlib
 import io
 import math
@@ -502,6 +510,9 @@ class TrainingDecision:
     upgrade_demonstration_alternative_groups: tuple[tuple[int, ...], ...] = ()
     scripted_filler: bool = False
     upgrade_demonstration_ranking: UpgradeDemonstrationRanking | None = None
+    setup_claim_receipts: tuple[tuple[int, str, tuple[int, ...]], ...] = ()
+    setup_claim_eligible: bool = False
+    setup_claim_forced_posts: int = 0
 
 
 @dataclass(frozen=True)
@@ -648,6 +659,8 @@ class CompletedTrajectory:
     green_city_tribute_rules_version: int = 0
     use_emperors_favour: bool | None = None
     earned_upgrades_by_seat: tuple[tuple[int, ...], ...] | None = None
+    linked_setup_claim_count: int = 0
+    linked_setup_credit_total: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -2015,39 +2028,39 @@ def opening_preference_penalty(q_values, placement_groups, incomes):
 
 
 def assign_reward_to_go(decisions, terminal_rewards, gamma):
-    """Discount reward streams once per player turn, not once per interaction."""
+    """Keep immediate rewards local; discount only the winner terminal credit."""
     if not decisions:
         return ()
-    running = [float(reward) for reward in terminal_rewards]
     terminal_credit = [float(reward) for reward in terminal_rewards]
     latest_turns = [None] * len(terminal_rewards)
     completed = list(decisions)
     for index in range(len(decisions) - 1, -1, -1):
         decision = decisions[index]
         player_count = len(terminal_rewards)
-        for player_index, reward in enumerate(decision.player_reward_deltas):
+        for player_index in range(player_count):
             turns_started = max(
                 0,
                 (decision.game_turn_number - (player_index + 1)) // player_count + 1,
             )
             if latest_turns[player_index] is not None:
                 discount = gamma ** (latest_turns[player_index] - turns_started)
-                running[player_index] *= discount
                 terminal_credit[player_index] *= discount
-            running[player_index] += reward
             latest_turns[player_index] = turns_started
         player_index = decision.acting_player_index
-        reward_to_go = running[player_index]
-        if not decision.receives_terminal_credit:
-            reward_to_go -= terminal_credit[player_index]
+        # Keep other seats' immediate deltas in the event ledger, never in
+        # another decision's learning target. There is no invented action to
+        # which we could assign a passive score or reward event.
+        reward_to_go = decision.immediate_reward
+        if decision.receives_terminal_credit:
+            reward_to_go += terminal_credit[player_index]
         completed[index] = replace(decision, reward_to_go=reward_to_go)
     return tuple(completed)
 
 
 def assign_training_targets(decisions, terminal_rewards, gamma):
-    """Assign game returns, then override only explicitly local movement mistakes."""
+    """Assign immediate and terminal credit, then apply explicit local movement targets."""
     completed = assign_reward_to_go(decisions, terminal_rewards, gamma)
-    return apply_local_training_targets(completed)
+    return apply_linked_credit(apply_local_training_targets(completed))
 
 
 def apply_local_training_targets(decisions):
@@ -3034,6 +3047,85 @@ def _office_count_before_claim(game, player, action, phase):
     return None
 
 
+def _permanent_claim_effect_pending(game):
+    return bool(
+        game.waiting_for_bm_move_any_2
+        or game.waiting_for_bm_green_city
+        or game.pending_route_piece_choices
+        or game.pending_britannia_place2
+    )
+
+
+@dataclass(frozen=True)
+class ClaimDeferredReceipt:
+    decision_index: int
+    actor: int
+    score: int
+    projected: tuple[int, ...]
+    offices: int
+    valuable_routes: frozenset[int]
+    route_occupancy: tuple
+
+
+def _claim_effect_occupancy(game):
+    """Observe actual permanent relocations, ignoring equivalent land-post swaps."""
+    result = []
+    for route in game.selected_map.routes:
+        values = tuple(
+            (post.owner.order if post.owner else 0, post.owner_piece_shape or "")
+            for post in route.posts
+        )
+        result.append(values if route.required_circles else tuple(sorted(values)))
+    return tuple(result)
+
+
+def _deferred_claim_receipt(game, decision_index, actor, projected):
+    player = game.players[actor]
+    return ClaimDeferredReceipt(
+        decision_index,
+        actor,
+        player.score,
+        tuple(projected),
+        _office_count(game, player),
+        frozenset(valuable_completed_route_slots(game, player)),
+        _claim_effect_occupancy(game),
+    )
+
+
+def _realized_deferred_claim_benefit(game, receipt, projected):
+    player = game.players[receipt.actor]
+    return tuple(
+        name
+        for name, realized in (
+            (
+                "permanent_points",
+                player.score > receipt.score
+                or projected[receipt.actor] > receipt.projected[receipt.actor],
+            ),
+            ("permanent_office", _office_count(game, player) > receipt.offices),
+            # A real free reposition can block or prepare a future claim
+            # without altering current projected VP. Such an effect is not
+            # demonstrably useless; do not punish it as an inert claim.
+            ("permanent_reposition", _claim_effect_occupancy(game) != receipt.route_occupancy),
+            (
+                "permanent_completed_valuable_route",
+                bool(valuable_completed_route_slots(game, player) - receipt.valuable_routes),
+            ),
+            (
+                "permanent_opponent_score_loss",
+                any(
+                    after < before
+                    for i, (before, after) in enumerate(
+                        zip(receipt.projected, projected, strict=True)
+                    )
+                    if i != receipt.actor
+                ),
+            ),
+        )
+        if realized
+    )
+
+
 def _isolated_additional_office(game, player, action):
     """Check the new office's connectivity after an Additional Trading Post claim."""
     route = game.selected_map.routes[action.route_slot]
@@ -3990,6 +4082,7 @@ class SelfPlayTrainer:
         self.encoder = ObservationEncoder()
         self.rng = random.Random(self.config.seed)
         self.progress = TrainingProgress()
+        self.loaded_reward_attribution_protocol = REWARD_ATTRIBUTION_PROTOCOL
         self.loss_total = 0.0
         self.policy_loss_total = 0.0
         self.source_state_sha256 = None
@@ -4290,6 +4383,7 @@ class SelfPlayTrainer:
         shadow_policy_metrics = shadow_policy_metrics or ShadowPolicyMetrics()
         policy_averages = shadow_policy_metrics.averages()
         training_decisions = ()
+        linked_amounts, linked_claim_count = {}, 0
         shadow_filter_records = ()
         if completed or retain_diagnostic_decisions:
             reward_to_go_decisions = assign_reward_to_go(
@@ -4297,9 +4391,15 @@ class SelfPlayTrainer:
                 terminal_rewards,
                 self.config.gamma,
             )
-            training_decisions = apply_local_training_targets(reward_to_go_decisions)
+            # Unfinished training games are discarded; diagnostic targets
+            # for a completed trace may include proven claim-local setup credit.
+            if completed:
+                linked_amounts, linked_claim_count = allocate_linked_credits(decisions)
+            training_decisions = apply_linked_credit(
+                apply_local_training_targets(reward_to_go_decisions), linked_amounts
+            )
             if completed and any(decision.upgrade_demonstration for decision in decisions):
-                # The verified lesson uses exactly the ordinary training target.
+                # The verified lesson uses the ordinary claim-linked and terminal target.
                 # A hard movement policy override would conflict with teaching a
                 # productive sequence; leave that decision out of the teacher loss.
                 training_decisions = tuple(
@@ -4411,6 +4511,8 @@ class SelfPlayTrainer:
             green_city_tribute_rules_version=green_city_tribute_rules_version,
             use_emperors_favour=use_emperors_favour,
             earned_upgrades_by_seat=earned_upgrades_by_seat if completed else None,
+            linked_setup_claim_count=linked_claim_count,
+            linked_setup_credit_total=sum(linked_amounts.values()),
         )
         if completed:
             self.progress.completed_games += 1
@@ -4669,6 +4771,8 @@ class SelfPlayTrainer:
             else NORMAL_EXPLORATION_MODE
         )
         decisions = []
+        setup_tracker = SetupTracker(post_contexts)
+        pending_claim_receipt = None
         final_placement_pool = (
             getattr(self, "final_placement_pool", None)
             if not evaluation and not saved_practice and map2_practice_first_action is None
@@ -4727,6 +4831,7 @@ class SelfPlayTrainer:
         move_origin_pieces = []
         move_destination_posts = []
         permanent_move_tracking_active = False
+        permanent_move_board_before = None
         next_movement_workflow_id = 1
         normal_move_workflow_id = None
         permanent_move_workflow_id = None
@@ -5219,6 +5324,10 @@ class SelfPlayTrainer:
                         selection_seconds += perf_counter() - selection_started
                         context_started = perf_counter()
                     action_phase = game.turn_phase
+                    if pending_claim_receipt is not None and not _permanent_claim_effect_pending(
+                        game
+                    ):
+                        pending_claim_receipt = None
                     acting_player = game.players[observation.observer_index]
                     context = (
                         post_contexts[action.post_slot]
@@ -5297,6 +5406,14 @@ class SelfPlayTrainer:
                     if permanent_move_in_progress and permanent_move_workflow_id is None:
                         permanent_move_workflow_id = next_movement_workflow_id
                         next_movement_workflow_id += 1
+                        permanent_move_board_before = (
+                            _claim_effect_occupancy(game)
+                            if isinstance(action, PostInteraction)
+                            and context is not None
+                            and context[2].is_owned()
+                            and not acting_player.holding_pieces
+                            else None
+                        )
                     movement_workflow_id = (
                         normal_move_workflow_id
                         if starts_normal_move or normal_move_in_progress or unknown_move_in_progress
@@ -5573,6 +5690,16 @@ class SelfPlayTrainer:
                     upgrade_tracks_before = (
                         _earned_upgrade_tracks(acting_player) if independent_choice else None
                     )
+                    setup_before = setup_tracker.before(
+                        action,
+                        action_phase,
+                        observation.observer_index,
+                        len(decisions),
+                        context,
+                        starts_normal_move,
+                        normal_move_in_progress,
+                        scripted_step is not None and not demonstrated,
+                    )
                     game._apply_prevalidated_ai_action(action_index, mask)
                     if upgrade_tracks_before is not None:
                         _record_earned_upgrades(
@@ -5701,6 +5828,16 @@ class SelfPlayTrainer:
                 permanent_claim_without_realized_benefit = False
                 maxed_upgrade_points_claim = False
                 realized_claim_benefit = False
+                claim_terminal_eligible = True
+                if pending_claim_receipt is not None and not _permanent_claim_effect_pending(game):
+                    if _realized_deferred_claim_benefit(
+                        game, pending_claim_receipt, projected_after
+                    ):
+                        claim_index = pending_claim_receipt.decision_index
+                        decisions[claim_index] = replace(
+                            decisions[claim_index], receives_terminal_credit=True
+                        )
+                    pending_claim_receipt = None
                 if office_count_before is not None and action_was_spent:
                     bonus_marker_count_after = len(acting_player.bonus_markers) + len(
                         acting_player.used_bonus_markers
@@ -5761,6 +5898,32 @@ class SelfPlayTrainer:
                         and not gained_shared_claim_benefit
                         and _isolated_additional_office(game, acting_player, action)
                     )
+                    # A proven own benefit or purposeful winner-triggering
+                    # claim keeps normal terminal credit, even if opponents
+                    # also score. A useless claim itself must not inherit it.
+                    claim_terminal_eligible = bool(
+                        gained_upgrade
+                        or gained_marker
+                        or gained_points
+                        or (gained_office and not isolated_office_without_benefit)
+                        or any(
+                            delta < 0
+                            for i, delta in enumerate(score_reward_deltas)
+                            if i != observation.observer_index
+                        )
+                        or (
+                            not end_was_pending
+                            and (game.game_end or game.game_end_pending_immediate_resolution)
+                        )
+                    )
+                    if (
+                        not claim_terminal_eligible
+                        and route_had_permanent_marker
+                        and _permanent_claim_effect_pending(game)
+                    ):
+                        pending_claim_receipt = _deferred_claim_receipt(
+                            game, len(decisions), observation.observer_index, projected_after
+                        )
                     if route_claim_penalty:
                         adjusted = list(player_reward_deltas)
                         adjusted[observation.observer_index] += route_claim_penalty
@@ -5804,6 +5967,7 @@ class SelfPlayTrainer:
                 repeated_move_penalty = 0.0
                 no_change_penalty = 0.0
                 no_change_type = None
+                permanent_no_change = False
                 movement_local_target = None
                 movement_local_adjustment = 0.0
                 immediate_q_undo = False
@@ -5871,6 +6035,18 @@ class SelfPlayTrainer:
                         float(POINTLESS_MOVEMENT_LOCAL_TARGET) if no_change_type else 0.0
                     )
                     movement_local_target = no_change_penalty or None
+                    # A free marker move may restore identical ownership and
+                    # shapes on interchangeable posts, even with mixed owners.
+                    # This only removes terminal credit; do not add paid-Move
+                    # penalties or punish an unresolved/required skip.
+                    permanent_no_change = bool(
+                        no_change_type
+                        or (
+                            move_origin_pieces
+                            and permanent_move_board_before is not None
+                            and _claim_effect_occupancy(game) == permanent_move_board_before
+                        )
+                    )
                 if normal_move_completed:
                     record_q_undo_workflow(
                         movement_metrics,
@@ -6175,6 +6351,33 @@ class SelfPlayTrainer:
                             adjusted[disrupting_player] += reward
                             player_reward_deltas = tuple(adjusted)
                     pending_disruption = None
+                setup_receipts = setup_tracker.after(
+                    setup_before,
+                    spent=action_was_spent,
+                    normal_complete=normal_move_completed,
+                    equivalent=bool(no_change_type),
+                    beneficial=bool(
+                        office_count_before is not None
+                        and action_was_spent
+                        and (
+                            gained_office
+                            or gained_upgrade
+                            or gained_marker
+                            or gained_points
+                            or any(
+                                delta < 0
+                                for index, delta in enumerate(score_reward_deltas)
+                                if index != observation.observer_index
+                            )
+                        )
+                        and not route_claim_penalty
+                        and not isolated_office_without_benefit
+                        and not maxed_upgrade_points_claim
+                    ),
+                    response_complete=action_phase is TurnPhase.DISPLACEMENT
+                    and action_was_spent
+                    and not game.waiting_for_displaced_player,
+                )
                 decisions.append(
                     TrainingDecision(
                         observation.features.clone(),
@@ -6200,9 +6403,13 @@ class SelfPlayTrainer:
                         upgrade_demonstration_alternative_groups=demonstration_alternatives,
                         scripted_filler=scripted_step is not None and not demonstrated,
                         upgrade_demonstration_ranking=demonstration_ranking,
+                        setup_claim_receipts=setup_receipts,
+                        setup_claim_eligible=setup_tracker.last_claim_eligible,
+                        setup_claim_forced_posts=setup_tracker.last_claim_forced,
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
-                        receives_terminal_credit=not (
+                        receives_terminal_credit=claim_terminal_eligible
+                        and not (
                             starts_normal_move
                             or normal_move_in_progress
                             or unknown_move_in_progress
@@ -6246,6 +6453,12 @@ class SelfPlayTrainer:
                         ),
                     )
                 )
+                if permanent_no_change:
+                    for row_index in range(len(decisions) - 1, -1, -1):
+                        row = decisions[row_index]
+                        if row.movement_workflow_id != movement_workflow_id:
+                            break
+                        decisions[row_index] = replace(row, receives_terminal_credit=False)
                 if movement_local_target is not None:
                     mark_movement_workflow_target(
                         decisions,
@@ -6270,6 +6483,7 @@ class SelfPlayTrainer:
                     unknown_loaded_move = False
                 if permanent_move_completed:
                     permanent_move_workflow_id = None
+                    permanent_move_board_before = None
                 if detailed_profiling:
                     reward_seconds += perf_counter() - reward_started
                 end_is_pending = game.game_end or game.game_end_pending_immediate_resolution
@@ -7780,6 +7994,7 @@ class SelfPlayTrainer:
             "training_checkpoint_format": TRAINING_CHECKPOINT_FORMAT,
             "training_checkpoint_version": TRAINING_CHECKPOINT_VERSION,
             "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
+            "reward_attribution_protocol": REWARD_ATTRIBUTION_PROTOCOL,
             "model_checkpoint_format": MODEL_CHECKPOINT_FORMAT,
             "model_checkpoint_version": MODEL_CHECKPOINT_VERSION,
             "state_dict": self.model.state_dict(),
@@ -7959,6 +8174,9 @@ class SelfPlayTrainer:
         trainer.source_state_sha256 = checkpoint["source_state_sha256"]
         trainer.curriculum_state = checkpoint.get("curriculum_state")
         trainer.model.migrated_observation_schema = migrated_observation_schema
+        trainer.loaded_reward_attribution_protocol = checkpoint.get(
+            "reward_attribution_protocol", LEGACY_REWARD_ATTRIBUTION_PROTOCOL
+        )
         trainer.model.eval()
         return trainer
 

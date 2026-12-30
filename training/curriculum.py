@@ -49,6 +49,10 @@ from training.results_schema import (
     scenario as _scenario_from_legacy_row,
 )
 from training.tou_schedule import current_schedule, pause_training, paused_seconds
+from training.linked_setup_credit import (
+    LEGACY_REWARD_ATTRIBUTION_PROTOCOL,
+    REWARD_ATTRIBUTION_PROTOCOL,
+)
 from training.self_play import (
     MOVE_PICKUP_RANKING_DEPTH_DIAGNOSTIC_METRICS,
     NORMAL_EXPLORATION_MODE,
@@ -320,6 +324,9 @@ CSV_FIELDS = (
     "hidden_width_version",
     "post_symmetry_version",
     "action_selection_protocol",
+    "reward_attribution_protocol",
+    "linked_setup_claim_count",
+    "linked_setup_credit_total",
     "generation_seconds",
     "play_seconds",
     "learning_seconds",
@@ -1685,6 +1692,13 @@ class CurriculumRunner:
                 getattr(self.trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
             ),
             "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
+            "reward_attribution_protocol": REWARD_ATTRIBUTION_PROTOCOL,
+            "linked_setup_claim_count": getattr(trajectory, "linked_setup_claim_count", 0)
+            if is_training
+            else None,
+            "linked_setup_credit_total": getattr(trajectory, "linked_setup_credit_total", 0.0)
+            if is_training
+            else None,
             "generation_seconds": _rounded_seconds(generation_seconds),
             "play_seconds": _rounded_seconds(trajectory.play_seconds),
             "learning_seconds": _rounded_seconds(learning_seconds),
@@ -1758,6 +1772,10 @@ class CurriculumRunner:
                             )
                             migrated["action_selection_protocol"] = (
                                 existing.get("action_selection_protocol") or "legacy"
+                            )
+                            migrated["reward_attribution_protocol"] = (
+                                existing.get("reward_attribution_protocol")
+                                or LEGACY_REWARD_ATTRIBUTION_PROTOCOL
                             )
                             migrated["run"] = interpreted.run
                             migrated["scenario"] = interpreted.scenario

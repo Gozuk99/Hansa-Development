@@ -203,7 +203,8 @@ winner credit simply because it follows a Move immediately. Actual score,
 upgrade, marker and other reward deltas remain unchanged.
 Immediate movement rewards still apply; small normal-Move efficiency
 penalties adjust only their offending grouped workflow target. Permanent
-Move Any 2 is unaffected.
+Move Any 2 retains its existing local penalties; only a proven exact or
+semantically unchanged workflow loses winner terminal eligibility.
 `--batch-size` controls how many collected
 learning trajectories pass between disk saves. After each save group (five
 learning games by default), the runner saves its
@@ -702,7 +703,44 @@ capacity. Full-capacity Income and Bank `C/all` receive no penalty. The default
 penalty scale is `100` and is stored in `TrainingConfig` and the checkpoint.
 The curriculum CLI does not expose a flag for changing this scale.
 
-Training calculates discounted reward-to-go separately for each player instead of assigning one whole-game total to every decision. Gamma is applied once when that player begins another turn, not between interactions within the same turn. Gamma defaults to `0.99`, is stored in `TrainingConfig` and the checkpoint, and has no curriculum CLI flag.
+Training uses each acting decision’s own immediate reward plus eligible
+discounted winner terminal credit. Only terminal credit propagates backward generally;
+ordinary rewards and penalties stay on the decision that earned them. A verified
+beneficial paid route claim can additionally teach its actual retained voluntary
+setup actions using one bounded +25 training target pool (not prestige). Other
+players’ deltas remain in the event ledger and official scoring without
+reassignment. Gamma is applied once each time the player begins another turn,
+not between interactions within a turn. Gamma defaults to `0.99`, is stored in
+`TrainingConfig` and the checkpoint, and has no curriculum CLI flag. Existing
+checkpoints can resume, but historical loss and reward-to-go averages reflect
+the objective used when recorded and should not be directly compared.
+
+The linked pool is split across unique actual contributing paid Place,
+Displace (attacker's installed piece), and Move workflows, and then their
+eligible interactions. For example, Place, Place, opponent blocks, then Displace
+and Claim: each retained setup action receives +25/3. If the two original
+pieces instead moved to a different route, only the actual contributing Move
+receives credit on that route. A claim consumes its tokens, so later unrelated
+claims cannot reuse them. Different genuine claims may each allocate their own
++25 pool when one Move supplied both routes. Same-route interchangeable posts
+retain existing tokens without new credit; maritime slots remain distinct.
+There is no new Income, forced relocation, speculative permanent effect,
+scripted filler, hard-target, or useless/maxed-only claim bonus. Existing
+Move→Claim immediate reward, all penalties, scores and winner rewards are
+unchanged. A clearly useless paid claim itself receives no winner terminal
+credit; actual own gains, opponent score loss, actual deferred permanent gains,
+and the successful game-ending winner claim retain it.
+
+Current training checkpoints and new result/archive rows identify
+`reward_attribution_protocol=immediate-linked-setup-v1`. Missing historical
+values are labeled `legacy-reward-to-go` in reporting. Historical rows remain
+unchanged apart from metadata/header migration; their old four-part chart keys
+remain valid. The runner resumes existing checkpoints with model weights, Adam
+moments, RNG, counters and observation/output dimensions unchanged, using the
+new reward rule on subsequent completed games. Linked-pool count and total
+appear on new training rows only. Results can be compared as separate reward
+cohorts; the small cloud pilot established attribution correctness, not
+superior playing strength.
 
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than

@@ -56,6 +56,8 @@ def save_evaluation_record(directory, start, trajectory, row):
         "post_symmetry_version": row.get("post_symmetry_version", 0),
         "hidden_width_version": row.get("hidden_width_version", 0),
         "action_selection_protocol": row.get("action_selection_protocol", "legacy"),
+        "reward_attribution_protocol": row.get("reward_attribution_protocol")
+        or "legacy-reward-to-go",
         "state_seed": row["state_seed"],
         "action_seed": row["action_seed"],
         "retry_count": row["retry_count"],
