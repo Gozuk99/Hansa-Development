@@ -18,7 +18,7 @@ from game.action_groups import action_phase_selection_groups, post_contexts_by_s
 from game.action_schema import ACTION_SPACE_SIZE
 from game.game_runner import create_headless_game, select_progress_action
 from game.invariants import validate_game
-from game.structured_actions import IncomeInteraction, PostInteraction, RouteInteraction
+from game.structured_actions import IncomeInteraction, PieceShape, PostInteraction, RouteInteraction
 from tests import test_curriculum_training as curriculum_fixtures
 from tests import test_self_play_training as sp_tests
 from tests.test_self_play_training import TinyDualHead, tiny_training_decisions
@@ -40,7 +40,7 @@ from training.self_play import (
     training_action_mask,
     upgrade_demonstration_preference_loss,
 )
-from training.upgrade_demonstrations import generate_upgrade_demonstration
+from training.upgrade_demonstrations import _move_witness, generate_upgrade_demonstration
 
 
 class UpgradeDemonstrationTrainingTests(unittest.TestCase):
@@ -394,7 +394,7 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
             )
         )
 
-    def test_move_witness_teaches_only_donor_goal_drop_and_claim(self):
+    def test_move_witness_teaches_both_real_donors_and_goal_drops_not_restorations(self):
         demo = generate_upgrade_demonstration(1, 3, 124, "mid", "Actions", "move")
         game = deepcopy(demo.start_game)
         taught, pickups, drops = [], [], []
@@ -407,14 +407,49 @@ class UpgradeDemonstrationCollectorTests(unittest.TestCase):
             if teach:
                 taught.append(action)
             game.apply_ai_action(index)
-        self.assertGreater(len(pickups), 1)
+        self.assertGreaterEqual(len(pickups), 2)
         self.assertEqual(len(pickups), len(drops))
-        self.assertTrue(pickups[0][1])
-        self.assertTrue(drops[0][1])
-        self.assertEqual(pickups[1:], drops[1:])
-        self.assertTrue(all(not teach for _, teach in pickups[1:]))
-        self.assertEqual(len(taught), 3)
+        for i, ((origin, pickup_taught), (destination, drop_taught)) in enumerate(
+            zip(pickups, drops, strict=True)
+        ):
+            self.assertEqual(pickup_taught, i < 2)
+            self.assertEqual(drop_taught, i < 2)
+            if i < 2:
+                self.assertNotEqual(origin, destination)
+                self.assertIs(
+                    game.post_context(destination)[0], game.selected_map.routes[demo.route_slot]
+                )
+            else:
+                self.assertEqual(origin, destination)
+        self.assertEqual(len(taught), 5)
         self.assertIsInstance(taught[-1], RouteInteraction)
+
+    def test_one_hole_move_fallback_requires_unavailable_direct_place(self):
+        game = create_headless_game(1, 3, seed=124)
+        game.set_interactive_errors(False)
+        player = game.current_player
+        for slot in (0, 1, 3):
+            game.post_context(slot)[1].claim(player, "square")
+            player.general_stock_squares -= 1
+        validate_game(game)
+        claim = RouteInteraction(0, 3)
+        # An ordinary legal Place would be just as fast: no forced lesson.
+        self.assertIn(PostInteraction(2, PieceShape.TRADER), game.get_legal_actions())
+        self.assertIsNone(_move_witness(game, 0, 3, 2, claim, Random(124)))
+        # A generated scarcity state conserves both shapes without
+        # manufacturing a free piece or a forced wasted movement.
+        for shape in ("square", "circle"):
+            ps, gs = f"personal_supply_{shape}s", f"general_stock_{shape}s"
+            setattr(player, gs, getattr(player, gs) + getattr(player, ps))
+            setattr(player, ps, 0)
+        validate_game(game)
+        trial, records = _move_witness(game, 0, 3, 2, claim, Random(124))
+        self.assertEqual(trial.players[0].book, 3)
+        self.assertEqual(len(records), 5)
+        self.assertEqual([teach for _, _, teach in records], [True, False, True, False, True])
+        self.assertEqual(records[0][1], 3)
+        self.assertEqual(records[2][1], 2)
+        validate_game(trial)
 
     def test_displacement_responses_receive_no_teacher_return(self):
         demo = generate_upgrade_demonstration(1, 3, 124, "mid", "Actions", "displace")

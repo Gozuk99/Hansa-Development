@@ -293,6 +293,27 @@ def resolve_bonus_marker_interaction(game, index):
         current_player.bonus_markers.append(exchanged_marker)
         game.pending_exchange_marker.owner = target
         target.used_bonus_markers.append(game.pending_exchange_marker)
+        # The target's used types were explicitly revealed in this workflow.
+        # Save only the result of a completed same-type no-op, never inspect
+        # an unselected opponent. A real exchange invalidates stale facts.
+        if exchanged_marker.type == game.pending_exchange_marker.type:
+            scope = (game.turn_number, current_player.order)
+            prior = getattr(game, "observed_exchange_noops", None)
+            facts = (
+                dict(prior[1])
+                if isinstance(prior, tuple)
+                and len(prior) == 2
+                and prior[0] == scope
+                and isinstance(prior[1], dict)
+                else {}
+            )
+            facts[target.order] = (
+                len(target.used_bonus_markers),
+                all(marker.type == "ExchangeBonusMarker" for marker in target.used_bonus_markers),
+            )
+            game.observed_exchange_noops = (scope, facts)
+        else:
+            game.observed_exchange_noops = None
         game.pending_exchange_marker = None
         game.exchange_target_player = None
         game.waiting_for_bm_exchange_bm = False

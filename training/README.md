@@ -430,6 +430,8 @@ python tools/run_curriculum_training.py --upgrade-demonstration --iterations 500
 
 Each 500-game batch targets 450 randomized Actions, Bank, Book, Privilege or Keys demonstrations and 50 ordinary games (30 unchanged ordinary games, plus 10 forced and 10 autonomous prepared openings). An exhausted demonstration can be replaced by an ordinary Fresh game of the same map/player count; the log and CSV identify the actual game. Demonstrations begin at genuine fresh, early, mid, late or end positions. They prove a legal Place, Move or Displace sequence followed by the intended upgrade; then the AI plays the remaining game normally. A smaller set of developed positions offers two different legal upgrades; the first is demonstrated and the other is available for autonomous choice. Both choices' original rankings are recorded. Only completed games update the model. The learner's scripted decisions receive a relative preference lesson against unrelated choices, not other valid upgrade routes or invented game rewards; other scripted players are context only. All actual game rewards and the ordinary AI-played suffix are unchanged. The held-out evaluation games are unforced. For generated Britannia End near-score training boards, the permitted projected-score spread is eight points instead of three; the same maturity and raw-score profile remain, and fixed evaluation and other maps retain the original tolerance.
 
+Move demonstrations now prefer two real donor-to-vacancy transfers to complete the target route in one paid Move, rather than one transfer padded with temporary pickups. Both actual donor pickups and useful drops are taught; any remaining capacity-filling restorations and fresh donor staging are context only. A one-hole fallback must prove no direct legal Place can fill the vacancy. Fresh setups replay actual legal actions from an unmodified empty board; later generated boards conserve unlocked stock. The existing map, seat, stage, ability and approach allocation is unchanged.
+
 Prepared openings remain genuine Fresh starts: no offices, upgrades, scores, or bonus markers are granted to players by generation. Each player has a distinct, randomly selected full route whose designated claim is proven legal and beneficial by the engine. Pieces come only from already unlocked stock; maritime shape requirements and regional permission rules still apply. Every 500-game scheduling block covers all nine map/player cells in both prepared modes without changing the original 450 demonstration slots or the total ordinary maturity distribution. In forced mode, a seat takes its designated claim only on its first own normal decision if the claim is still legal and genuinely beneficial; intervening play may invalidate it. Autonomous mode forces nothing. Income is masked only during round one of these prepared games; legal placement, movement, displacement and claims remain available, and all normal choices resume in round two. Real claim rewards are unchanged, no extra optimizer passes are added, and completed designated claims are retained within the existing sample cap. The results CSV records the actual first choices, original ranks, goals and forced status separately from independent earned-upgrade telemetry. Historical rows remain blank. The persisted prepared-opening origin keeps the schedule deterministic across completed runs; an interrupted run starts a newly anchored full batch so its planned mix remains 20 per 500. If independent-seed retries are exhausted, an explicitly labeled ordinary Fresh fallback keeps training running but does not count as a completed prepared lesson. These are deliberately different starting boards, so overall training averages include the changed mix; compare autonomous prepared choices separately using the new CSV details.
 
 
@@ -719,22 +721,72 @@ checkpoints can resume, but historical loss and reward-to-go averages reflect
 the objective used when recorded and should not be directly compared.
 
 The linked pool is split across unique actual contributing paid Place,
-Displace (attacker's installed piece), and Move workflows, and then their
-eligible interactions. For example, Place, Place, opponent blocks, then Displace
+Displace (attacker's installed piece), Move, voluntary retained displacement
+response, observed own-piece permanent MoveAny2 and chosen permanent Place2
+destination workflows, and then their
+eligible interactions. A free response only
+earns a share when its actual meaningful destination survives to the useful
+claim, never simply because the player was displaced. Multiple chosen drops
+from one response share one contribution. Own cross-route permanent MoveAny2
+pickups/drops share one contribution when they actually supply the claimed
+route; opponent pieces, no-op restorations and unknown loaded origins never
+earn that credit. Permanent Place2 credits only genuinely chosen retained free
+destinations, grouped as one workflow; activation, source selection and
+compulsory equivalent placements do not earn extra credit. For example, Place, Place, opponent blocks, then Displace
 and Claim: each retained setup action receives +25/3. If the two original
 pieces instead moved to a different route, normally only the actual contributing
 Move receives credit on that route. A proved equivalent, unnecessary transfer
 between already claimable identical upgrade outcomes keeps the original source
-setup credit instead. A claim consumes its tokens, so later unrelated
+setup credit instead when the next paid action claims the destination. Verified
+free +3/+4 action-budget grants and ordinary Move3 workflows with unchanged
+strategic occupancy and public resources/scoring may intervene; other
+interactions conservatively clear that proof. A claim consumes its tokens, so later unrelated
 claims cannot reuse them. Different genuine claims may each allocate their own
 +25 pool when one Move supplied both routes. Same-route interchangeable posts
 retain existing tokens without new credit; maritime slots remain distinct.
-There is no new Income, forced relocation, speculative permanent effect,
+There is no new Income, compulsory relocation, speculative permanent effect,
 scripted filler, hard-target, or useless/maxed-only claim bonus. The existing
-Move→Claim bonus is suppressed only for the proved redundant upgrade transfer.
-The actual claim's rewards and scoring still count. A clearly useless paid claim itself receives no winner terminal
+Move→Claim bonus is suppressed for the proved redundant upgrade transfer or a
+verified one-net-piece Move that does not save a paid action over ordinary
+same-shape Place. The latter retains its actual useful conversion, linked setup
+credit and eligible winner credit; payout counts are separate. The actual
+claim's rewards and scoring still count. A clearly useless paid claim itself receives no winner terminal
 credit; actual own gains, opponent score loss, actual deferred permanent gains,
-and the successful game-ending winner claim retain it.
+and the successful game-ending winner claim retain it. Additional Trading Post
+activation receives winner credit only if its matching paid office claim has
+an observed useful outcome. The permanent Place2 workflows settle pending
+claim credit only after both destination placements are resolved, never just
+from selecting their source pieces. Declining Britannia Place2 earns no winner
+credit for the skipped placement itself; actual immediate claim gains are unchanged.
+Declining the initial permanent MoveAny2 without picking up a piece likewise
+receives no winner credit for that control action. Ending pickup selection
+after choosing a piece, or changing real ownership/shape positions (own, rival,
+or mixed), retains existing useful movement credit. The marker temporarily set
+aside during Exchange is still owned by its original player until the exchange
+resolves and counts once for projected score. Exchanging an Exchange marker for
+another Exchange marker leaves the strategic holdings unchanged and grants no
+winner credit to those clicks; a completed exchange for a different marker
+retains the existing winner credit. A first same-type exchange can legitimately reveal
+an opponent's previously hidden used-marker types. AI selection preserves it
+and records only facts from the completed reveal until this turn ends. A repeat
+same-type choice is avoided only if another marker is available after reveal;
+previously proved Exchange-only targets are avoided only when another target
+exists, and activation is omitted only when every public candidate target is
+proved Exchange-only and there is another legal action. A real exchange or
+turn handoff clears the memory; a changed public marker count invalidates its
+observation. Human and exact replay legality is unchanged; model/optimizer/input
+sizes and historical save loading are unchanged, and the policy protocol is
+identified as `observed-exchange-loop-v1` for subsequent results. A paid normal Move
+proven stationary or strategically equivalent still consumes its actual action,
+but cannot increase the +3/+4 marker-use reward. A parallel eligible-capacity
+ledger spends ordinary actions first and then actual grants in order, so burning
+ordinary capacity cannot falsely earn marker credit for an already affordable
+claim. The existing exact pre-win closed Place/clear or Income proof now
+also refunds only its explicitly identified paid waste slots from the virtual
+marker-use tally once the identical direct win is verified. Actual spent
+capacity, local penalties, and the real winning claim are unchanged. Useful
+movement, displacement, upgrades, income and other paid actions retain the
+normal marker-use rules.
 
 Current training checkpoints and new result/archive rows identify
 `reward_attribution_protocol=immediate-linked-setup-v2` after the defensive,

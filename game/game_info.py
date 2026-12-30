@@ -6,6 +6,11 @@ from game.action_execution import execute_action
 from game.action_legality import has_usable_turn_end_marker
 from game.action_schema import TILE_TYPES
 from game.game_actions import InvalidActionError
+from game.income_rules import (
+    legacy_partial_bank_all_index,
+    replay_legacy_bank_all_income,
+    legacy_bank_all_replay_enabled,
+)
 from game.legal_actions import get_legal_actions
 from game.setup import validate_game_configuration
 from game.structured_actions import ControlInteraction, IncomeInteraction
@@ -36,6 +41,9 @@ def apply_replay_action(game, index):
     # Replay may represent an optional transition that is not a model action.
     if is_recorded_green_city_skip(game, index):
         game.decline_green_city_bonus()
+    elif legacy_partial_bank_all_index(game, index):
+        with replay_legacy_bank_all_income(game):
+            game.apply_ai_action(index)
     else:
         game.apply_ai_action(index)
 
@@ -118,6 +126,9 @@ class Game:
 
         self.waiting_for_bm_exchange_bm = False
         self.pending_exchange_marker = None
+        # Publicly revealed, turn-local exchange facts for AI preference only.
+        # Exact human legality and replay do not depend on this memory.
+        self.observed_exchange_noops = None
         self.exchange_target_player = None
         self.waiting_for_bm_tribute_trading_post = False
         self.waiting_for_bm_block_trade_route = False
@@ -314,6 +325,7 @@ class Game:
         previous_player.visible_move_claim_route_slots = frozenset()
         self.current_player_index = (self.current_player_index + 1) % len(self.players)
         self.turn_number += 1
+        self.observed_exchange_noops = None
         if self.current_player_index == 0:
             self.round_number += 1
         self.current_player = self.players[self.current_player_index]
@@ -410,6 +422,9 @@ class Game:
             or player.actions_remaining <= 0
         ):
             return ()
+        if player.bank == UPGRADE_MAX_VALUES["bank"] and not legacy_bank_all_replay_enabled(self):
+            total = (player.general_stock_squares, player.general_stock_circles)
+            return (total,) if any(total) else ()
         return tuple(
             (traders, merchants)
             for merchants in range(min(player.general_stock_circles, player.bank) + 1)
@@ -744,6 +759,16 @@ class Game:
                     ability_points += 3
 
         total_bms = len(player.bonus_markers) + len(player.used_bonus_markers)
+        # During the atomic Exchange workflow, the offered marker is set
+        # aside, not yet transferred. Its current owner still owns it for score.
+        pending = self.pending_exchange_marker
+        if (
+            pending is not None
+            and pending.owner is player
+            and pending not in player.bonus_markers
+            and pending not in player.used_bonus_markers
+        ):
+            total_bms += 1
         special_prestige_points = 0
         if self.selected_map.specialprestigepoints is not None:
             special_prestige_points = (

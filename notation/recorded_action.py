@@ -1,6 +1,7 @@
 """Desktop history preserves AI indexes and separately records exact Income choices."""
 
 from game.action_schema import ACTION_SPACE_SIZE
+from game.income_rules import replay_legacy_bank_all_income
 from game.game_info import (
     GREEN_CITY_SKIP_INDEX as GREEN_CITY_SKIP_INDEX,
     apply_replay_action,
@@ -32,4 +33,5 @@ def apply_recorded_action(game, event):
     if counts is None:
         apply_replay_action(game, event)
     else:
-        game.apply_exact_income(*counts, hold_turn=event[0] == "income-hold")
+        with replay_legacy_bank_all_income(game):
+            game.apply_exact_income(*counts, hold_turn=event[0] == "income-hold")

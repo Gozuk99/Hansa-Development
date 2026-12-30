@@ -109,7 +109,10 @@ contains too few pieces:
 ```
 
 The default scale is `100`. A full-capacity Income has no penalty, and Bank
-`C/all` is exempt because it always takes every available piece. The adjustment
+`C/all` has no unused-capacity penalty because ordinary Income now offers
+only the exact legal choice that takes every available Trader and Merchant.
+Finite Bank choices and their penalties are unchanged. Explicit historical
+partial C quantities are replay-only and are not current training labels. The adjustment
 belongs only to that Income decision and does not change Income legality, piece
 movement, or any other decision’s learning target.
 
@@ -118,10 +121,17 @@ movement, or any other decision’s learning target.
 The current trainer also applies these deliberately shaped signals:
 
 - Up to `+50` for a +3 Actions marker or `+75` for a +4 Actions marker,
-  proportional to the granted paid actions actually used. Ordinary capacity
-  is spent first, then observed marker grants in activation order. An unused
-  marker gets neither this bonus nor winner credit. Existing paid-action and
-  scoring rewards remain separate.
+  proportional to the granted paid actions actually used, excluding a
+  verified stationary or strategically equivalent normal Move. Actual capacity
+  is consumed unchanged; the parallel reward ledger uses ordinary capacity
+  first, then observed marker grants in activation order, so wasting ordinary
+  actions cannot manufacture dependence on a marker. A grant that supplies no
+  eligible extra action gets neither this bonus nor winner credit. The exact
+  redundant pre-win Place/clear or Income proof may also refund its explicitly
+  named paid units from this reward ledger after the real identical win; the
+  virtual last eligible slots are rolled back without restoring actual capacity
+  or altering their local penalties. Other paid actions and the scoring rewards
+  remain separate.
 - An extra `+75` when Swap Office actually moves the acting player’s square
   from a printed square office to an adjacent, higher-Privilege printed circle
   office held by an opponent. Added offices do not qualify. Ordinary score
@@ -130,11 +140,8 @@ The current trainer also applies these deliberately shaped signals:
 - `+50` for a paid route claim, before subtracting prestige awarded to opponents.
   The paid Additional Trading Post claim also qualifies; free marker activation
   and replacement-marker placement do not;
-- `+50` for each net claimable route produced by a completed normal Move, or
-  `-50` for each previously claimable route broken by that Move;
-- `+10` for concentrating moved pieces in at least two distinct destinations
-  still occupied by that player on one route when the Move ends. Each player
-  can earn this only once per route until that route is claimed;
+- Completing or concentrating pieces on a route during Move is tracked, but
+  does not itself earn the historical +50/−50 route or +10 focus bonuses;
 - `+250` when the player's next paid action usefully claims a route the preceding
   Move made newly claimable. Filling multiple routes still awards the combination
   once, and any intervening paid action, including completed displacement,
@@ -145,10 +152,24 @@ The current trainer also applies these deliberately shaped signals:
   earn the combination. A narrowly verified whole-route transfer from an
   already legal upgrade to another otherwise identical claim of that same
   upgrade city (equal endpoint points, no marker, region, or other movement)
-  does not earn the combination or Move winner credit when immediately claimed.
+  does not earn the combination or Move winner credit when claimed as the next
+  paid action. Verified free +3/+4 action-budget grants or ordinary Move3
+  workflows proven to leave strategic occupancy and public resources/scoring
+  unchanged may intervene without invalidating the proof; other interactions
+  conservatively clear it.
   The original contributing placements retain their bounded claim-linked credit;
   no new penalty applies. Different upgrades, actual extra points, delayed
-  claims or uncertain transfers are not covered by this proof;
+  claims or uncertain transfers are not covered by this proof. Also withhold
+  only the extra combination bonus if the Move accomplished exactly one net
+  same-shape transfer (even with padded or equivalent land-post restorations)
+  and an ordinary legal placement of that shape could already have completed
+  the same route in one action. Real multi-piece moves, scarce compatible supply,
+  taxed, regional, maritime or special-marker routes, and intervening effects
+  that change the comparison are exempt. Actual useful-claim rewards, linked
+  setup credit and otherwise eligible winner credit remain. The behavioral
+  conversion count records the useful immediate Move-to-Claim even when this
+  optional bonus is withheld; the separate reward-awarded count records payout.
+  Existing single-piece conversion metrics still count nominal pickups;
 - `-250` when a paid route claim gives the acting player no office, upgrade,
   bonus marker, actual/projected points, or permanent marker. A route with a
   permanent marker remains exempt even if its effect cannot be used. An actual
@@ -162,12 +183,18 @@ The current trainer also applies these deliberately shaped signals:
   Credit belongs to the original paid displacement choice or the retained
   blocking placement (shared across qualifying placements within a single
   Move), never to the opponent's mandatory response or an unrelated final
-  placement. The existing once-per-blocker/threatened-player/route ledger
+  placement. A proved equivalent sole final upgrade reachable on another
+  ready or equally cheap route is not denied. Inert maxed +1 Privilege with
+  no other useful claim has no denial value. Different scores, usable markers,
+  offices, genuine second upgrades and future office access remain protected.
+  An actually legal ordinary office joining previously separate network
+  components counts as a valuable bridge; an equivalent surviving bridge
+  suppresses the denial bonus. The existing once-per-blocker/threatened-player/route ledger
   prevents repeated removal and restoration from farming this reward; a
   genuine claim by the threatened player resets the corresponding threat.
   This does not add a base reward or penalty for Place or Displace;
-- `+5` for placing on a route where the player already has a piece, or `+3` when
-  doing so through displacement;
+- no stand-alone reward merely for adding pieces to a route through Place or
+  Displace; useful retained setup can earn the bounded claim-linked pool below;
 - `+250` for an intermediate Privilege, Book, Actions, or Bank upgrade, except
   the first Actions upgrade receives `+400`;
 - `+25` for each actual Keys track advance, including the `2 → 2` step and a
@@ -281,14 +308,21 @@ target = acting player's immediate reward + discounted winner terminal reward
 ```
 
 A decision ineligible for terminal credit uses its own immediate reward only.
+A final contiguous sequence of score-neutral Tribute stock responses receives no
+winner credit when the game is already pending its end and the last response
+completes it. Live Tribute responses and those enabling a subsequent scoring
+choice (such as a Green City office) remain eligible; no immediate reward or
+penalty changes.
 All interactions within a player turn have the same terminal discount; other
 players’ decisions cannot receive or replace that terminal credit. Gamma is
 `0.99` by default, stored in the training configuration and checkpoint.
 Ordinary immediate rewards and penalties never propagate backward, including
 within the same turn. The explicitly verified workflow receipts described above
-attach a result only to the action responsible for it. Thus a losing Place (+0), Place (+5), Claim (+450) sequence
-trains on `0, 5, 450`; if the same player wins and eligible terminal credit is
-`2,000` at that turn, the targets are `2,000, 2,005, 2,450`.
+attach a result only to the action responsible for it. Thus a losing Place (+0),
+Place (+0), Claim (+450) sequence has base targets `0, 0, 450`; if the same
+player wins and eligible terminal credit is `2,000` at that turn, the base
+targets are `2,000, 2,000, 2,450`. The bounded useful-claim setup pool described
+below is then allocated to verified actual retained contributors.
 Verified demonstration ranking preferences are unchanged and their return
 targets follow this same rule. Existing checkpoints may resume without a
 schema migration; previously recorded losses and reward-to-go averages are
@@ -372,15 +406,35 @@ Tests must verify:
 ### Claim-linked setup credit (immediate-linked-setup-v2)
 
 One useful actual paid route claim may add a +25 **learning-only** pool split
-among distinct prior voluntary paid actions that installed pieces still present
+among distinct prior voluntary setup workflows that installed pieces still present
 on that claimed route. The pool is divided again within a contributing Move's
-actual pickup/placement interactions, not multiplied by pieces or aliases.
+actual pickup/placement interactions, a displacement response's genuinely
+chosen retained destinations, an observed own-piece cross-route permanent
+MoveAny2 workflow, or actual chosen permanent Place2 destinations, not
+multiplied by pieces or aliases. Moving opponents'
+pieces can remain strategically useful without creating own-claim setup credit.
+Merely
+being displaced, a compulsory equivalent location, and a source selector or
+restoration do not qualify; accepting an optional extra piece instead of a
+legal decline can qualify if its actual destination survives until the claim.
 Consumed, displaced, or moved-away pieces cannot credit their earlier placement.
-Forced responses, speculative deferred permanent effects, maxed upgrade-only
+Compulsory responses, speculative deferred permanent effects, maxed upgrade-only
 claims (even actual VP on those routes still keeps its ordinary reward), scripted
 filler, and existing hard local targets receive no linked pool. No Income credit
 is implied. Distinct genuine claims may each allocate a pool to their own
 retained contributions from a single Move. A clearly useless route claim does
 not inherit winner terminal credit itself; eligible useful claims and purposeful
-winning end triggers retain it. Ordinary projected score and immediate penalties
+winning end triggers retain it. A narrow exception also withholds winner credit
+from a voluntary, consecutive ordinary Place sequence that fills a previously
+empty plain route, clears it without any benefit or other legal claim outcome,
+and then immediately wins via an independent claim already legal before that
+sequence. Replaying the independent claim must produce identical final score
+breakdowns and winners. No new penalty is added; a useful alternative office or
+upgrade, marker, real VP, regional complication, earlier setup, or interleaved
+action is outside this proof. A playable free marker or other legal enabling
+option also defeats the proof, since it could make the filled route useful.
+One ordinary paid Income immediately followed by an independent already-legal
+winning claim uses the same exact replay proof. When the Income was never
+needed and no Favour, marker, or other intervening action occurred, it loses
+only winner credit, not its existing finite-Bank penalty. Ordinary projected score and immediate penalties
 are not changed by this teaching mechanism.

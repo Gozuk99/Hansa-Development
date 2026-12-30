@@ -10,6 +10,7 @@ from game.action_schema import (
     validate_action_trace_schema,
 )
 from game.game_info import Game, apply_replay_action, is_recorded_green_city_skip
+from game.income_rules import legacy_partial_bank_all_index
 from game.invariants import validate_game
 from game.green_city_rules import GREEN_CITY_OFFICE_CAP, GreenCityCapacityError
 from map_data.constants import DARK_GREEN
@@ -293,7 +294,9 @@ def replay_game(
     )
     set_favour_replay_timing(game, favour_action_timing_version)
     for step, action_index in enumerate(action_trace):
-        if is_recorded_green_city_skip(game, action_index):
+        if is_recorded_green_city_skip(game, action_index) or legacy_partial_bank_all_index(
+            game, action_index
+        ):
             apply_replay_action(game, action_index)
         else:
             mask = game.ai_action_mask()

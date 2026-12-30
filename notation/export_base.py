@@ -8,6 +8,7 @@ from game.action_schema import (
     green_city_catalogue,
 )
 from game.game_runner import create_headless_game, set_favour_replay_timing
+from game.income_rules import replay_legacy_bank_all_income
 from game.structured_actions import (
     AbilityInteraction,
     BonusMarkerInteraction,
@@ -22,7 +23,11 @@ from game.turn_state import TurnPhase
 from notation.export_favours import FavourChoices, favour_state, set_initial_favours
 from notation.export_markers import OrdinaryMarkerChoices
 from notation.htn import HTNError, parse
-from notation.recorded_action import exact_income_counts, is_recorded_green_city_skip
+from notation.recorded_action import (
+    apply_recorded_action,
+    exact_income_counts,
+    is_recorded_green_city_skip,
+)
 from notation.replay import _ABILITY, replay
 from notation.setup import BOARDS, MARKERS, board_addresses, city_code
 
@@ -360,10 +365,14 @@ def export_base_game(record, *, initial_favours=None):
             action = IncomeInteraction(exact[1]) if exact else DEFAULT_ACTION_CODEC.decode(index)
         except ActionCodecError as error:
             raise HTNError(f"Invalid action index at decision {number}: {index}") from error
-        if exact and exact not in game.ordinary_income_choices():
-            raise HTNError(f"Exact Income at decision {number} is not legal")
         skipped_green = is_recorded_green_city_skip(game, index)
-        if exact is None and not skipped_green and action not in game.get_legal_actions():
+        if isinstance(action, IncomeInteraction):
+            with replay_legacy_bank_all_income(game):
+                if exact and exact not in game.ordinary_income_choices():
+                    raise HTNError(f"Exact Income at decision {number} is not legal")
+                if exact is None and action not in game.get_legal_actions():
+                    raise HTNError(f"Decision {number} is not legal")
+        elif not skipped_green and action not in game.get_legal_actions():
             raise HTNError(f"Decision {number} is not legal")
         phase = game.turn_phase
         turn = game.turn_number
@@ -472,8 +481,8 @@ def export_base_game(record, *, initial_favours=None):
             raise HTNError(f"Unsupported choice at decision {number}")
 
         squares, circles = actor.general_stock_squares, actor.general_stock_circles
-        if exact:
-            game.apply_exact_income(*exact, hold_turn=index[0] == "income-hold")
+        if isinstance(action, IncomeInteraction):
+            apply_recorded_action(game, index)
         elif skipped_green:
             game.decline_green_city_bonus()
         else:

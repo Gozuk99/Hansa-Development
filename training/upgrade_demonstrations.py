@@ -201,7 +201,20 @@ def _hole_options(game, route_slot, approach, attacker_shape, defender_shape, rn
     return result
 
 
-def _move_witness(game, actor, donor, hole, claim, rng):
+def _move_donor_candidates(game, route_slot, hole, shape, player, reserved=()):
+    route = game.selected_map.routes[route_slot]
+    target = game.post_context(hole)[1]
+    return [
+        i
+        for i, (other, post) in enumerate(game._post_catalogue)
+        if i not in reserved
+        and other is not route
+        and post.required_shape in (None, shape)
+        and player.is_valid_region_transition(post.region, target.region)
+    ]
+
+
+def _move_witness(game, actor, donor, hole, claim, rng, extra_move=None):
     """Plan a full-capacity, ordinary Move from before the first pickup."""
     player = game.players[actor]
     occupied = {
@@ -209,24 +222,42 @@ def _move_witness(game, actor, donor, hole, claim, rng):
         for a in game.get_legal_actions()
         if isinstance(a, PostInteraction) and game.post_context(a.post_slot)[1].owner is player
     }
-    if donor not in occupied:
-        return None
+    useful = ((donor, hole),) + (() if extra_move is None else ((extra_move[2], extra_move[0]),))
+    useful_origins = tuple(origin for origin, _ in useful)
+    useful_destinations = tuple(destination for _, destination in useful)
     capacity = min(player.book, len(occupied))
-    others = sorted(occupied - {donor})
+    if (
+        any(origin not in occupied for origin in useful_origins)
+        or len(set(useful_origins)) != len(useful_origins)
+        or len(set(useful_destinations)) != len(useful_destinations)
+        or len(useful) > capacity
+        or any(game.post_context(slot)[1].is_owned() for slot in useful_destinations)
+    ):
+        return None
+    # A one-hole fallback is a real Move lesson only when no legal Place can
+    # fill that hole directly. A two-hole Move completes the same route for
+    # one paid action rather than two, even if both ordinary Places are legal.
+    if extra_move is None and any(
+        _shape_action(hole, shape) in game.get_legal_actions() for shape in SHAPES
+    ):
+        return None
+    others = sorted(occupied - set(useful_origins))
     for _ in range(12):
         rng.shuffle(others)
-        origins = (donor, *others[: capacity - 1])
+        fillers = tuple(others[: capacity - len(useful)])
+        origins = (*useful_origins, *fillers)
+        destinations = (*useful_destinations, *fillers)
         trial = deepcopy(game)
         records = []
         shapes = [trial.post_context(slot)[1].owner_piece_shape for slot in origins]
         try:
-            # Only the donor-to-hole relocation advances the upgrade. The
-            # remaining pickups and restorations satisfy the training scaffold
-            # but do not teach strategic setup decisions.
+            # Each taught pickup and destination is a real donor-to-vacancy
+            # transfer. Unavoidable full-capacity restorations are context,
+            # never positive demonstrations.
             for index, (slot, shape) in enumerate(zip(origins, shapes, strict=True)):
-                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
-            for index, (slot, shape) in enumerate(zip((hole, *origins[1:]), shapes, strict=True)):
-                _record(trial, _shape_action(slot, shape), records, actor, index == 0)
+                _record(trial, _shape_action(slot, shape), records, actor, index < len(useful))
+            for index, (slot, shape) in enumerate(zip(destinations, shapes, strict=True)):
+                _record(trial, _shape_action(slot, shape), records, actor, index < len(useful))
             _record(trial, claim, records, actor, True)
         except (StateGenerationError, ValueError):
             continue
@@ -234,13 +265,15 @@ def _move_witness(game, actor, donor, hole, claim, rng):
     return None
 
 
-def _finish_witness(game, actor, approach, hole, shape, donor, claim, rng, extra_place=None):
+def _finish_witness(
+    game, actor, approach, hole, shape, donor, claim, rng, extra_place=None, extra_move=None
+):
     if game.current_player_index != actor or game.turn_phase is not TurnPhase.ACTIONS:
         return None
     if game.current_player.actions_remaining < (3 if extra_place is not None else 2):
         return None
     if approach == "move":
-        return _move_witness(game, actor, donor, hole, claim, rng)
+        return _move_witness(game, actor, donor, hole, claim, rng, extra_move)
     trial = deepcopy(game)
     records = []
     try:
@@ -684,6 +717,7 @@ def _fresh(
     target_slot=None,
     network_size=None,
     preserve_merchant=False,
+    move_two=True,
 ):
     rng = Random(seed)
     game = GameConfiguration(
@@ -708,6 +742,16 @@ def _fresh(
     hole, shape, victim = holes[0]
     route = game.selected_map.routes[route_slot]
     target_slots = _slots(game, route_slot)
+    extra_hole = (
+        rng.choice([slot for slot in target_slots if slot != hole])
+        if approach == "move" and move_two and len(target_slots) >= 2
+        else None
+    )
+    extra_shape = (
+        game.post_context(extra_hole)[1].required_shape or "square"
+        if extra_hole is not None
+        else None
+    )
     # A fresh Keys merchant displacement needs that merchant after building a network.
     needed = {
         slot: (
@@ -716,26 +760,31 @@ def _fresh(
             else _post_shape(game.post_context(slot)[1], rng)
         )
         for slot in target_slots
-        if slot != hole
+        if slot not in (hole, extra_hole)
     }
     reserved = set(target_slots)
     if approach == "displace":
         needed[hole] = victim
     donor = None
+    extra_move = None
+    donors = []
     if approach == "move":
-        candidates = [
-            i
-            for i, (r, post) in enumerate(game._post_catalogue)
-            if r is not route
-            and post.required_shape in (None, shape)
-            and player.is_valid_region_transition(post.region, route.region)
-        ]
-        if not candidates:
-            return None
-        # Prefer neutral donor routes. In Wales a compatible regional donor may be needed.
-        rng.shuffle(candidates)
-        donor = candidates[0]
-        reserved.add(donor)
+        for destination, donor_shape in ((hole, shape), (extra_hole, extra_shape)):
+            if destination is None:
+                continue
+            candidates = _move_donor_candidates(
+                game, route_slot, destination, donor_shape, player, reserved
+            )
+            if not candidates:
+                return None
+            rng.shuffle(candidates)
+            selected_donor = candidates[0]
+            reserved.add(selected_donor)
+            donors.append((selected_donor, donor_shape))
+            if donor is None:
+                donor = selected_donor
+            else:
+                extra_move = (destination, donor_shape, selected_donor)
     permission = None
     if route.region:
         city = {"Wales": "Cardiff", "Scotland": "Carlisle"}.get(route.region)
@@ -753,7 +802,7 @@ def _fresh(
             return None
         permission_slot, _, endpoint = rng.choice(options)
         permission_posts = _slots(game, permission_slot)
-        if donor in permission_posts:
+        if any(slot in permission_posts for slot, _ in donors):
             return None
         permission = (permission_posts, RouteInteraction(permission_slot, endpoint + 1))
         reserved.update(permission_posts)
@@ -829,9 +878,13 @@ def _fresh(
                 if approach == "displace"
                 else not game.post_context(hole)[1].is_owned()
             )
-            donor_ready = donor is None or game.post_context(donor)[1].owner is player
+            if extra_hole is not None:
+                hole_ready &= not game.post_context(extra_hole)[1].is_owned()
+            donor_ready = all(game.post_context(slot)[1].owner is player for slot, _ in donors)
             if route_ready and hole_ready and donor_ready and game.round_number >= 2:
-                result = _finish_witness(game, actor, approach, hole, shape, donor, claim, rng)
+                result = _finish_witness(
+                    game, actor, approach, hole, shape, donor, claim, rng, extra_move=extra_move
+                )
                 if result is not None:
                     trial, suffix = result
                     start, actions = (
@@ -872,8 +925,12 @@ def _fresh(
                 desired_shape = "square"
             if action is None:
                 rng.shuffle(wanted)
-                if donor is not None and not donor_ready:
-                    wanted.insert(0, (donor, shape))
+                if not donor_ready:
+                    wanted = [
+                        (slot, donor_shape)
+                        for slot, donor_shape in donors
+                        if game.post_context(slot)[1].owner is not player
+                    ] + wanted
                 for i, desired in wanted:
                     if not game.post_context(i)[1].is_owned():
                         desired_shape = desired
@@ -881,7 +938,13 @@ def _fresh(
                         if candidate in legal:
                             action = candidate
                             break
-            teach = action is not None
+            # Staging donors elsewhere establishes context; it must not
+            # teach an unrelated placement as if it advanced the upgrade.
+            teach = action is not None and not (
+                approach == "move"
+                and isinstance(action, PostInteraction)
+                and action.post_slot in {slot for slot, _ in donors}
+            )
         elif game.turn_phase is TurnPhase.ACTIONS and seat == defender and approach == "displace":
             if not game.post_context(hole)[1].is_owned():
                 candidate = _shape_action(hole, victim)
@@ -1021,7 +1084,9 @@ def _verify_dual_claim(demo, trial, ability, secondary_action):
     )
 
 
-def _extended_setup_witness(start, actor, approach, hole, shape, donor, claim, route_slot, rng):
+def _extended_setup_witness(
+    start, actor, approach, hole, shape, donor, claim, route_slot, rng, extra_move=None
+):
     """Try a genuine extra paid setup without adding a generation retry.
 
     A missing post means the original claim is no longer ready after one
@@ -1081,7 +1146,9 @@ def _extended_setup_witness(start, actor, approach, hole, shape, donor, claim, r
                 and _shape_action(hole, shape) not in prepared.get_legal_actions()
             ):
                 continue
-            result = _finish_witness(prepared, actor, approach, hole, shape, donor, claim, rng)
+            result = _finish_witness(
+                prepared, actor, approach, hole, shape, donor, claim, rng, extra_move=extra_move
+            )
             if result is None:
                 continue
             trial, suffix = result
@@ -1106,6 +1173,7 @@ def _generated(
     dual_upgrade=False,
     projected_score_spread=DEFAULT_PROJECTED_SCORE_SPREAD,
     extended_setup=False,
+    move_two=True,
 ):
     rng = Random(seed)
     if network_size is not None:
@@ -1168,7 +1236,19 @@ def _generated(
             ):
                 extra = rng.choice([i for i in slots if i != hole])
                 extra_place = (extra, _post_shape(start.post_context(extra)[1], rng))
+            extra_hole = (
+                rng.choice([slot for slot in slots if slot != hole])
+                if approach == "move" and move_two and len(slots) >= 2
+                else None
+            )
+            extra_shape = (
+                start.post_context(extra_hole)[1].required_shape or "square"
+                if extra_hole is not None
+                else None
+            )
             open_slots = {hole, *(() if extra_place is None else (extra_place[0],))}
+            if extra_hole is not None:
+                open_slots.add(extra_hole)
             # Reserve the final required shape by filling other slots first;
             # randomly sample among actually available piece shapes.
             if not all(
@@ -1178,6 +1258,7 @@ def _generated(
             ):
                 continue
             donor = None
+            extra_move = None
             if approach == "displace":
                 defenders = [p for p in start.players if p is not player]
                 rng.shuffle(defenders)
@@ -1198,37 +1279,48 @@ def _generated(
                 if not feasible:
                     continue
             else:
-                eligible = [
-                    i
-                    for i, (r, post) in enumerate(start._post_catalogue)
-                    if r is not start.selected_map.routes[route_slot]
-                    and post.owner is player
-                    and post.owner_piece_shape == shape
-                    and player.is_valid_region_transition(
-                        post.region, start.post_context(hole)[1].region
+                used = set()
+                feasible = True
+                for destination, donor_shape in ((hole, shape), (extra_hole, extra_shape)):
+                    if destination is None:
+                        continue
+                    eligible = _move_donor_candidates(
+                        start, route_slot, destination, donor_shape, player, used
                     )
-                ]
-                rng.shuffle(eligible)
-                if eligible:
-                    donor = eligible[0]
-                else:
-                    empties = [
-                        i
-                        for i, (r, post) in enumerate(start._post_catalogue)
-                        if r is not start.selected_map.routes[route_slot]
-                        and not post.is_owned()
-                        and post.required_shape in (None, shape)
-                        and player.is_valid_region_transition(
-                            post.region, start.post_context(hole)[1].region
-                        )
-                    ]
-                    rng.shuffle(empties)
-                    for i in empties:
-                        if _stage_piece(start, i, player, shape):
-                            donor = i
-                            break
-                if donor is None:
+                    rng.shuffle(eligible)
+                    selected_donor = next(
+                        (
+                            i
+                            for i in eligible
+                            if start.post_context(i)[1].owner is player
+                            and start.post_context(i)[1].owner_piece_shape == donor_shape
+                        ),
+                        None,
+                    )
+                    if selected_donor is None:
+                        for i in eligible:
+                            if _stage_piece(start, i, player, donor_shape):
+                                selected_donor = i
+                                break
+                    if selected_donor is None:
+                        feasible = False
+                        break
+                    used.add(selected_donor)
+                    if donor is None:
+                        donor = selected_donor
+                    else:
+                        extra_move = (destination, donor_shape, selected_donor)
+                if not feasible:
                     continue
+                if extra_move is None:
+                    # Only a fallback generated board is deliberately prepared
+                    # with empty personal supply. Stock remains conserved; an
+                    # Income+Place would require an extra paid action.
+                    for piece_shape in SHAPES:
+                        ps = f"personal_supply_{piece_shape}s"
+                        gs = f"general_stock_{piece_shape}s"
+                        setattr(player, gs, getattr(player, gs) + getattr(player, ps))
+                        setattr(player, ps, 0)
             candidates = (
                 _dual_claim_candidates(start, actor, ability, route_slot, rng)
                 if dual_upgrade
@@ -1242,7 +1334,16 @@ def _generated(
                         )
                     validate_loaded_game(candidate)
                     result = _finish_witness(
-                        candidate, actor, approach, hole, shape, donor, claim, rng, extra_place
+                        candidate,
+                        actor,
+                        approach,
+                        hole,
+                        shape,
+                        donor,
+                        claim,
+                        rng,
+                        extra_place,
+                        extra_move,
                     )
                     if result is None:
                         continue
@@ -1279,6 +1380,7 @@ def _generated(
                                     claim,
                                     route_slot,
                                     setup_rng,
+                                    extra_move,
                                 )
                                 if extended is not None:
                                     expanded = _finalize(
@@ -1349,9 +1451,13 @@ def generate_upgrade_demonstration(
         from training.balanced_curriculum import _PROFILE_BY_NAME
 
         maturity_profile = _PROFILE_BY_NAME[stage]
-    for attempt in range(MAX_ATTEMPTS):
+    # Prefer two genuine transfers throughout the bounded first pass.
+    # Only then try a single-hole lesson with a proved unavailable Place;
+    # this retains the same planned map/stage/ability/route/network cell.
+    for attempt in range(MAX_ATTEMPTS * (2 if approach == "move" else 1)):
         pause_training()
         attempt_seed = seed + attempt * 8 * 1_000_003
+        move_two = attempt < MAX_ATTEMPTS
         try:
             if stage == "fresh" or (stage == "early" and network_size is None):
                 result = _fresh(
@@ -1365,6 +1471,7 @@ def generate_upgrade_demonstration(
                     defender_shape,
                     route_slot,
                     network_size,
+                    move_two=move_two,
                 )
             else:
                 result = _generated(
@@ -1382,6 +1489,7 @@ def generate_upgrade_demonstration(
                     dual_upgrade,
                     projected_score_spread,
                     extended_setup,
+                    move_two=move_two,
                 )
             if result is not None:
                 return result

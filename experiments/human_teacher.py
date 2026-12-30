@@ -12,7 +12,7 @@ from time import perf_counter
 import torch
 
 from experiments.search_teacher import Preference, optimize_preferences, preference_margins
-from game.action_groups import ai_swap_office_indices
+from game.action_groups import ai_exchange_loop_indices, ai_swap_office_indices
 from game.turn_state import TurnPhase
 from tools.audit_played_archive import verified_archive_examples
 from notation.exact_archive import history_key, read_exact_archive
@@ -38,7 +38,7 @@ def eligible_actions(game, legal, *, full_income_square_green_city):
     """
     if game.turn_phase is TurnPhase.MOVE_PIECES:
         return ()
-    legal = ai_swap_office_indices(game, legal)
+    legal = ai_exchange_loop_indices(game, ai_swap_office_indices(game, legal))
     if full_income_square_green_city:
         mask = torch.zeros_like(torch.as_tensor(game.ai_action_mask(), dtype=torch.bool))
         mask[list(legal)] = True
