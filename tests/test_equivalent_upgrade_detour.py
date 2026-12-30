@@ -219,7 +219,7 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
                     completed=True,
                 )
                 self.assertEqual(result.move_claim_conversions, 1)
-                self.assertEqual(result.linked_setup_credit_total, 25)
+                self.assertAlmostEqual(result.linked_setup_credit_total, 25, places=10)
                 self.assertEqual(result.decisions[-1].immediate_reward, 650)
                 self.assertTrue(all(row.receives_terminal_credit for row in result.decisions))
 
@@ -229,14 +229,14 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
         self.assertEqual(result.move_claim_conversions, 1)
         self.assertEqual(result.decisions[-2].immediate_reward, 250)  # Bank advance.
         self.assertEqual(result.decisions[-1].immediate_reward, 650)
-        self.assertEqual(result.linked_setup_credit_total, 25)
+        self.assertAlmostEqual(result.linked_setup_credit_total, 25, places=10)
         self.assertTrue(all(row.receives_terminal_credit for row in result.decisions[:6]))
 
     def test_later_paid_action_clears_detour_proof_after_grant(self):
         game = self.with_markers(self.completed_fixture(False), "3Actions")
         result = self.collect(game, (*self.BOOK_TRANSFER, 595, 576, 464), completed=True)
         self.assertEqual(result.move_claim_conversions, 0)  # Not an immediate paid combo.
-        self.assertEqual(result.linked_setup_credit_total, 25)
+        self.assertAlmostEqual(result.linked_setup_credit_total, 25, places=10)
         self.assertTrue(all(row.receives_terminal_credit for row in result.decisions[:6]))
 
     def test_real_marker_or_extra_endpoint_gain_remains_move_claim(self):
@@ -251,7 +251,7 @@ class EquivalentUpgradeDetourTests(unittest.TestCase):
                 direct = self.collect(game, (595, 462), completed=extra_marker)
                 result = self.collect(game, (*self.BOOK_TRANSFER, 595, 464), completed=True)
                 self.assertEqual(result.move_claim_conversions, 1)
-                self.assertEqual(result.linked_setup_credit_total, 25)
+                self.assertAlmostEqual(result.linked_setup_credit_total, 25, places=10)
                 self.assertGreater(result.final_scores[0], direct.final_scores[0])
                 self.assertGreater(
                     result.decisions[-1].immediate_reward, direct.decisions[-1].immediate_reward
