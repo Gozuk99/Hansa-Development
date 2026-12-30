@@ -3924,11 +3924,13 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 )
                 response = result.decisions[6]
                 self.assertEqual(response.immediate_reward, 0)
-                self.assertEqual(response.player_reward_deltas, (25.0, 0.0, 0.0))
+                self.assertEqual(response.player_reward_deltas, (0.0, 0.0, 0.0))
                 self.assertEqual(response.reward_to_go, 0)
-                # The delayed defense delta is still recorded but is not
-                # retroactively added to the earlier displace or Move targets.
+                # The verified defense delta belongs only to the paid displace,
+                # never its forced response or the unrelated preceding Move.
                 displace = result.decisions[4]
+                self.assertEqual(displace.immediate_reward, 25.0)
+                self.assertEqual(displace.player_reward_deltas, (25.0, 0.0, 0.0))
                 self.assertTrue(displace.receives_terminal_credit)
                 self.assertGreater(result.terminal_rewards[0], 0)
                 self.assertEqual(
