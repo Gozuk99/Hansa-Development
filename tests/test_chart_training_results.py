@@ -544,9 +544,9 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertEqual(chart.count("data-evaluation-panel"), 1)
             self.assertNotIn("data-map=", chart)
             top_sections = (
-                "Batch trends",
                 "Tier performance by player count",
                 "Scores when each tier wins or loses",
+                "Batch trends",
                 "Evaluation — Fresh",
             )
             self.assertEqual(
