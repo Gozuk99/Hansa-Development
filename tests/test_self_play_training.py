@@ -95,7 +95,6 @@ from training.self_play import (
     independently_clip_and_combine_q_gradients,
     inverse_sqrt_rank_weights,
     is_immediate_one_piece_q_undo,
-    intermediate_ability_upgrade_reward,
     loaded_normal_move_context,
     mark_movement_workflow_target,
     move1_scaffold_action_mask,
@@ -407,7 +406,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
         )
         self.assertEqual(trajectory.spent_action_count, 4)
         self.assertAlmostEqual(trajectory.decisions[0].immediate_reward, 50.0 / 3)
-        self.assertEqual(trajectory.decisions[3].immediate_reward, 450)
+        # The leader has 19 VP; the first Actions advance still gets the
+        # released piece and its one-twentieth future-use value.
+        self.assertAlmostEqual(trajectory.decisions[3].immediate_reward, 50 + 25 + 1050 / 20)
 
     def test_extra_action_marker_tile_is_original_capacity_not_marker_use(self):
         game = self._action_marker_finish_fixture(grant_types=("3Actions",), tile=True)
@@ -2437,7 +2438,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
             parameter.data.zero_()
         q_loss, _policy_loss, _total_loss = trainer._decision_batch_losses((pickup,))
 
-        self.assertAlmostEqual(q_loss.item(), 499.5, places=5)
+        self.assertEqual(pickup.reward_to_go, -500)
+        self.assertEqual(pickup.local_training_target, -500)
+        self.assertAlmostEqual(q_loss.item(), 500.0**2 / 2000.0, places=5)
 
     def test_move_capacity_utilization_uses_effective_available_capacity(self):
         metrics = MovementBehaviorMetrics()
@@ -3688,7 +3691,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
     def test_permanent_claims_keep_generic_penalty_exemption_even_when_inert(self):
         for player_count in (3, 4, 5):
             for marker_type, index, useful_reward in (
-                ("+1Priv", 258, 450),
+                ("+1Priv", 258, 500),
                 ("ClaimGreenCity", 259, 50),
                 ("MoveAny2", 257, 50),
             ):
@@ -3733,7 +3736,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
     def test_inert_permanent_claim_does_not_earn_move_claim_combo(self):
         for player_count in (3, 4, 5):
             for marker_type, script, useful_reward in (
-                ("+1Priv", (0, 1, 127, 128, 258), 600),
+                ("+1Priv", (0, 1, 127, 128, 258), 650),
                 ("MoveAny2", (0, 1, 124, 125, 257), 200),
                 ("ClaimGreenCity", (0, 1, 130, 10, 259), 200),
             ):
@@ -4444,7 +4447,9 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertEqual(game.projected_scores()[0] - before_score, 0 if prior == 1 else 3)
 
     def test_free_keys_upgrade_marker_rewards_only_actual_track_advance(self):
-        for prior, choice, expected in ((0, 720, 25), (4, 721, 400)):
+        # At maxed Keys the legal alternate is Privilege, whose future
+        # value uses the remaining 11/12 public replacement-marker pool.
+        for prior, choice, expected in ((0, 720, 25), (4, 721, 450 - 100 / 12)):
             with self.subTest(prior=prior):
                 game = create_headless_game(1, 3, seed=124)
                 game.set_interactive_errors(False)
@@ -4460,7 +4465,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertTrue(game.ai_action_mask()[choice])
                 personal_before = player.personal_supply_squares
                 result = self._collect_scripted_reward_trace(game, (choice,))
-                self.assertEqual(result.decisions[0].immediate_reward, expected)
+                self.assertAlmostEqual(result.decisions[0].immediate_reward, expected)
                 self.assertEqual(result.spent_action_count, 0)
                 game.apply_ai_action(choice)
                 validate_game(game)
@@ -5163,7 +5168,12 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 self.assertTrue(
                     all(item.receives_terminal_credit for item in trajectory.decisions[:4])
                 )
-                self.assertEqual(trajectory.decisions[-1].immediate_reward, 850)
+                # +50 paid claim, +250 genuine Move combo, +25 released
+                # piece; removing a marker from the draw pool advances the clock.
+                fraction = 11 / 12 if with_free_marker else 1
+                self.assertAlmostEqual(
+                    trajectory.decisions[-1].immediate_reward, 50 + 250 + 600 - 100 * (1 - fraction)
+                )
                 for index in script[:-1]:
                     trial.apply_ai_action(index)
                     validate_game(trial)
@@ -5350,26 +5360,6 @@ class SelfPlayTrainingTests(unittest.TestCase):
         self.assertTrue(
             all(decision.player_reward_deltas[0] == 0 for decision in trajectory.decisions)
         )
-
-    def test_intermediate_non_keys_upgrades_receive_reward(self):
-        before = ("WHITE", 2, 0, 3)
-        after = ("ORANGE", 2, 0, 3)
-        self.assertEqual(intermediate_ability_upgrade_reward(before, after), 250)
-
-    def test_first_actions_upgrade_receives_larger_reward(self):
-        before = ("WHITE", 2, 0, 3)
-        after = ("WHITE", 2, 1, 3)
-        self.assertEqual(intermediate_ability_upgrade_reward(before, after), 400)
-
-    def test_final_upgrade_uses_projected_score_instead_of_extra_reward(self):
-        before = ("WHITE", 2, 4, 3)
-        after = ("WHITE", 2, 5, 3)
-        self.assertEqual(intermediate_ability_upgrade_reward(before, after), 0)
-
-    def test_repeated_actions_value_still_counts_as_an_intermediate_upgrade(self):
-        before = ("WHITE", 2, 1, 3)
-        after = ("WHITE", 2, 2, 3)
-        self.assertEqual(intermediate_ability_upgrade_reward(before, after), 250)
 
     def test_no_replacement_route_penalizes_only_responsible_player(self):
         game = load_game(STATE)
@@ -8033,7 +8023,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             payload = torch.load(checkpoint, weights_only=True)
             self.assertEqual(
                 payload.pop("reward_attribution_protocol"),
-                "immediate-linked-setup-v2+early-development-v1",
+                "immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1",
             )
             torch.save(
                 dict(payload, reward_attribution_protocol="immediate-linked-setup-v1"), checkpoint
@@ -8112,7 +8102,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             reloaded = SelfPlayTrainer.from_checkpoint(checkpoint)
             self.assertEqual(
                 reloaded.loaded_reward_attribution_protocol,
-                "immediate-linked-setup-v2+early-development-v1",
+                "immediate-linked-setup-v2+protected-development-move3-v1+q-smoothl1-beta1000-v1",
             )
             self.assertEqual(reloaded.curriculum_state, curriculum_state)
             self.assertEqual(reloaded.progress.training_updates, 2)
@@ -8485,6 +8475,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                                 targets[row].expand(
                                     len(sample.equivalent_action_indices or (sample.action_index,))
                                 ),
+                                beta=1000.0,
                             )
                             for row, sample in enumerate(samples)
                         ]
@@ -8619,6 +8610,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     targets[row].expand(
                         len(sample.equivalent_action_indices or (sample.action_index,))
                     ),
+                    beta=1000.0,
                 )
                 for row, sample in enumerate(batch)
             ]

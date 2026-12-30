@@ -118,6 +118,12 @@ from training.defensive_claims import (
     surviving_same_cost_place,
 )
 from training.network_defense import capture_network_bridges, lost_network_bridge
+from training.move3_acquisition_bonus import capture_move3_acquisition, move3_acquisition_reward
+from training.development_rewards import (
+    INTERMEDIATE_REWARDED_ABILITIES,
+    ability_upgrade_reward,
+    remaining_development_fraction,
+)
 from training.closed_place_cycle import ClosedPlaceCycle
 from training.move_claim_efficiency import (
     observe_direct_places,
@@ -149,6 +155,8 @@ TRAINING_CHECKPOINT_VERSION = 7
 LEGACY_DUAL_HEAD_CHECKPOINT_VERSION = 6
 LEGACY_Q_ONLY_CHECKPOINT_VERSION = 5
 DEFAULT_LEARNING_RATE = 0.0001
+# Preserve raw Q/reward units while making moderate return differences matter.
+Q_RETURN_LOSS_BETA = 1000.0
 TRAJECTORY_LOSS_CHUNK_SIZE = 512
 LEGACY_LEARNING_RATE = 0.00001
 LEGACY_EARLY_MAX_TRAINING_DECISIONS = 2_048
@@ -165,16 +173,12 @@ MOVE_PICKUP_TRAINING_SCAFFOLD_ENABLED = True
 MOVE_CONTINUATION_FAMILY_RANK_MARGIN = 1.0
 POINTLESS_ROUTE_CLAIM_PENALTY = -250
 ALL_MOVE_TURN_LOCAL_TARGET = -500
-INTERMEDIATE_ABILITY_UPGRADE_REWARD = 250
-FIRST_ACTIONS_UPGRADE_REWARD = 400
-EARLY_DEVELOPMENT_UPGRADE_BONUS = 150
 KEYS_TRACK_ADVANCEMENT_REWARD = 25
 EXTRA_ACTION_MARKER_REWARDS = {
     BONUS_MARKER_SLOT_BY_TYPE["3Actions"]: (3, 50.0),
     BONUS_MARKER_SLOT_BY_TYPE["4Actions"]: (4, 75.0),
 }
 TRADER_SWAP_OFFICE_REWARD = 75.0
-INTERMEDIATE_REWARDED_ABILITIES = ("privilege", "book", "actions", "bank")
 REPEATED_MOVE_LOCAL_TARGET = -1500
 CONSECUTIVE_HIGH_CAPACITY_MOVE_PENALTY = -200
 POINTLESS_MOVEMENT_LOCAL_TARGET = -1000
@@ -2987,6 +2991,13 @@ def upgrade_demonstration_preference_loss(q_values, sample):
     return functional.relu(reference - selected_q + UNDO_INITIAL_PREFERENCE_MARGIN)
 
 
+def q_return_loss(predictions, targets, *, reduction="mean"):
+    """Fit raw returns with a wider quadratic region, keeping large-error gradients bounded."""
+    return functional.smooth_l1_loss(
+        predictions, targets, reduction=reduction, beta=Q_RETURN_LOSS_BETA
+    )
+
+
 def upgrade_demonstration_return_loss(q_values, sample):
     """Fit the real game return once per semantic choice, not once per alias."""
     target = sample.upgrade_demonstration_return
@@ -2994,7 +3005,7 @@ def upgrade_demonstration_return_loss(q_values, sample):
         raise TrainingRunError("Demonstration requires a finite verified return")
     selected = sample.equivalent_action_indices or (sample.action_index,)
     member_values = q_values[list(selected)]
-    return functional.smooth_l1_loss(member_values, torch.full_like(member_values, target))
+    return q_return_loss(member_values, torch.full_like(member_values, target))
 
 
 def pointless_final_placement_lesson_eligible(
@@ -3557,40 +3568,6 @@ def pointless_route_claim_penalty(
         )
     )
     return 0.0 if gained_outcome else float(POINTLESS_ROUTE_CLAIM_PENALTY)
-
-
-def early_development_window(game):
-    """Remain early only while all three public game-ending clocks are below halfway.
-
-    The draw supply always starts with twelve markers, including promo games.
-    Use its remaining count, never the hidden marker types or order.
-    """
-    starting_supply = sum(game.selected_map.STANDARD_BONUS_MARKER_SUPPLY.values())
-    return (
-        not game.game_end
-        and not game.game_end_pending_immediate_resolution
-        and max(player.score for player in game.players) <= GAME_END_SCORE / 2
-        and 2 * len(game.selected_map.bonus_marker_pool) >= starting_supply
-        and 2 * game.current_full_cities_count < game.selected_map.max_full_cities
-    )
-
-
-def intermediate_ability_upgrade_reward(values_before, values_after, *, early_development=False):
-    """Reward non-final steps on the four non-Keys ability tracks."""
-    reward = 0
-    for ability, before, after in zip(INTERMEDIATE_REWARDED_ABILITIES, values_before, values_after):
-        maximum = (
-            len(ACTIONS_MAX_VALUES) - 1 if ability == "actions" else UPGRADE_MAX_VALUES[ability]
-        )
-        if before != after and after != maximum:
-            reward += (
-                FIRST_ACTIONS_UPGRADE_REWARD
-                if ability == "actions" and before == 0 and after == 1
-                else INTERMEDIATE_ABILITY_UPGRADE_REWARD
-            )
-            if early_development:
-                reward += EARLY_DEVELOPMENT_UPGRADE_BONUS
-    return float(reward)
 
 
 def apply_opponent_route_score_penalty(
@@ -6257,6 +6234,14 @@ class SelfPlayTrainer:
                     office_count_before = _office_count_before_claim(
                         game, acting_player, action, action_phase
                     )
+                    development_fraction_before = remaining_development_fraction(game)
+                    move3_acquisition = capture_move3_acquisition(
+                        game,
+                        action,
+                        action_phase,
+                        acting_player,
+                        fraction=development_fraction_before,
+                    )
                     # A paid claim clears its route. Read shapes beforehand only
                     # when prior Move terminal attribution might be needed.
                     claimed_shapes_before = (
@@ -6277,7 +6262,6 @@ class SelfPlayTrainer:
                         else getattr(acting_player, ability)
                         for ability in INTERMEDIATE_REWARDED_ABILITIES
                     )
-                    early_development_before = early_development_window(game)
                     if detailed_profiling:
                         context_seconds += perf_counter() - context_started
                     end_was_pending = game.game_end or game.game_end_pending_immediate_resolution
@@ -6467,11 +6451,11 @@ class SelfPlayTrainer:
                 )
                 # Each Keys track advance releases a square into personal supply.
                 # Network point gains already appear in score_reward_deltas.
-                ability_upgrade_reward = intermediate_ability_upgrade_reward(
+                terminal = game.game_end or game.game_end_pending_immediate_resolution
+                upgrade_reward = ability_upgrade_reward(
                     abilities_before,
                     abilities_after,
-                    early_development=early_development_before
-                    and not (game.game_end or game.game_end_pending_immediate_resolution),
+                    fraction=0.0 if terminal else development_fraction_before,
                 ) + KEYS_TRACK_ADVANCEMENT_REWARD * max(
                     0, acting_player.keys_index - keys_index_before
                 )
@@ -6482,9 +6466,9 @@ class SelfPlayTrainer:
                     if swap_reward_destination is not None
                     else 0.0
                 )
-                if ability_upgrade_reward or swap_reward:
+                if upgrade_reward or swap_reward:
                     adjusted = list(player_reward_deltas)
-                    adjusted[observation.observer_index] += ability_upgrade_reward + swap_reward
+                    adjusted[observation.observer_index] += upgrade_reward + swap_reward
                     player_reward_deltas = tuple(adjusted)
                 # The original turn owner's paid counter survives a handoff. Unlike
                 # remaining actions, it also distinguishes a free terminal response
@@ -6492,6 +6476,13 @@ class SelfPlayTrainer:
                 action_was_spent = (
                     paid_action_player.paid_actions_spent_this_turn == paid_actions_before + 1
                 )
+                extra_move3_reward = move3_acquisition_reward(
+                    game, acting_player, move3_acquisition, action_was_spent=action_was_spent
+                )
+                if extra_move3_reward:
+                    adjusted = list(player_reward_deltas)
+                    adjusted[observation.observer_index] += extra_move3_reward
+                    player_reward_deltas = tuple(adjusted)
                 if (
                     equivalent_budget_receipt is not None
                     and marker_granted == equivalent_budget_expected
@@ -7829,7 +7820,7 @@ class SelfPlayTrainer:
         )
         member_mask = torch.arange(maximum_size, device=device).unsqueeze(0) < group_sizes[:, None]
         selected_q_values = model_outputs.q_values.gather(1, padded_indices)
-        member_losses = functional.smooth_l1_loss(
+        member_losses = q_return_loss(
             selected_q_values,
             targets[:, None].expand_as(selected_q_values),
             reduction="none",
@@ -8855,7 +8846,7 @@ class SelfPlayTrainer:
                 loss_chunks.append(
                     torch.stack(
                         [
-                            functional.smooth_l1_loss(
+                            q_return_loss(
                                 model_outputs[
                                     row,
                                     torch.as_tensor(

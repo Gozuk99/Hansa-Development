@@ -195,8 +195,9 @@ The current trainer also applies these deliberately shaped signals:
   This does not add a base reward or penalty for Place or Displace;
 - no stand-alone reward merely for adding pieces to a route through Place or
   Displace; useful retained setup can earn the bounded claim-linked pool below;
-- `+250` for an intermediate Privilege, Book, Actions, or Bank upgrade, except
-  the first Actions upgrade receives `+400`;
+- `+25` for the piece released by each actual Privilege, Book, Actions, or
+  Bank upgrade, including the final step. Non-final steps also receive a
+  game-progress-scaled future-use reward (see below);
 - `+25` for each actual Keys track advance, including the `2 → 2` step and a
   free Upgrade Ability marker. No bonus applies without an advance. Existing
   network scoring is separate: `100 ×` the increase in projected network points;
@@ -403,17 +404,33 @@ Tests must verify:
 - model weights do not change during an active game.
 
 
-### Early development bonus (early-development-v1)
+### Sliding development and Move3 acquisition (protected-development-move3-v1+q-smoothl1-beta1000-v1)
 
-Add +150 to each actual, non-final advance of Actions, Bank, Book, or Privilege
-while all three game-ending clocks are early: highest live VP <= 10, at least
-six of the original twelve replacement markers remain, and fewer than half
-of the map's city completion limit is full. Evaluate the state before the
-action, but do not award an early bonus if that action triggers game end.
-The bonus is local to the upgrade, does not change real score, does not
-reward a maxed ability, and does not change Keys, office rewards, or terminal
-credit. Public board progress, not the turn or round number, determines the
-window.
+Determine the fraction of future game remaining from whichever public ending
+condition is closest: highest live VP out of 20, replacement bonus markers
+remaining out of 12, or full cities relative to the map's completion limit.
+Use the smallest remaining fraction, clamped to zero through one. Do not sum
+the three deductions or look at the hidden order or types of replacement markers.
+
+For each actual Actions, Bank, Book or Privilege advance, the released piece
+receives a fixed +25. The total flat reward for a non-final first Actions
+upgrade is 600 at the opening, 550 when half the game remains, and 25
+at the end, with a straight line between those milestones. Other non-final
+advances use 450, 400, and 25. Final steps earn only the released-piece
+reward beyond their actual projected points. Maxed or unchanged tracks receive
+nothing from the ability reward.
+
+An ordinary Move3 acquired from a paid route claim receives another 50
+multiplied by the same fraction, in addition to its normal marker acquisition
+value. Both starting and replacement Move3 markers use the same visible-marker
+rule: no extra payout for activation, exchange, failed claims, or a marker that
+did not actually move into the claimant's inventory.
+
+Snapshot the fraction before the action. If the action starts game termination,
+the future-use portions become zero; actual piece, VP, marker, ordinary claim,
+and terminal rewards stay intact. Keys and game rules are unchanged. No special
+city bonus is introduced: actual high-value office and regional point gains
+already remain in their ordinary projected-score reward.
 
 ### Claim-linked setup credit (immediate-linked-setup-v2)
 

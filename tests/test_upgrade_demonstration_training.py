@@ -134,15 +134,15 @@ class UpgradeDemonstrationTrainingTests(unittest.TestCase):
         sample = self.demo(tiny_training_decisions(1)[0], alternatives=())
         q = torch.tensor([0.0, 900.0, 0.0], requires_grad=True)
         loss = upgrade_demonstration_return_loss(q, sample)
-        self.assertAlmostEqual(loss.item(), 454.5)
+        self.assertAlmostEqual(loss.item(), 455.0**2 / 2000.0, places=5)
         loss.backward()
-        self.assertTrue(torch.equal(q.grad, torch.tensor([-0.5, 0.0, -0.5])))
+        torch.testing.assert_close(q.grad, torch.tensor([-0.2275, 0.0, -0.2275]))
         single = replace(sample, equivalent_action_indices=(0,))
         self.assertEqual(upgrade_demonstration_return_loss(q, single).item(), loss.item())
         negative = replace(sample, upgrade_demonstration_return=-100.0)
         q = torch.zeros(3, requires_grad=True)
         upgrade_demonstration_return_loss(q, negative).backward()
-        self.assertTrue(torch.equal(q.grad, torch.tensor([0.5, 0.0, 0.5])))
+        torch.testing.assert_close(q.grad, torch.tensor([0.05, 0.0, 0.05]))
 
     def test_sequence_targets_use_same_immediate_and_terminal_rule_as_ordinary_play(self):
         decisions = tuple(
@@ -849,10 +849,10 @@ class UpgradeDemonstrationAlternativeTests(unittest.TestCase):
 
     def test_fresh_manual_goal_claims_rank_only_proved_useless_same_route_body(self):
         fixtures = (
-            (1, (0, 1, 7, 8, 18, 19, 2), 376, 256, (301, 20, 308, 32), 450),
-            (2, (37, 38, 43, 44, 48, 49, 39), 421, 267, (576, 322, 40, 326, 45), 600),
-            (2, (37, 38, 43, 44, 48, 49, 39), 420, 267, (322, 40, 326, 45), 450),
-            (3, (64, 65, 47, 48, 35, 36, 66), 460, 277, (327, 49, 319, 28, 737, 257), 450),
+            (1, (0, 1, 7, 8, 18, 19, 2), 376, 256, (301, 20, 308, 32), 500),
+            (2, (37, 38, 43, 44, 48, 49, 39), 421, 267, (576, 322, 40, 326, 45), 650),
+            (2, (37, 38, 43, 44, 48, 49, 39), 420, 267, (322, 40, 326, 45), 500),
+            (3, (64, 65, 47, 48, 35, 36, 66), 460, 277, (327, 49, 319, 28, 737, 257), 500),
         )
         for map_num, prefix, selected, body, tail, expected in fixtures:
             with self.subTest(map=map_num, selected=selected):

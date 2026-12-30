@@ -158,7 +158,10 @@ class ExactPickupAliasTests(unittest.TestCase):
         self.assertEqual(policy_groups[selected], exact)
         values = q.clone().requires_grad_()
         upgrade_demonstration_return_loss(values, sample).backward()
-        torch.testing.assert_close(values.grad, torch.tensor([-0.5, -0.5, 0.0, 0.0, 0.0]))
+        # Both aliases share one target; average their own return errors.
+        # The wider quadratic region makes the differently valued aliases
+        # respond proportionally while keeping the same total lesson count.
+        torch.testing.assert_close(values.grad, torch.tensor([-0.01, -0.005, 0.0, 0.0, 0.0]))
 
     def test_archive_and_save_search_count_each_exact_pickup_once(self):
         game = maritime_board(2, 3)

@@ -73,6 +73,7 @@ from training.targeted_state_generator import StateGenerationError
 
 EVALUATION_CONFIGURATIONS = EVALUATION_STRATA
 TRAINING_EXPLORATION_SEED_OFFSET = 2_000_000_033
+Q_RETURN_LOSS_PROTOCOL = "q-smoothl1-beta1000-v1"
 ROLLING_BACKUP_INTERVAL = 100
 ROLLING_BACKUP_RETENTION = 10
 DEFAULT_ZERO_EPSILON_TRAINING_FRACTIONS = (
@@ -869,7 +870,11 @@ class CurriculumRunner:
         self.stage_index = saved.get("stage_index", 0)
         self.batch_number = saved.get("batch_number", 0)
         self.game_number = saved.get("game_number", 0)
-        self.rolling_losses = list(saved.get("rolling_losses", ()))
+        # Old SmoothL1(beta=1) history has a different numerical loss scale.
+        # Do not mix it into the current promotion gate. Keep all checkpoint
+        # counters, model/optimizer state and historical CSV rows unchanged.
+        compatible_loss_scale = saved.get("q_return_loss_protocol") == Q_RETURN_LOSS_PROTOCOL
+        self.rolling_losses = list(saved.get("rolling_losses", ())) if compatible_loss_scale else []
         self.report_game_number = self.game_number if self._start_new_results_csv else 0
         self.report_batch_number = self.batch_number if self._start_new_results_csv else 0
         if self.csv_path.is_file():
@@ -1182,6 +1187,7 @@ class CurriculumRunner:
             "batch_number": self.batch_number,
             "game_number": self.game_number,
             "rolling_losses": self.rolling_losses,
+            "q_return_loss_protocol": Q_RETURN_LOSS_PROTOCOL,
         }
         summary = getattr(self, "search_teaching_summary", None)
         if summary is not None and summary["batch_number"] == self.batch_number:
