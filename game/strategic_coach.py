@@ -1,0 +1,415 @@
+"""Bounded strategic candidates built from public information and current legal actions.
+
+These estimates choose plans; they do not change game rewards. Claims and
+multi-interaction plans retain the engine's existing public proof boundary.
+"""
+
+from dataclasses import replace
+from math import isfinite
+
+from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
+from game.adaptive_goals import AdaptiveGoal, _public_payback_horizon, adaptive_goal_candidates
+from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
+from game.structured_actions import IncomeInteraction, PostInteraction, PieceShape, RouteInteraction
+from game.turn_state import TurnPhase
+from map_data.constants import UPGRADE_MAX_VALUES
+
+
+def stock(p):
+    return p.personal_supply_squares + p.personal_supply_circles
+
+
+def reserve(p):
+    return p.general_stock_squares + p.general_stock_circles
+
+
+def action_route(r):
+    return any("Actions" in c.upgrade_city_type for c in r.cities)
+
+
+def marker_types(p):
+    return {m.type for m in p.bonus_markers}
+
+
+def _base_strategic_candidates(game, legal, q):
+    ranked = list(adaptive_goal_candidates(game, legal, q))
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.active_player != game.current_player_index
+    ):
+        return ranked
+    me = game.current_player
+    rival = game.players[(game.current_player_index + 1) % len(game.players)]
+    horizon = _public_payback_horizon(game)
+    next_stock = stock(rival)
+    deployable = stock(me) + sum(p.owner is me for rr in game.selected_map.routes for p in rr.posts)
+    # Visible marker value: extra usable actions or an ability now, not hypothetical replacement identity.
+    for i, g in enumerate(ranked):
+        if g.route is None:
+            continue
+        r = game.selected_map.routes[g.route]
+        bm = r.bonus_marker.type if r.bonus_marker else None
+        extra = {"4Actions": 4.0, "3Actions": 3.0, "UpgradeAbility": 3.5}.get(bm, 0.0)
+        if bm in ("3Actions", "4Actions"):
+            extra *= min(1, deployable / 4)
+        if extra:
+            ranked[i] = replace(
+                g, priority=g.priority + extra / max(1, g.paid_cost + g.displacement_gift)
+            )
+        # Preserve the special importance of the first actual capacity increase.
+        if g.kind == "Actions" and me.actions == 2 and horizon > 1:
+            ranked[i] = replace(ranked[i], priority=ranked[i].priority * 1.2)
+    own_ready_upgrade = any(g.ready and g.kind == "Actions" and me.actions == 2 for g in ranked)
+    # Threat-aware merchant blocks: narrow provable resource denial on next player's two-action turn.
+    # Do not assume a displaced player would choose our preferred relocation.
+    threats = []
+    for ri, r in enumerate(game.selected_map.routes):
+        if len(r.block_marker_owners):
+            continue
+        missing = [p for p in r.posts if p.owner is not rival]
+        if len(missing) != 1 or missing[0].owner is not None:
+            continue
+        hole = missing[0]
+        bm = r.bonus_marker.type if r.bonus_marker else None
+        if not (
+            (action_route(r) and rival.actions == 2 and horizon > 1)
+            or bm in ("4Actions", "UpgradeAbility")
+        ):
+            continue
+        if (
+            rival.actions != 2
+            or not 0 < next_stock < 3
+            or marker_types(rival) & {"Move3", "3Actions", "4Actions", "UpgradeAbility"}
+        ):
+            continue
+        if hole.required_shape == "circle" and not rival.personal_supply_circles:
+            continue
+        if hole.required_shape == "square" and not rival.personal_supply_squares:
+            continue
+        # Britannia regional permission is more complex; avoid asserting an unproved threat there.
+        if game.map_num == 3 and hole.region not in (None, "England"):
+            continue
+        threats.append((ri, r, hole, bm))
+    if not own_ready_upgrade and len(threats) == 1:
+        ri, r, hole, bm = threats[0]
+        for a in legal:
+            act = CODEC.decode(a)
+            if not isinstance(act, PostInteraction):
+                continue
+            rr, post = game.post_context(act.post_slot)
+            if post is not hole:
+                continue
+            cost = 3 if act.shape == PieceShape.MERCHANT else 2
+            if next_stock >= cost:
+                continue
+            if act.shape == PieceShape.MERCHANT and me.personal_supply_circles <= 0:
+                continue
+            # A trader does the same job if rival has only one piece; conserve circles.
+            pr = 2.8 if act.shape == PieceShape.TRADER else 2.6
+            ranked.append(AdaptiveGoal(a, None, None, "Deny", "block", 1, 0.0, priority=pr))
+    # Preserve near-complete first Actions setups; fund future legal displacement without claiming a fake future win.
+    if me.actions == 2 and horizon > 1 and stock(me) < 3 and reserve(me) > 0:
+        for r in game.selected_map.routes:
+            if not action_route(r):
+                continue
+            blockers = [p for p in r.posts if p.owner not in (me, None)]
+            if len(blockers) != 1 or sum(p.owner is me for p in r.posts) != len(r.posts) - 1:
+                continue
+            needed = 3 if blockers[0].owner_piece_shape == "circle" else 2
+            if stock(me) >= needed or stock(me) + min(me.bank, reserve(me)) < needed:
+                continue
+            incomes = [a for a in legal if isinstance(CODEC.decode(a), IncomeInteraction)]
+            if incomes:
+                a = min(incomes, key=lambda a: (-q[a] if q is not None else 0, a))
+                ranked.append(
+                    AdaptiveGoal(a, None, None, "Reserve", "income", 1, 0.0, priority=2.3)
+                )
+                break
+    ranked.sort(
+        key=lambda g: (
+            -g.priority,
+            -int(g.ready),
+            -q[g.action_index] if q is not None else 0,
+            g.action_index,
+        )
+    )
+    return tuple(ranked)
+
+
+def strategic_goal_candidates(game, legal, q=None):
+    """Rank legal first actions for strategic route, resource, and denial goals."""
+    legal = tuple(legal)
+    if q is not None and not all(isfinite(q[i]) for i in legal):
+        return ()
+    ranked = list(_base_strategic_candidates(game, legal, q))
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.active_player != game.current_player_index
+    ):
+        return ranked
+    me = game.current_player
+    deployed = sum(p.owner is me for rr in game.selected_map.routes for p in rr.posts)
+    legal_set = set(legal)
+    for ri, r in enumerate(game.selected_map.routes):
+        if not r.bonus_marker:
+            continue
+        bm = r.bonus_marker.type
+        if bm not in ("3Actions", "4Actions", "UpgradeAbility"):
+            continue
+        claim = CODEC.encode(RouteInteraction(ri, 0))
+        if any(g.claim_index == claim for g in ranked):
+            continue
+        own = sum(p.owner is me for p in r.posts)
+        missing = len(r.posts) - own
+        cost = 1 + missing
+        useful = {"3Actions": 3.0, "4Actions": 4.0, "UpgradeAbility": 3.5}[bm]
+        if bm != "UpgradeAbility":
+            useful *= min(1.0, (stock(me) + deployed) / 4)
+        own_vp = sum(c.determine_controller() is me for c in r.cities)
+        other = max(
+            (
+                sum(c.determine_controller() is p for c in r.cities)
+                for p in game.players
+                if p is not me
+            ),
+            default=0,
+        )
+        delta = game.get_bonus_marker_points(
+            len(me.bonus_markers) + len(me.used_bonus_markers) + 1
+        ) - game.get_bonus_marker_points(len(me.bonus_markers) + len(me.used_bonus_markers))
+        gain = useful + own_vp - other + delta
+        if gain <= 0:
+            continue
+        if claim in legal_set:
+            ranked.append(
+                AdaptiveGoal(claim, ri, claim, "BM", "claim", 1, gain, ready=True, priority=gain)
+            )
+            continue
+        if any(p.owner not in (None, me) for p in r.posts):
+            continue
+        # This candidate may be a multi-turn setup; only the current legal prefix will be proven.
+        choices = []
+        for index in legal:
+            a = CODEC.decode(index)
+            if not isinstance(a, PostInteraction):
+                continue
+            route, post = game.post_context(a.post_slot)
+            if route is r and post.owner is None:
+                choices.append(
+                    (a.shape == PieceShape.TRADER, q[index] if q is not None else 0, -index, index)
+                )
+        if choices:
+            a = max(choices)[-1]
+            ranked.append(
+                AdaptiveGoal(a, ri, claim, "BM", "setup", cost, gain, priority=gain / cost)
+            )
+    ranked.sort(
+        key=lambda g: (
+            -g.priority,
+            -int(g.ready),
+            -q[g.action_index] if q is not None else 0,
+            g.action_index,
+        )
+    )
+    return tuple(ranked)
+
+
+def displacement_response(game, legal, q):
+    """Rank only legal response destinations; never predict hidden outcomes."""
+    if game.turn_phase is not TurnPhase.DISPLACEMENT or (
+        q is not None and not all(isfinite(q[i]) for i in legal)
+    ):
+        return None
+    d = game.displaced_player
+    p = d.player
+    if p is None or p.order - 1 != game.active_player:
+        return None
+    displacer = game.current_player
+    next_to_play = game.active_player == (game.current_player_index + 1) % len(game.players)
+    best = []
+    for index in legal:
+        a = CODEC.decode(index)
+        if not isinstance(a, PostInteraction):
+            continue
+        r, post = game.post_context(a.post_slot)
+        if post.owner is not None:
+            continue
+        own = sum(t.owner is p for t in r.posts)
+        empty = sum(t.owner is None for t in r.posts)
+        enemy = sum(t.owner not in (None, p) for t in r.posts)
+        benefit = 0.0
+        upgrade = action_route(r) and p.actions == 2
+        useful = (
+            upgrade
+            or any(
+                a.lower() in UPGRADE_MAX_VALUES
+                and getattr(p, a.lower()) != UPGRADE_MAX_VALUES[a.lower()]
+                for c in r.cities
+                for a in c.upgrade_city_type
+            )
+            or r.bonus_marker is not None
+        )
+        useful = useful or any(
+            c.has_empty_office() and p.player_can_claim_office(c.get_next_open_office_color())
+            for c in r.cities
+        )
+        if not enemy and useful and empty <= d.total_pieces_to_place:
+            benefit += 4.0 if next_to_play else 2.5
+            benefit += 2.5 if upgrade else 0
+            benefit += own * 0.3
+        elif not enemy and upgrade:
+            benefit += 1.5
+        # A legal placement prevents a replacement on an otherwise empty route.
+        if (
+            getattr(game, "replace_bonus_marker", 0) > 0
+            and empty == len(r.posts)
+            and not r.bonus_marker
+            and not r.permanent_bonus_marker
+        ):
+            controls = sum(c.determine_controller() is displacer for c in r.cities)
+            benefit += 2.0 if controls == 2 else (0.8 if len(r.posts) == 4 else 0)
+        # Obstruct near-ready rival capacity gain; don't assume later relocation.
+        if action_route(r):
+            rivals = [o for o in game.players if o is not p and o.actions == 2]
+            if any(sum(t.owner is o for t in r.posts) == len(r.posts) - 1 for o in rivals):
+                benefit += 2.0
+        if benefit > 0:
+            best.append((benefit, q[index] if q is not None else 0, -index, index))
+    return max(best)[-1] if best else None
+
+
+def grant_plan(game, legal, q, legal_for_board):
+    """Proof of a productive action-grant use: no naked Income/placement loop."""
+    from game.route_planning import _observer_clone, _observer_knowledge
+    from game.structured_actions import BonusMarkerInteraction
+    from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
+    from game.invariants import validate_game
+
+    if game.turn_phase is not TurnPhase.ACTIONS or game.active_player != game.current_player_index:
+        return None
+    actor = game.active_player
+    before = game.current_player.actions_remaining
+    if before < 0 or q is not None and not all(isfinite(q[i]) for i in legal):
+        return None
+    eligible = [
+        CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[m]))
+        for m in ("3Actions", "4Actions")
+    ]
+    if not any(i in legal for i in eligible):
+        return None
+    knowledge = _observer_knowledge(game, actor)
+    if knowledge is None:
+        return None
+    for marker in ("3Actions", "4Actions"):
+        idx = CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[marker]))
+        if idx not in legal:
+            continue
+        board = _observer_clone(game, actor, knowledge)
+        board._apply_prevalidated_ai_action(idx, board.ai_action_mask())
+        validate_game(board)
+        if board.turn_phase is not TurnPhase.ACTIONS or board.current_player_index != actor:
+            continue
+        newlegal = tuple(legal_for_board(board))
+        opts = [
+            g
+            for g in strategic_goal_candidates(board, newlegal, q)
+            if g.route is not None
+            and g.claim_index is not None
+            and not g.ready
+            and g.paid_cost > before
+            and g.paid_cost <= board.current_player.actions_remaining
+            and (g.kind in ("Actions", "BM") or g.estimated_gain >= 4)
+        ]
+        for g in opts[:2]:
+            proofs = generate_route_candidates(
+                board,
+                requested_routes=(g.route,),
+                requested_claim=g.claim_index,
+                preferred_action=g.action_index,
+                q_scores=q,
+                legal_for_board=legal_for_board,
+                budget=CandidateBudget(max_clones=8, max_steps=25, max_nodes=128),
+                max_routes=1,
+            )
+            for proof in proofs:
+                if (
+                    proof.status == "certified"
+                    and (not proof.terminal or proof.sole_public_win)
+                    and proof.steps[-1] == g.claim_index
+                    and proof.paid > before
+                    and (
+                        proof.paid >= before + 2
+                        or (g.kind == "Actions" and game.current_player.actions == 2)
+                    )
+                ):
+                    return idx, proof
+    return None
+
+
+def recovery_plan(game, legal_for_board, q=None):
+    """Find a verified useful Move–Claim when no pieces remain in either supply."""
+    p = game.current_player
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.active_player != game.current_player_index
+        or stock(p) + reserve(p) > 0
+        or p.actions_remaining < 2
+    ):
+        return None
+    if q is not None and not all(isfinite(q[i]) for i in legal_for_board(game)):
+        return None
+    options = []
+    # Only unblocked routes; no assumptions about mandatory opponent reactions.
+    routes = []
+    for ri, r in enumerate(game.selected_map.routes):
+        if r.permanent_bonus_marker or any(x.owner not in (None, p) for x in r.posts):
+            continue
+        holes = sum(x.owner is None for x in r.posts)
+        if not 0 < holes <= p.book:
+            continue
+        routes.append((holes, ri))
+    # Bounded public candidates. Enemy gains accounted through verified public margin.
+    for _, ri in sorted(routes)[:24]:
+        for proof in generate_route_candidates(
+            game,
+            requested_routes=(ri,),
+            q_scores=q,
+            legal_for_board=legal_for_board,
+            budget=CandidateBudget(max_clones=8, max_steps=25, max_nodes=128),
+            max_routes=1,
+        ):
+            if (
+                proof.status != "certified"
+                or proof.pending_claim
+                or proof.method != "move"
+                or proof.paid < 2
+            ):
+                continue
+            if proof.terminal and not proof.sole_public_win:
+                continue
+            gain = proof.margin_delta + sum(proof.upgrades_delta) * 1.5
+            if not proof.sole_public_win and (
+                gain <= 0
+                or not (
+                    proof.offices_delta
+                    or proof.markers_delta
+                    or proof.score_delta > 0
+                    or any(proof.upgrades_delta)
+                )
+            ):
+                continue
+            options.append(
+                (
+                    (
+                        int(proof.sole_public_win),
+                        gain / max(1, proof.paid),
+                        proof.score_delta,
+                        -proof.goal.route,
+                    ),
+                    proof,
+                )
+            )
+    return max(options, key=lambda x: x[0])[1] if options else None

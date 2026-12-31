@@ -14,7 +14,11 @@ from game.action_schema import (
 )
 from game.persistence import load_game
 from game.game_runner import FAVOUR_ACTION_TIMING_VERSION, configure_simulation_rules
-from training.results_schema import ADAPTIVE_GOAL_COUNT_FIELDS, ROUTE_PLAN_COUNT_FIELDS
+from training.results_schema import (
+    ADAPTIVE_GOAL_COUNT_FIELDS,
+    ROUTE_PLAN_COUNT_FIELDS,
+    STRATEGIC_COACH_COUNT_FIELDS,
+)
 
 
 FORMAT = "hansa-evaluation-v1"
@@ -80,6 +84,7 @@ def save_evaluation_record(directory, start, trajectory, row):
         record["route_planning_protocol"] = row["route_planning_protocol"]
         record.update({field: row[field] for field in ROUTE_PLAN_COUNT_FIELDS})
         record["route_plan_seconds"] = row["route_plan_seconds"]
+        record.update({field: row[field] for field in STRATEGIC_COACH_COUNT_FIELDS if field in row})
         if "adaptive_goal_mode" in row:
             record["adaptive_goal_mode"] = row["adaptive_goal_mode"]
             record.update({field: row[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS})

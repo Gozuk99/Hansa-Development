@@ -10,7 +10,13 @@ EARNED_UPGRADE_ABILITIES = ("actions", "bank", "book", "privilege", "keys")
 
 LEGACY_ROUTE_PLANNING_PROTOCOL = "move-claim-v1"
 ADAPTIVE_GOAL_PROTOCOL = "adaptive-goal-policy-v1"
-ROUTE_PLANNING_PROTOCOL = f"{LEGACY_ROUTE_PLANNING_PROTOCOL}+{ADAPTIVE_GOAL_PROTOCOL}"
+PREVIOUS_ROUTE_PLANNING_PROTOCOL = f"{LEGACY_ROUTE_PLANNING_PROTOCOL}+{ADAPTIVE_GOAL_PROTOCOL}"
+ROUTE_PLANNING_PROTOCOL = f"{PREVIOUS_ROUTE_PLANNING_PROTOCOL}+strategic-coach-v2"
+STRATEGIC_COACH_COUNT_FIELDS = (
+    "strategic_response_choices",
+    "strategic_grant_plans",
+    "strategic_recovery_plans",
+)
 ADAPTIVE_GOAL_MODES = frozenset(("teacher", "learned", "fallback", "off"))
 ADAPTIVE_GOAL_COUNT_FIELDS = (
     "adaptive_goal_attempts",

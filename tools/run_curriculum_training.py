@@ -321,7 +321,7 @@ def parse_args(argv=None):
         dest="route_planning",
         action="store_true",
         default=None,
-        help="EXPERIMENT: same-turn route proofs and adaptive Fresh-goal teaching; evaluation uses the learned candidate policy",
+        help="Opt-in strategic coaching, verified route plans and recovery; evaluation uses learned goal choices plus verified helpers",
     )
     planner.add_argument(
         "--no-route-planning",

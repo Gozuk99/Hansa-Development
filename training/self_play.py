@@ -93,8 +93,16 @@ from game.game_runner import configure_simulation_rules
 from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.public_seat_facts import public_facts_and_projected_scores
-from game.route_planning import select_route_plan, step_matches
-from game.adaptive_goals import adaptive_goal_candidates, select_teacher_goal
+from game.route_planning import _step, select_route_plan, step_matches
+from game.adaptive_goals import select_teacher_goal
+from game.strategic_coach import (
+    displacement_response,
+    grant_plan,
+    recovery_plan,
+    reserve as strategic_reserve,
+    stock as strategic_stock,
+    strategic_goal_candidates as adaptive_goal_candidates,
+)
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
@@ -143,7 +151,12 @@ from training.upgrade_detour import (
 )
 from training.prepared_opening import PreparedOpeningGoal, goal_is_useful, validate_prepared_start
 from training.tou_schedule import pause_training, paused_seconds
-from training.results_schema import EARNED_UPGRADE_ABILITIES, ROUTE_PLANNING_PROTOCOL
+from training.results_schema import (
+    EARNED_UPGRADE_ABILITIES,
+    ROUTE_PLANNING_PROTOCOL,
+    PREVIOUS_ROUTE_PLANNING_PROTOCOL,
+    LEGACY_ROUTE_PLANNING_PROTOCOL,
+)
 from training.opening_upgrade import (
     MAX_OPENING_UPGRADE_BONUS,
     OpeningUpgrade,
@@ -732,6 +745,9 @@ class CompletedTrajectory:
     adaptive_goal_fallbacks: int = 0
     adaptive_goal_seconds: float = 0.0
     adaptive_teacher_labels: int = 0
+    strategic_response_choices: int = 0
+    strategic_grant_plans: int = 0
+    strategic_recovery_plans: int = 0
 
 
 @dataclass(frozen=True)
@@ -5266,6 +5282,9 @@ class SelfPlayTrainer:
             "adaptive_goal_fallbacks": 0,
             "adaptive_goal_seconds": 0.0,
             "adaptive_teacher_labels": 0,
+            "strategic_response_choices": 0,
+            "strategic_grant_plans": 0,
+            "strategic_recovery_plans": 0,
         }
 
         def abort_route_plan():
@@ -5314,6 +5333,90 @@ class SelfPlayTrainer:
             if board.waiting_for_bm_swap_office or branch_mask[SWAP_OFFICE_ACTIVATION_INDEX]:
                 available = ai_swap_office_indices(board, available)
             return available
+
+        def strategic_response_choice(chosen, legal, groups, q_values):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or game.turn_phase is not TurnPhase.DISPLACEMENT
+            ):
+                return chosen
+            try:
+                index = displacement_response(game, legal, q_values.tolist())
+                group = next((g for g in groups if index in g), None)
+                if index is None or index not in legal or group is None:
+                    return chosen
+                return ActionSelection(
+                    index,
+                    False,
+                    0,
+                    len(groups),
+                    group,
+                    self._group_mean_scores(q_values, groups),
+                    adaptive_goal_source="strategic",
+                    adaptive_goal_kind="Displacement",
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                return chosen
+
+        def strategic_plan_choice(
+            chosen, legal, groups, q_values, observer_index, *, recovery=False
+        ):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            actor = game.current_player
+            if recovery:
+                if strategic_stock(actor) + strategic_reserve(actor) or actor.actions_remaining < 2:
+                    return chosen
+            elif (
+                not fresh_for_goals
+                or len(personal_turns[observer_index]) > 10
+                or not any(
+                    marker.type in ("3Actions", "4Actions") for marker in actor.bonus_markers
+                )
+            ):
+                return chosen
+            route_plan_metrics["route_plan_attempts"] += 1
+            started = perf_counter()
+            try:
+                if recovery:
+                    proof = recovery_plan(game, legal_for_board, q_values.tolist())
+                    steps = proof.bindings if proof is not None else ()
+                    metric = "strategic_recovery_plans"
+                else:
+                    result = grant_plan(game, legal, q_values.tolist(), legal_for_board)
+                    steps = (
+                        (_step(game, result[0]), *result[1].bindings) if result is not None else ()
+                    )
+                    metric = "strategic_grant_plans"
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                route_plan_metrics[metric] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
 
         def adaptive_goal_choice(chosen, legal, groups, q_values, logits, observer_index):
             if (
@@ -6060,6 +6163,16 @@ class SelfPlayTrainer:
                         and not prepared_forced
                         and not forced_opening
                     ):
+                        selection = strategic_response_choice(
+                            selection, legal_action_indices, semantic_action_groups, scores
+                        )
+                        selection = strategic_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
                         selection = adaptive_goal_choice(
                             selection,
                             legal_action_indices,
@@ -6067,6 +6180,14 @@ class SelfPlayTrainer:
                             scores,
                             policy_logits,
                             observation.observer_index,
+                        )
+                        selection = strategic_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            recovery=True,
                         )
                         selection = prove_route_plan(
                             selection,
@@ -7628,7 +7749,9 @@ class SelfPlayTrainer:
                         evaluation=evaluation,
                         reward_eligible=not (normal_move_completed and no_change_type),
                     )
-                if selection.adaptive_goal_source is not None:
+                if selection.adaptive_goal_source == "strategic":
+                    route_plan_metrics["strategic_response_choices"] += 1
+                elif selection.adaptive_goal_source is not None:
                     route_plan_metrics[f"adaptive_{selection.adaptive_goal_source}_choices"] += 1
                     if selection.adaptive_teacher_label:
                         route_plan_metrics["adaptive_teacher_labels"] += 1
@@ -9464,7 +9587,7 @@ class SelfPlayTrainer:
         expected_planner = ROUTE_PLANNING_PROTOCOL if config.route_planning else "off"
         if stored_planner != expected_planner:
             legacy_completed = (
-                stored_planner == "move-claim-v1"
+                stored_planner in (LEGACY_ROUTE_PLANNING_PROTOCOL, PREVIOUS_ROUTE_PLANNING_PROTOCOL)
                 and config.route_planning
                 and (
                     not checkpoint.get("curriculum_state")
