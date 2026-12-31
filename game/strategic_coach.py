@@ -9,7 +9,13 @@ from math import isfinite
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
 from game.action_schema import BONUS_MARKER_PAYMENT_TYPES, EXCHANGED_BONUS_MARKER_START
-from game.adaptive_goals import AdaptiveGoal, _public_payback_horizon, adaptive_goal_candidates
+from game.adaptive_goals import (
+    AdaptiveGoal,
+    _office_estimates,
+    _public_payback_horizon,
+    _route_goals,
+    adaptive_goal_candidates,
+)
 from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
 from game.structured_actions import (
     BonusMarkerInteraction,
@@ -300,6 +306,39 @@ def displacement_response(game, legal, q):
     displacer = game.current_player
     next_to_play = game.active_player == (game.current_player_index + 1) % len(game.players)
     best = []
+    horizon = _public_payback_horizon(game)
+    # Compare the payoff of competing destinations using the same public goal
+    # estimates as paid setup decisions. Only boost routes that could plausibly
+    # be completed by the remaining relocation pieces; the engine's live mask
+    # remains authoritative, and the following turn must replan.
+    destinations = {}
+    for index in legal:
+        action = CODEC.decode(index)
+        if isinstance(action, PostInteraction):
+            route, post = game.post_context(action.post_slot)
+            if post.owner is None:
+                destinations.setdefault(route, set()).add(post)
+    completable = {}
+    for route in destinations:
+        empty_posts = [post for post in route.posts if post.owner is None]
+        if (
+            all(post.owner in (None, p) for post in route.posts)
+            and len(empty_posts) <= d.total_pieces_to_place
+            and sum(post.required_shape == "circle" for post in empty_posts)
+            <= p.general_stock_circles
+            + p.personal_supply_circles
+            + int(not d.played_displaced_shape and d.displaced_shape == "circle")
+        ):
+            completable[route] = empty_posts
+    payoffs = {}
+    if len(completable) > 1:
+        network = game.calculate_largest_network(p)
+        offices = _office_estimates(game, p, network)
+        for route in completable:
+            own = [post for post in route.posts if post.owner is p]
+            ri = game.selected_map.routes.index(route)
+            goals = _route_goals(game, ri, route, p, own, network, horizon, 1, offices)
+            payoffs[route] = max((gain + saved for _, gain, saved, _, _ in goals), default=0.0)
     for index in legal:
         a = CODEC.decode(index)
         if not isinstance(a, PostInteraction):
@@ -311,7 +350,7 @@ def displacement_response(game, legal, q):
         empty = sum(t.owner is None for t in r.posts)
         enemy = sum(t.owner not in (None, p) for t in r.posts)
         benefit = 0.0
-        upgrade = action_route(r) and p.actions == 2
+        upgrade = action_route(r) and p.actions == 2 and horizon > 1
         useful = (
             upgrade
             or any(
@@ -330,6 +369,7 @@ def displacement_response(game, legal, q):
             benefit += 4.0 if next_to_play else 2.5
             benefit += 2.5 if upgrade else 0
             benefit += own * 0.3
+            benefit += min(2.0, max(0.0, payoffs.get(r, 0.0)) / 3.0)
         elif not enemy and upgrade:
             benefit += 1.5
         # A legal placement prevents a replacement on an otherwise empty route.
@@ -420,19 +460,22 @@ def grant_plan(game, legal, q, legal_for_board):
 
 
 def recovery_plan(game, legal_for_board, q=None):
-    """Find a verified useful Move–Claim when no pieces remain in either supply."""
+    """Find a verified full-capacity Move–Claim when no pieces can be placed."""
     p = game.current_player
     if (
         game.game_end
         or game.turn_phase is not TurnPhase.ACTIONS
         or game.active_player != game.current_player_index
-        or stock(p) + reserve(p) > 0
+        or stock(p) > 0
         or p.actions_remaining < 2
     ):
         return None
     if q is not None and not all(isfinite(q[i]) for i in legal_for_board(game)):
         return None
     options = []
+    capacity = min(
+        p.book, sum(post.owner is p for route in game.selected_map.routes for post in route.posts)
+    )
     # Only unblocked routes; no assumptions about mandatory opponent reactions.
     routes = []
     for ri, r in enumerate(game.selected_map.routes):
@@ -451,12 +494,14 @@ def recovery_plan(game, legal_for_board, q=None):
             legal_for_board=legal_for_board,
             budget=CandidateBudget(max_clones=8, max_steps=25, max_nodes=128),
             max_routes=1,
+            split_move=True,
         ):
             if (
                 proof.status != "certified"
                 or proof.pending_claim
                 or proof.method != "move"
-                or proof.paid < 2
+                or proof.paid != 2
+                or len(proof.steps) != 2 * capacity + 1
             ):
                 continue
             if proof.terminal and not proof.sole_public_win:

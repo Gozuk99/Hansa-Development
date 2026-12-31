@@ -1025,6 +1025,27 @@ steps. Generated starting tracks, scripted demonstrations (including filler),
 and forced practice first actions are not counted. A maxed track does not count.
 Missing telemetry on old or unfinished rows remains blank (unknown), never zero.
 
+### Coach and game-progress diagnostics
+
+The results CSV distinguishes the route-planning protocol from the actual adaptive
+mode (teacher, learned, fallback, or off). The dashboard's model selection includes
+all modes for that version; use its game, stage, and coach filters for like-for-like
+comparisons. Bonus-marker filters separate standard, mixed, and all-promo pools.
+Old rows without recorded values remain unknown.
+
+A split-Move recovery can fill one useful route and use remaining Book capacity
+on other meaningful positions. The engine verifies the complete legal sequence
+and claim before committing. East–West goals consider alternate paths and held
+or visible Place Adjacent markers. The coach also considers merchant availability,
+special prestige, the current player's own mission and the extra-action tile.
+These are planning estimates, not changes to neural training rewards.
+
+Completed-game rows record newly earned East–West awards and special prestige,
+new tiles, mission-point changes, and the longest consecutive fully observed
+claimless and all-Move player-turn streaks. Generated starting awards are excluded;
+unfinished games do not contribute these measures.
+
+
 The HTML results chart reports measured totals, per-player-game averages,
 per-batch trends, and starting-stage, tier and seat breakdowns separately for
 training and fixed evaluations. This is observational only: rewards, masks,

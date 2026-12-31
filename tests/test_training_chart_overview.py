@@ -123,7 +123,9 @@ class CompactTrainingDashboardTests(unittest.TestCase):
                 ),
             ]
         )
-        entry = counts["overview_batches"]["training", "fresh", "1", "3", 1008, 0]
+        entry = counts["overview_batches"][
+            "training", "fresh", "1", "3", 1008, 0, "unknown", "unknown"
+        ]
         self.assertEqual((entry["completed"], entry["recorded"]), (3, 4))
         self.assertEqual(entry["metrics"]["finish"], [3, 4, 4])
         self.assertEqual(entry["metrics"]["move"], [72, 120, 2])
@@ -172,6 +174,79 @@ class CompactTrainingDashboardTests(unittest.TestCase):
         self.assertIn("data-overview-metric", page)
         self.assertIn("<summary>Detailed evaluation and movement diagnostics</summary>", page)
         self.assertIn("Current results: batches 1008–1009", page)
+
+    def test_marker_groups_and_new_telemetry_are_separate(self):
+        counts, page = self.read(
+            [
+                self.row(
+                    1,
+                    bonus_marker_supply_mode="standard",
+                    earned_east_west_awards=0,
+                    observed_full_player_turns=8,
+                    longest_claimless_player_turn_streak=5,
+                    longest_all_move_player_turn_streak=3,
+                ),
+                self.row(
+                    2,
+                    bonus_marker_supply_mode="random_mix",
+                    earned_east_west_awards=1,
+                    observed_full_player_turns=10,
+                    longest_claimless_player_turn_streak=6,
+                    longest_all_move_player_turn_streak=4,
+                ),
+                self.row(3, bonus_marker_supply_mode="full_promo"),
+                self.row(4),
+                self.row(
+                    5,
+                    bonus_marker_supply_mode="standard",
+                    completion_reason="action_limit",
+                    earned_east_west_awards=3,
+                    observed_full_player_turns=100,
+                    longest_claimless_player_turn_streak=100,
+                    longest_all_move_player_turn_streak=100,
+                ),
+            ]
+        )
+        grouped = {
+            row["supply"]: row["metrics"]
+            for row in overview_records(counts["overview_batches"], {"fresh": 2, "standard": 2})
+        }
+        self.assertEqual(set(grouped), {"standard", "mixed", "all_promos", "unknown"})
+        self.assertEqual(grouped["standard"]["east_west"], [0, 1, 1])
+        self.assertEqual(grouped["mixed"]["east_west"], [1, 1, 1])
+        self.assertEqual(grouped["standard"]["claimless_streak"], [5, 1, 1])
+        self.assertEqual(grouped["mixed"]["all_move_streak"], [4, 1, 1])
+        self.assertNotIn("east_west", grouped["all_promos"])
+        self.assertNotIn("claimless_streak", grouped["unknown"])
+        self.assertIn("data-overview-supply", page)
+        self.assertIn('"east_west"', page)
+
+    def test_latest_includes_training_and_evaluation_coach_modes(self):
+        protocol = "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2"
+        counts, page = self.read(
+            [
+                self.row(1, adaptive_goal_mode="teacher", route_planning_protocol=protocol),
+                self.row(2, adaptive_goal_mode="off", route_planning_protocol=protocol),
+                self.row(
+                    3,
+                    run="evaluation_fresh",
+                    adaptive_goal_mode="learned",
+                    route_planning_protocol=protocol,
+                ),
+                self.row(
+                    4,
+                    run="evaluation_mid_late_end",
+                    adaptive_goal_mode="off",
+                    route_planning_protocol=protocol,
+                ),
+            ]
+        )
+        self.assertEqual(counts["representation"]["selected_rows"], 4)
+        self.assertEqual(counts["run_type"]["training"], 2)
+        self.assertEqual(counts["run_type"]["evaluation"], 2)
+        rows = overview_records(counts["overview_batches"], {"fresh": 2, "standard": 2})
+        self.assertEqual({r["mode"] for r in rows}, {"teacher", "learned", "off"})
+        self.assertIn("data-overview-mode", page)
 
     def test_current_model_filter_does_not_mix_older_rewards(self):
         counts, page = self.read(

@@ -48,6 +48,36 @@ METRICS = {
         "%",
         "Immediate claims divided by Moves creating a claimable route.",
     ),
+    "east_west": (
+        "Earned East–West connections",
+        "connections/game",
+        "Actual new awards during completed games; pre-existing generated awards are excluded.",
+    ),
+    "prestige": (
+        "Earned special prestige VP",
+        "VP/game",
+        "Special prestige points acquired during the completed game, excluding generated starting points.",
+    ),
+    "action_tiles": (
+        "Extra-action tiles acquired",
+        "tiles/game",
+        "Completed Emperor's Favour games only; excludes already owned starting tiles.",
+    ),
+    "mission_change": (
+        "Mission points gained or lost",
+        "VP/game",
+        "Completed Mission Card games only; changes from the starting mission score.",
+    ),
+    "claimless_streak": (
+        "Longest consecutive turns without a claim",
+        "turns/game",
+        "Average longest run of fully observed consecutive player turns without any paid route claim.",
+    ),
+    "all_move_streak": (
+        "Longest consecutive all-Move turns",
+        "turns/game",
+        "Average longest run of fully observed consecutive player turns spent entirely moving.",
+    ),
     "setup": (
         "Upgrade setup in Top-K",
         "%",
@@ -137,7 +167,27 @@ def record_overview(records, row, interpreted, completed, turn_count):
         stage = "fresh" if interpreted.evaluation_set == "fresh" else "standard"
         recorded_suite = _number(row.get("evaluation_suite_version"))
         suite = 1 if recorded_suite is None else int(recorded_suite)
-    key = (source, stage, str(row.get("map") or "unknown"), str(players), int(batch), suite)
+    raw_supply = row.get("bonus_marker_supply_mode")
+    supply = {
+        "standard": "standard",
+        "default": "standard",
+        "random_mix": "mixed",
+        "mixed": "mixed",
+        "full_promo": "all_promos",
+        "all_promos": "all_promos",
+    }.get(raw_supply, "unknown")
+    mode = str(row.get("adaptive_goal_mode") or "").strip().lower()
+    mode = mode if mode in ("teacher", "learned", "off", "fallback") else "unknown"
+    key = (
+        source,
+        stage,
+        str(row.get("map") or "unknown"),
+        str(players),
+        int(batch),
+        suite,
+        supply,
+        mode,
+    )
     entry = records.setdefault(key, {"recorded": 0, "completed": 0, "metrics": {}, "losses": []})
     entry["recorded"] += 1
     entry["completed"] += int(completed)
@@ -170,6 +220,20 @@ def record_overview(records, row, interpreted, completed, turn_count):
         _number(row.get("move_claim_conversions")),
         _number(row.get("moves_creating_claimable_route")),
     )
+    ew = _number(row.get("earned_east_west_awards"))
+    add("east_west", ew if ew is not None and 0 <= ew <= 3 else None, 1)
+    add("prestige", _number(row.get("earned_prestige_points")), 1)
+    if str(row.get("emperors_favour_enabled", "")).lower() in ("true", "1"):
+        add("action_tiles", _number(row.get("earned_action_tiles")), 1)
+    add("mission_change", _number(row.get("mission_points_change")), 1)
+    observed = _number(row.get("observed_full_player_turns"))
+    for key, field in (
+        ("claimless_streak", "longest_claimless_player_turn_streak"),
+        ("all_move_streak", "longest_all_move_player_turn_streak"),
+    ):
+        value = _number(row.get(field))
+        if observed is not None and value is not None and 0 <= value <= observed:
+            add(key, value, 1)
     tiers = _list(row.get("tier_to_seat_assignments"))
     upgrades = earned_upgrade_values(row, players, tiers)
     if upgrades is not None:
@@ -223,9 +287,13 @@ def overview_records(records, current_versions):
             "map": map_num,
             "players": players,
             "batch": batch,
+            "supply": supply,
+            "mode": mode,
             **entry,
         }
-        for (source, stage, map_num, players, batch, suite), entry in sorted(records.items())
+        for (source, stage, map_num, players, batch, suite, supply, mode), entry in sorted(
+            records.items()
+        )
         if source == "training" or suite == current_versions.get(stage, suite)
     ]
 
@@ -256,6 +324,8 @@ def overview_html(counts):
       <label>Starting stage <select data-overview-stage><option value="fresh">Fresh</option></select></label>
       <label>Map <select data-overview-map><option value="all">All maps</option><option value="1">Map 1</option><option value="2">Map 2</option><option value="3">Map 3</option></select></label>
       <label>Players <select data-overview-players><option value="all">3P / 4P / 5P</option><option value="3">3 players</option><option value="4">4 players</option><option value="5">5 players</option></select></label>
+      <label>Bonus markers <select data-overview-supply><option value="all">All pools</option><option value="standard">Standard only</option><option value="promo">Any promo</option><option value="mixed">Mixed</option><option value="all_promos">All promo</option><option value="unknown">Unknown (older rows)</option></select></label>
+      <label>Coach <select data-overview-mode><option value="all">All modes</option><option value="teacher">Teacher</option><option value="learned">Learned</option><option value="off">Off</option><option value="fallback">Fallback</option><option value="unknown">Unknown</option></select></label>
       <label>Show <select data-overview-metric><option value="upgrades">Earned upgrades per player</option></select></label>
       </div>
       <script type="application/json" data-overview-data>{data}</script>
@@ -284,9 +354,11 @@ function renderOverview(container) {
     ? !data.evaluationOnly.includes(key) : !data.trainingOnly.includes(key))
     .map(([key, description]) => [key, description[0]]), 'upgrades');
   const stage = get('stage').value, map = get('map').value, players = get('players').value;
-  const metric = get('metric').value;
+  const metric = get('metric').value, supply = get('supply').value, mode = get('mode').value;
   const rows = data.records.filter(row => row.source === source && (stage === 'all' || stage === row.stage)
-    && (map === 'all' || map === row.map) && (players === 'all' || players === row.players));
+    && (map === 'all' || map === row.map) && (players === 'all' || players === row.players)
+    && (supply === 'all' || supply === row.supply || (supply === 'promo' && ['mixed','all_promos'].includes(row.supply)))
+    && (mode === 'all' || mode === row.mode));
   const batches = [...new Set(rows.map(row => row.batch))].sort((a,b) => a-b);
   const summarize = (entries, key) => {
     if (key === 'loss') {
@@ -343,7 +415,7 @@ function renderOverview(container) {
 }
 document.querySelectorAll('.overview').forEach(container => {
   const update=()=>renderOverview(container);
-  ['source','stage','map','players','metric'].forEach(key=>container.querySelector(`[data-overview-${key}]`).addEventListener('change',update));
+  ['source','stage','map','players','supply','mode','metric'].forEach(key=>container.querySelector(`[data-overview-${key}]`).addEventListener('change',update));
   update();
 });
 document.querySelectorAll('[data-tier-scope]').forEach(selector=>{
