@@ -18,6 +18,7 @@ from training.results_schema import (
     LEGACY_ROUTE_PLANNING_PROTOCOL,
     ROUTE_PLANNING_PROTOCOL,
     ROUTE_PLAN_COUNT_FIELDS,
+    STRATEGIC_COACH_COUNT_FIELDS,
 )
 from training.self_play import TrainingConfig
 
@@ -164,6 +165,7 @@ class RoutePlanningReportingTests(unittest.TestCase):
                 *ROUTE_PLAN_COUNT_FIELDS,
                 "route_plan_seconds",
                 *adaptive_fields,
+                *STRATEGIC_COACH_COUNT_FIELDS,
             ):
                 legacy.pop(field)
             self.assertEqual(_representation(legacy), _representation(baseline))
@@ -192,6 +194,8 @@ class RoutePlanningReportingTests(unittest.TestCase):
             for field, value in zip(ROUTE_PLAN_COUNT_FIELDS, (5, 3, 2, 1, 13), strict=True):
                 setattr(planned, field, value)
             planned.route_plan_seconds = 1.2345
+            for field, value in zip(STRATEGIC_COACH_COUNT_FIELDS, (4, 2, 1), strict=True):
+                setattr(planned, field, value)
 
             rows = []
             for game, run_type, mode, counts in (
@@ -213,6 +217,9 @@ class RoutePlanningReportingTests(unittest.TestCase):
                     tuple(row[field] for field in ROUTE_PLAN_COUNT_FIELDS), (5, 3, 2, 1, 13)
                 )
                 self.assertEqual(row["route_plan_seconds"], 1.23)
+                self.assertEqual(
+                    tuple(row[field] for field in STRATEGIC_COACH_COUNT_FIELDS), (4, 2, 1)
+                )
                 self.assertEqual(row["adaptive_goal_mode"], mode)
                 self.assertEqual(tuple(row[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS), counts)
                 self.assertEqual(row["adaptive_goal_seconds"], 0.57 if counts[0] else 0.0)
@@ -290,6 +297,9 @@ class RoutePlanningReportingTests(unittest.TestCase):
                     tuple(record[field] for field in ROUTE_PLAN_COUNT_FIELDS), (5, 3, 2, 1, 13)
                 )
                 self.assertEqual(record["adaptive_goal_mode"], row["adaptive_goal_mode"])
+                self.assertEqual(
+                    tuple(record[field] for field in STRATEGIC_COACH_COUNT_FIELDS), (4, 2, 1)
+                )
                 self.assertEqual(
                     tuple(record[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS),
                     tuple(row[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS),

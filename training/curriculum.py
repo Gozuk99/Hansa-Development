@@ -47,6 +47,7 @@ from training.results_schema import (
     ADAPTIVE_GOAL_MODES,
     ADAPTIVE_GOAL_PROGRESS_FIELDS,
     ROUTE_PLANNING_PROTOCOL,
+    STRATEGIC_COACH_COUNT_FIELDS,
     ROUTE_PLAN_COUNT_FIELDS,
     TRAINING_MATURITIES,
     interpret_results_row,
@@ -337,6 +338,7 @@ CSV_FIELDS = (
     "route_plan_seconds",
     "adaptive_goal_mode",
     *ADAPTIVE_GOAL_COUNT_FIELDS,
+    *STRATEGIC_COACH_COUNT_FIELDS,
     "adaptive_goal_seconds",
     *ADAPTIVE_GOAL_PROGRESS_FIELDS,
     "reward_attribution_protocol",
@@ -657,13 +659,23 @@ def _rounded_seconds(value):
 def _route_plan_summary(trajectory):
     if not getattr(trajectory, "route_planning_enabled", False):
         return ""
-    summary = (
-        f"; route plans {trajectory.route_plans_committed}/{trajectory.route_plan_attempts} committed, "
-        f"{trajectory.route_plans_converted} converted, "
-        f"{trajectory.route_plans_aborted} aborted, "
-        f"{trajectory.route_plan_interactions} planned interactions, "
-        f"{trajectory.route_plan_seconds:.2f}s"
-    )
+    if (
+        trajectory.route_plans_committed == trajectory.route_plans_converted
+        and not trajectory.route_plans_aborted
+    ):
+        summary = f"; plans {trajectory.route_plans_converted}/{trajectory.route_plan_attempts} completed, 0 aborted"
+    else:
+        summary = (
+            f"; plans {trajectory.route_plans_committed}/{trajectory.route_plan_attempts} committed, "
+            f"{trajectory.route_plans_converted} completed, {trajectory.route_plans_aborted} aborted"
+        )
+    summary += f", {trajectory.route_plan_interactions} planned interactions, {trajectory.route_plan_seconds:.2f}s"
+    strategic = tuple(getattr(trajectory, field, 0) for field in STRATEGIC_COACH_COUNT_FIELDS)
+    if any(strategic):
+        responses, grants, recoveries = strategic
+        summary += (
+            f"; strategy: {responses} responses, {grants} grant plans, {recoveries} recovery plans"
+        )
     mode = getattr(trajectory, "adaptive_goal_mode", "off")
     if mode == "off":
         return summary
@@ -1763,6 +1775,7 @@ class CurriculumRunner:
             "route_plan_seconds": _rounded_seconds(getattr(trajectory, "route_plan_seconds", 0.0)),
             "adaptive_goal_mode": adaptive_goal_mode,
             **{field: getattr(trajectory, field, 0) for field in ADAPTIVE_GOAL_COUNT_FIELDS},
+            **{field: getattr(trajectory, field, 0) for field in STRATEGIC_COACH_COUNT_FIELDS},
             "adaptive_goal_seconds": _rounded_seconds(
                 getattr(trajectory, "adaptive_goal_seconds", 0.0)
             ),

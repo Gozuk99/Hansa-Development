@@ -150,11 +150,15 @@ class TacticalGrantChainTests(unittest.TestCase):
         validate_loaded_game(game)
         first = analyze_position(snapshot_for_rollout(game), 1, stop=Event())
         self.assertEqual(first.finish.final_scores, (37, 52, 50))
-        direct = find_tactical_finish(game)
+        # Hidden-identity parity is an engine correctness test, not a test of
+        # wall-clock speed on a contended CI host. Preserve the deterministic
+        # line bound and exercise the default deadline via the analysis calls.
+        direct = find_tactical_finish(game, max_seconds=2.0)
+        self.assertIsNotNone(direct)
         game.selected_map.bonus_marker_pool.reverse()
         second = analyze_position(snapshot_for_rollout(game), 2, stop=Event())
         self.assertEqual(second.finish, first.finish)
-        self.assertEqual(find_tactical_finish(game), direct)
+        self.assertEqual(find_tactical_finish(game, max_seconds=2.0), direct)
         stopped = Event()
         stopped.set()
         self.assertIsNone(find_tactical_finish(game, should_stop=stopped.is_set))
