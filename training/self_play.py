@@ -66,6 +66,7 @@ from game.action_groups import (
     displacement_selection_groups,
     ai_swap_office_indices,
     ai_exchange_loop_indices,
+    ai_income_favour_indices,
     ai_replacement_reservation_indices,
     group_mean_scores,
     move_workflow_exploration_categories,
@@ -2049,6 +2050,11 @@ def training_action_mask(
     )
 
     def preserve_safe_ai_choices(filtered_mask):
+        if getattr(game, "pending_income_favour_owner", None) is not None:
+            before = _action_index_tuple(filtered_mask.nonzero(as_tuple=False).flatten())
+            after = ai_income_favour_indices(game, before)
+            if after != before:
+                filtered_mask[list(set(before).difference(after))] = False
         if isinstance(getattr(game, "observed_exchange_noops", None), tuple) or (
             getattr(game, "replace_bonus_marker", 0) and game.current_player.actions_remaining == 1
         ):

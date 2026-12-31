@@ -111,6 +111,10 @@ def _has_pending_post_workflow(game):
         game.waiting_for_displaced_player
         or game.waiting_for_bm_move_any_2
         or game.waiting_for_bm_move3
+        or game.waiting_for_place2_from_route
+        or game.waiting_for_place2_in_scotland_or_wales
+        or game.waiting_for_bm_tribute_trading_post
+        or game.waiting_for_bm_block_trade_route
     )
 
 

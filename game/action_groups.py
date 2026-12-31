@@ -15,6 +15,7 @@ from game.structured_actions import (
     IncomeInteraction,
     PlayerInteraction,
     PostInteraction,
+    TileInteraction,
 )
 from game.turn_state import TurnPhase
 
@@ -27,7 +28,7 @@ ACTIONS_BY_INDEX = tuple(
 
 ACTION_SELECTION_PROTOCOL = (
     "exact-pickup-aliases-v1+green-city-cap10-v2+city-swap-slots-v3+replacement-reservation-v1"
-    "+bank-all-income-v1+observed-exchange-loop-v1"
+    "+bank-all-income-v1+observed-exchange-loop-v1+single-shape-favour-v1"
 )
 
 
@@ -63,6 +64,24 @@ def _action_indices(indices):
     if hasattr(indices, "tolist"):
         return tuple(indices.tolist())
     return tuple(int(index) for index in indices)
+
+
+def ai_income_favour_indices(game, legal_indices):
+    """Accept the free Income Favour when exactly one stock shape is available.
+
+    Keep the explicit engine response and its historical notation, so a human
+    can still decline and old traces replay exactly. This is only AI selection.
+    """
+    indices = _action_indices(legal_indices)
+    owner = getattr(game, "pending_income_favour_owner", None)
+    if owner is None:
+        return indices
+    squares = bool(owner.general_stock_squares)
+    circles = bool(owner.general_stock_circles)
+    if squares == circles:
+        return indices
+    take = DEFAULT_ACTION_CODEC.encode(TileInteraction(0 if squares else 1))
+    return (take,) if take in indices else indices
 
 
 def ai_swap_office_indices(game, legal_indices):
