@@ -13,7 +13,12 @@ from tests.test_promo_bonus_markers import first_post_action
 from game.adaptive_goals import adaptive_goal_candidates, _released_piece_displacement_savings
 from game.game_runner import create_headless_game
 from game.invariants import validate_game
-from game.structured_actions import RouteInteraction, PostInteraction, BonusMarkerInteraction, PieceShape
+from game.structured_actions import (
+    RouteInteraction,
+    PostInteraction,
+    BonusMarkerInteraction,
+    PieceShape,
+)
 from game.strategic_coach import displacement_response
 from tests.test_marker_resolution import spend_fixture_piece
 from tests.test_strategic_coach import apply, legal
@@ -310,7 +315,8 @@ class CoachUpgradeValueTests(TestCase):
                             post.claim(rival, "square")
                         validate_game(game)
                         displacement = next(
-                            index for index in legal(game)
+                            index
+                            for index in legal(game)
                             if isinstance(CODEC.decode(index), PostInteraction)
                             and CODEC.decode(index).shape == PieceShape.TRADER
                             and game.post_context(CODEC.decode(index).post_slot)[1]
@@ -331,12 +337,21 @@ class CoachUpgradeValueTests(TestCase):
 
     def test_displacement_priority_changes_with_game_state(self):
         cases = (
-            (1, ("Goslar", "Quedlinburg"), ("Gottingen", "Quedlinburg"),
-             ("Halle", "Quedlinburg"), ("Paderborn", "Minden", "Hildesheim")),
-            (2, ("Thorn", "Krackau"), ("Krackau", "Breslau"),
-             ("Dresden", "Krackau"), ("Danzig", "Belgard", "Anklam")),
-            (3, ("Coventry", "Cambridge"), ("Norwich", "Cambridge"),
-             ("London", "Cambridge"), ()),
+            (
+                1,
+                ("Goslar", "Quedlinburg"),
+                ("Gottingen", "Quedlinburg"),
+                ("Halle", "Quedlinburg"),
+                ("Paderborn", "Minden", "Hildesheim"),
+            ),
+            (
+                2,
+                ("Thorn", "Krackau"),
+                ("Krackau", "Breslau"),
+                ("Dresden", "Krackau"),
+                ("Danzig", "Belgard", "Anklam"),
+            ),
+            (3, ("Coventry", "Cambridge"), ("Norwich", "Cambridge"), ("London", "Cambridge"), ()),
         )
         for m, source_names, early_names, late_names, network_cities in cases:
             for late in (False, True):
@@ -345,7 +360,8 @@ class CoachUpgradeValueTests(TestCase):
                     actor, rival = game.players[:2]
                     source, early, later = (
                         next(
-                            route for route in game.selected_map.routes
+                            route
+                            for route in game.selected_map.routes
                             if {c.name for c in route.cities} == set(names)
                         )
                         for names in (source_names, early_names, late_names)
@@ -362,9 +378,7 @@ class CoachUpgradeValueTests(TestCase):
                                 office.controller = rival
                                 office.owner_piece_shape = "square"
                                 office.color = rival.color
-                        self.assertEqual(
-                            game.calculate_largest_network(rival), len(network_cities)
-                        )
+                        self.assertEqual(game.calculate_largest_network(rival), len(network_cities))
                     for route in (early, later):
                         for post in route.posts[:-2]:
                             spend_fixture_piece(rival, "square")
@@ -373,7 +387,8 @@ class CoachUpgradeValueTests(TestCase):
                     source.posts[0].claim(rival, "square")
                     validate_game(game)
                     displacement = next(
-                        i for i in legal(game)
+                        i
+                        for i in legal(game)
                         if isinstance(CODEC.decode(i), PostInteraction)
                         and CODEC.decode(i).shape == PieceShape.TRADER
                         and game.post_context(CODEC.decode(i).post_slot)[1] is source.posts[0]

@@ -325,7 +325,8 @@ def displacement_response(game, legal, q):
             all(post.owner in (None, p) for post in route.posts)
             and len(empty_posts) <= d.total_pieces_to_place
             and sum(post.required_shape == "circle" for post in empty_posts)
-            <= p.general_stock_circles + p.personal_supply_circles
+            <= p.general_stock_circles
+            + p.personal_supply_circles
             + int(not d.played_displaced_shape and d.displaced_shape == "circle")
         ):
             completable[route] = empty_posts
