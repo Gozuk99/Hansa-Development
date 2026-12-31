@@ -9,10 +9,16 @@ from unittest.mock import patch
 
 from tests import test_curriculum_training as fixtures
 from tools import run_curriculum_training as cli
-from tools.chart_training_results import _representation, read_results
+from tools.chart_training_results import _representation, build_dashboard, read_results
 from training.curriculum import CurriculumConfig, StateDescriptor
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
-from training.results_schema import ROUTE_PLANNING_PROTOCOL, ROUTE_PLAN_COUNT_FIELDS
+from training.results_schema import (
+    ADAPTIVE_GOAL_COUNT_FIELDS,
+    ADAPTIVE_GOAL_PROGRESS_FIELDS,
+    LEGACY_ROUTE_PLANNING_PROTOCOL,
+    ROUTE_PLANNING_PROTOCOL,
+    ROUTE_PLAN_COUNT_FIELDS,
+)
 from training.self_play import TrainingConfig
 
 
@@ -141,15 +147,23 @@ class RoutePlanningReportingTests(unittest.TestCase):
             )
             self.assertFalse(baseline["route_planning_enabled"])
             self.assertEqual(baseline["route_planning_protocol"], "off")
+            self.assertEqual(baseline["adaptive_goal_mode"], "off")
             self.assertEqual(tuple(baseline[field] for field in ROUTE_PLAN_COUNT_FIELDS), (0,) * 5)
-            # Construct exactly the pre-change CSV schema; migrating it must
-            # not identify these actual ordinary results as planner-enabled.
+            adaptive_fields = (
+                "adaptive_goal_mode",
+                *ADAPTIVE_GOAL_COUNT_FIELDS,
+                "adaptive_goal_seconds",
+                *ADAPTIVE_GOAL_PROGRESS_FIELDS,
+            )
+            # Construct the original ordinary CSV schema. Migration must not
+            # turn it into a planner-enabled or adaptive-policy result.
             legacy = dict(baseline)
             for field in (
                 "route_planning_enabled",
                 "route_planning_protocol",
                 *ROUTE_PLAN_COUNT_FIELDS,
                 "route_plan_seconds",
+                *adaptive_fields,
             ):
                 legacy.pop(field)
             self.assertEqual(_representation(legacy), _representation(baseline))
@@ -158,13 +172,38 @@ class RoutePlanningReportingTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow(legacy)
 
+            # The original experimental planner may have its own results
+            # before the adaptive goal extension. Its label stays unchanged.
+            old_planner = dict(
+                baseline,
+                route_planning_enabled=True,
+                route_planning_protocol=LEGACY_ROUTE_PLANNING_PROTOCOL,
+            )
+            old_planner["game#"] = 2
+            for field in adaptive_fields:
+                old_planner.pop(field)
+            self.assertTrue(_representation(old_planner).endswith(":route-planning-move-claim-v1"))
+
+            trainer.progress.adaptive_teacher_updates = 7
+            trainer.progress.adaptive_teacher_samples = 22
+            trainer.progress.last_adaptive_teacher_loss = 0.456
             planned = fixtures.completed_trajectory()
             planned.route_planning_enabled = True
             for field, value in zip(ROUTE_PLAN_COUNT_FIELDS, (5, 3, 2, 1, 13), strict=True):
                 setattr(planned, field, value)
             planned.route_plan_seconds = 1.2345
+
             rows = []
-            for game, run_type in ((2, "training"), (3, "evaluation")):
+            for game, run_type, mode, counts in (
+                (3, "training", "teacher", (8, 5, 0, 3, 4)),
+                (4, "evaluation", "learned", (8, 0, 6, 2, 0)),
+                (5, "evaluation", "fallback", (0, 0, 0, 0, 0)),
+                (6, "evaluation", "off", (0, 0, 0, 0, 0)),
+            ):
+                planned.adaptive_goal_mode = mode
+                for field, value in zip(ADAPTIVE_GOAL_COUNT_FIELDS, counts, strict=True):
+                    setattr(planned, field, value)
+                planned.adaptive_goal_seconds = 0.567 if counts[0] else 0.0
                 row = runner._trajectory_row(
                     planned, descriptor, runner.config.stages[0], run_type, 0, 111.0, game
                 )
@@ -174,6 +213,14 @@ class RoutePlanningReportingTests(unittest.TestCase):
                     tuple(row[field] for field in ROUTE_PLAN_COUNT_FIELDS), (5, 3, 2, 1, 13)
                 )
                 self.assertEqual(row["route_plan_seconds"], 1.23)
+                self.assertEqual(row["adaptive_goal_mode"], mode)
+                self.assertEqual(tuple(row[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS), counts)
+                self.assertEqual(row["adaptive_goal_seconds"], 0.57 if counts[0] else 0.0)
+                expected_progress = (7, 22, 0.456) if run_type == "training" else (None,) * 3
+                self.assertEqual(
+                    tuple(row[field] for field in ADAPTIVE_GOAL_PROGRESS_FIELDS),
+                    expected_progress,
+                )
                 self.assertEqual(
                     row["action_selection_protocol"], baseline["action_selection_protocol"]
                 )
@@ -181,36 +228,72 @@ class RoutePlanningReportingTests(unittest.TestCase):
                     row["reward_attribution_protocol"], baseline["reward_attribution_protocol"]
                 )
                 self.assertNotEqual(_representation(row), _representation(baseline))
+                self.assertNotEqual(_representation(row), _representation(old_planner))
                 rows.append(row)
+            teacher, learned, fallback, planner_only = rows
+            self.assertEqual(len({_representation(row) for row in rows}), 4)
+
             no_plan = fixtures.completed_trajectory()
             no_plan.route_planning_enabled = True
+            no_plan.adaptive_goal_mode = "teacher"
             empty = runner._trajectory_row(
-                no_plan, descriptor, runner.config.stages[0], "training", 0, 100.0, 4
+                no_plan, descriptor, runner.config.stages[0], "training", 0, 100.0, 7
             )
             self.assertEqual(empty["route_plans_committed"], 0)
-            self.assertEqual(_representation(empty), _representation(rows[-1]))
-            runner._append_csv([*rows, empty])
+            self.assertEqual(empty["adaptive_teacher_choices"], 0)
+            self.assertEqual(_representation(empty), _representation(teacher))
+
+            runner._append_csv([old_planner, *rows, empty])
             with path.open(newline="", encoding="utf-8") as stream:
-                migrated, train, evaluation, no_commits = list(csv.DictReader(stream))
+                migrated, old, train, evaluation, fallback_row, off_row, no_commits = list(
+                    csv.DictReader(stream)
+                )
             self.assertEqual(no_commits["route_plans_committed"], "0")
+            self.assertEqual(no_commits["adaptive_teacher_choices"], "0")
             self.assertEqual(_representation(no_commits), _representation(train))
             self.assertEqual(float(migrated["latest_loss"]), 123.0)
             self.assertEqual(migrated["route_planning_protocol"], "")
             self.assertEqual(migrated["route_plan_attempts"], "")
+            self.assertEqual(migrated["adaptive_goal_mode"], "")
             self.assertEqual(_representation(migrated), _representation(baseline))
-            self.assertEqual(_representation(train), _representation(evaluation))
-            _, _, counts = read_results(path, 100)
-            self.assertEqual(counts["representation"]["selected_rows"], 3)
-            self.assertEqual(len(counts["representation"]["inventory"]), 2)
+            self.assertEqual(old["adaptive_goal_mode"], "")
+            self.assertEqual(_representation(old), _representation(old_planner))
+            self.assertNotEqual(_representation(train), _representation(evaluation))
+            self.assertEqual(_representation(fallback_row), _representation(fallback))
+            self.assertEqual(_representation(off_row), _representation(planner_only))
+            row_count, series, counts = read_results(path, 100)
+            self.assertIn(
+                "not pure Q-only tier results", build_dashboard(row_count, series, counts, path)
+            )
+            self.assertEqual(counts["representation"]["selected_rows"], 2)
+            self.assertEqual(len(counts["representation"]["inventory"]), 6)
+            for row in (learned, fallback, planner_only, old_planner, baseline):
+                _, _, selected = read_results(path, 100, representation=_representation(row))
+                self.assertEqual(selected["representation"]["selected_rows"], 1)
 
-            # Optional new replay metadata does not affect action records.
-            record_path = save_evaluation_record(
-                root / "archive", descriptor.path, planned, rows[-1]
+            # Teacher benchmark records must be distinguishable from actual
+            # learned evaluation; the archive never rewrites recorded actions.
+            teacher_benchmark = dict(
+                teacher,
+                run="evaluation_fresh",
+                adaptive_teacher_labels=0,
+                **{field: None for field in ADAPTIVE_GOAL_PROGRESS_FIELDS},
             )
-            record, _ = load_evaluation_record(record_path, restore_ai_model=False)
-            self.assertTrue(record["route_planning_enabled"])
-            self.assertEqual(record["route_planning_protocol"], ROUTE_PLANNING_PROTOCOL)
-            self.assertEqual(
-                tuple(record[field] for field in ROUTE_PLAN_COUNT_FIELDS), (5, 3, 2, 1, 13)
-            )
-            self.assertEqual(record["action_trace"], list(planned.action_trace))
+            for row in (learned, fallback, teacher_benchmark):
+                record_path = save_evaluation_record(
+                    root / "archive", descriptor.path, planned, row
+                )
+                record, _ = load_evaluation_record(record_path, restore_ai_model=False)
+                self.assertTrue(record["route_planning_enabled"])
+                self.assertEqual(record["route_planning_protocol"], ROUTE_PLANNING_PROTOCOL)
+                self.assertEqual(
+                    tuple(record[field] for field in ROUTE_PLAN_COUNT_FIELDS), (5, 3, 2, 1, 13)
+                )
+                self.assertEqual(record["adaptive_goal_mode"], row["adaptive_goal_mode"])
+                self.assertEqual(
+                    tuple(record[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS),
+                    tuple(row[field] for field in ADAPTIVE_GOAL_COUNT_FIELDS),
+                )
+                self.assertEqual(record["adaptive_goal_seconds"], row["adaptive_goal_seconds"])
+                self.assertNotIn("adaptive_teacher_updates", record)
+                self.assertEqual(record["action_trace"], list(planned.action_trace))

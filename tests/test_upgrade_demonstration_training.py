@@ -595,6 +595,10 @@ class UpgradeRankingCSVTests(unittest.TestCase):
             replace(filler, scripted_filler=True),
             replace(taught, upgrade_demonstration=True, upgrade_demonstration_ranking=ranking),
             ordinary,
+            replace(ordinary, route_planned=True, upgrade_demonstration_ranking=ranking),
+            replace(
+                ordinary, adaptive_goal_source="teacher", upgrade_demonstration_ranking=ranking
+            ),
         )
         descriptor = StateDescriptor(
             curriculum_fixtures.VALIDATION_STATE,
@@ -674,16 +678,23 @@ class UpgradeRankingCSVTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             runner = curriculum_fixtures.CurriculumTrainingTests().runner(Path(folder))
             stage = runner.config.stages[0]
-            for action, actor, turn, legal, planned, expected in (
-                (2, 0, 3, True, False, True),
-                (1, 0, 3, True, False, False),
-                (1, 0, 3, False, False, None),
-                (2, 0, 4, True, False, None),
-                (2, 1, 3, True, False, None),
-                (2, 0, 3, True, True, None),
+            for action, actor, turn, legal, planned, adaptive, expected in (
+                (2, 0, 3, True, False, None, True),
+                (1, 0, 3, True, False, None, False),
+                (1, 0, 3, False, False, None, None),
+                (2, 0, 4, True, False, None, None),
+                (2, 1, 3, True, False, None, None),
+                (2, 0, 3, True, True, None, None),
+                (2, 0, 3, True, False, "teacher", None),
+                (2, 0, 3, True, False, "learned", None),
             ):
                 with self.subTest(
-                    action=action, actor=actor, turn=turn, legal=legal, planned=planned
+                    action=action,
+                    actor=actor,
+                    turn=turn,
+                    legal=legal,
+                    planned=planned,
+                    adaptive=adaptive,
                 ):
                     mask = ordinary.legal_action_mask.clone()
                     mask[2] = legal
@@ -701,6 +712,7 @@ class UpgradeRankingCSVTests(unittest.TestCase):
                             game_turn_number=turn,
                             legal_action_mask=mask,
                             route_planned=planned,
+                            adaptive_goal_source=adaptive,
                         ),
                     )
                     row = runner._trajectory_row(

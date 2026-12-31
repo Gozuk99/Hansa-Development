@@ -321,7 +321,7 @@ def parse_args(argv=None):
         dest="route_planning",
         action="store_true",
         default=None,
-        help="EXPERIMENT: prove and commit useful same-turn Move/Claim sequences in training and evaluation",
+        help="EXPERIMENT: same-turn route proofs and adaptive Fresh-goal teaching; evaluation uses the learned candidate policy",
     )
     planner.add_argument(
         "--no-route-planning",
@@ -1157,7 +1157,8 @@ def _run(args):
         config = _curriculum_config(args)
         if trainer.config.route_planning is True:
             report(
-                "Route planning: enabled (experimental training and evaluation action selection)."
+                "Route planning: enabled (same-turn proofs and adaptive Fresh-goal teaching; "
+                "evaluation uses learned goals only when teacher updates exist)."
             )
         if schedule is not None:
             schedule.report = report

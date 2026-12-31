@@ -94,6 +94,7 @@ from game.invariants import GameInvariantError, validate_game
 from game.persistence import load_game
 from game.public_seat_facts import public_facts_and_projected_scores
 from game.route_planning import select_route_plan, step_matches
+from game.adaptive_goals import adaptive_goal_candidates, select_teacher_goal
 from game.structured_actions import (
     BonusMarkerInteraction,
     CityInteraction,
@@ -470,6 +471,11 @@ class ActionSelection:
     semantic_q_scores: tuple[float, ...] = ()
     route_planned: bool = False
     route_plan_original_action: int | None = None
+    adaptive_goal_source: str | None = None
+    adaptive_goal_kind: str | None = None
+    adaptive_goal_route: int | None = None
+    adaptive_goal_candidate_groups: tuple[tuple[int, ...], ...] = ()
+    adaptive_teacher_label: bool = False
 
 
 @dataclass(frozen=True)
@@ -559,6 +565,11 @@ class TrainingDecision:
     setup_claim_forced_posts: int = 0
     route_planned: bool = False
     route_plan_original_action: int | None = None
+    adaptive_goal_source: str | None = None
+    adaptive_goal_kind: str | None = None
+    adaptive_goal_route: int | None = None
+    adaptive_goal_candidate_groups: tuple[tuple[int, ...], ...] = ()
+    adaptive_teacher_label: bool = False
 
 
 @dataclass(frozen=True)
@@ -714,6 +725,13 @@ class CompletedTrajectory:
     route_plans_aborted: int = 0
     route_plan_interactions: int = 0
     route_plan_seconds: float = 0.0
+    adaptive_goal_mode: str = "off"
+    adaptive_goal_attempts: int = 0
+    adaptive_teacher_choices: int = 0
+    adaptive_learned_choices: int = 0
+    adaptive_goal_fallbacks: int = 0
+    adaptive_goal_seconds: float = 0.0
+    adaptive_teacher_labels: int = 0
 
 
 @dataclass(frozen=True)
@@ -1222,6 +1240,9 @@ class TrainingProgress:
     training_updates: int = 0
     policy_training_updates: int = 0
     upgrade_demonstration_updates: int = 0
+    adaptive_teacher_updates: int = 0
+    adaptive_teacher_samples: int = 0
+    last_adaptive_teacher_loss: float | None = None
     last_upgrade_demonstration_target_decisions: int = 0
     last_upgrade_demonstration_samples: int = 0
     last_upgrade_demonstration_hard_target_skips: int = 0
@@ -4937,8 +4958,14 @@ class SelfPlayTrainer:
         upgrade_demonstration_secondary=None,
         prepared_opening_goals=(),
         prepared_opening_force=False,
+        adaptive_goal_evaluation_mode=None,
     ) -> CompletedTrajectory:
         """Play one game without updating weights; opening practice is opt-in."""
+        if adaptive_goal_evaluation_mode not in (None, "teacher", "learned") or (
+            adaptive_goal_evaluation_mode is not None
+            and (not evaluation or not self.config.route_planning)
+        ):
+            raise ValueError("Adaptive benchmark mode is only for route-planning evaluation")
         saved_practice = saved_practice_rank is not None
         demonstration = tuple(upgrade_demonstration_actions)
         prepared_goals = tuple(prepared_opening_goals)
@@ -5187,6 +5214,42 @@ class SelfPlayTrainer:
         route_planning_enabled = bool(
             self.config.route_planning and not saved_practice and map2_practice_first_action is None
         )
+        # Teach only genuine empty starting boards, never a synthetic late
+        # position masquerading as an early turn or a prepared opening.
+        fresh_for_goals = (
+            route_planning_enabled
+            and not prepared_goals
+            and start_turn == 1
+            and game.round_number == 1
+            and game.turn_phase is TurnPhase.ACTIONS
+            and not any(route.has_tradesmen() for route in game.selected_map.routes)
+            and not any(
+                office.controller is not None
+                for city in game.selected_map.cities
+                for office in city.offices
+            )
+            and all(
+                player.score == 0
+                and all(
+                    _upgrade_demonstration_track(player, ability) == 0
+                    for ability in EARNED_UPGRADE_ABILITIES
+                )
+                for player in game.players
+            )
+        )
+        adaptive_mode = "off"
+        if fresh_for_goals:
+            if not self._policy_parameters or not self.config.policy_loss_weight:
+                adaptive_mode = "fallback"
+            elif not evaluation or adaptive_goal_evaluation_mode == "teacher":
+                adaptive_mode = "teacher"
+            elif self.progress.adaptive_teacher_updates and evaluation_models_by_seat is None:
+                adaptive_mode = "learned"
+            else:
+                # An independently supplied playable model has no verified
+                # trainer teacher-update provenance; don't call it learned.
+                adaptive_mode = "fallback"
+        personal_turns = [set() for _ in game.players]
         plan_steps = []
         route_plan_metrics = {
             "route_planning_enabled": route_planning_enabled,
@@ -5196,6 +5259,13 @@ class SelfPlayTrainer:
             "route_plans_aborted": 0,
             "route_plan_interactions": 0,
             "route_plan_seconds": 0.0,
+            "adaptive_goal_mode": adaptive_mode,
+            "adaptive_goal_attempts": 0,
+            "adaptive_teacher_choices": 0,
+            "adaptive_learned_choices": 0,
+            "adaptive_goal_fallbacks": 0,
+            "adaptive_goal_seconds": 0.0,
+            "adaptive_teacher_labels": 0,
         }
 
         def abort_route_plan():
@@ -5226,11 +5296,99 @@ class SelfPlayTrainer:
                 route_planned=True,
             )
 
+        def legal_for_board(board):
+            branch_mask = training_action_mask(
+                board,
+                disable_move_action=self.config.disable_move_action,
+                move_general_stock_threshold=self.config.move_general_stock_threshold,
+                restrict_prepared_opening=bool(prepared_goals),
+                restrict_fresh_opening=restrict_fresh_opening and not evaluation,
+            )
+            if use_income_green_policy and apply_full_income_square_green_city_policy(
+                board, branch_mask
+            ):
+                # The planner never inserts free automatic green-city
+                # responses into a speculative paid-action sequence.
+                return ()
+            available = _action_index_tuple(branch_mask.nonzero(as_tuple=False).flatten())
+            if board.waiting_for_bm_swap_office or branch_mask[SWAP_OFFICE_ACTIVATION_INDEX]:
+                available = ai_swap_office_indices(board, available)
+            return available
+
+        def adaptive_goal_choice(chosen, legal, groups, q_values, logits, observer_index):
+            if (
+                adaptive_mode not in ("teacher", "learned")
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+                or len(personal_turns[observer_index]) > 10
+            ):
+                return chosen
+            route_plan_metrics["adaptive_goal_attempts"] += 1
+            started = perf_counter()
+            try:
+                candidates = adaptive_goal_candidates(game, legal, q_values.tolist())
+                ids = {item.action_index for item in candidates if item.action_index in legal}
+                candidate_groups = tuple(
+                    tuple(index for index in group if index in ids)
+                    for group in groups
+                    if any(index in ids for index in group)
+                )
+                if not candidate_groups:
+                    route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                    return chosen
+                ranked = candidates
+                if adaptive_mode == "learned":
+                    candidate_logits = semantic_group_logits(logits, candidate_groups)
+                    if not bool(torch.isfinite(candidate_logits).all().item()):
+                        route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                        return chosen
+                    selected_group = candidate_groups[int(candidate_logits.argmax().item())]
+                    selected = max(selected_group, key=lambda index: float(logits[index].item()))
+                    # Use identical proof on the learner's chosen legal action;
+                    # never use a different unranked action after a failed proof.
+                    ranked = tuple(item for item in candidates if item.action_index == selected)
+                item = select_teacher_goal(
+                    game,
+                    legal,
+                    q_values.tolist(),
+                    legal_for_board=legal_for_board,
+                    candidates=ranked,
+                )
+                selected = item.action_index if item is not None else None
+                if selected not in ids:
+                    route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                    return chosen
+                actual_group = next(group for group in groups if selected in group)
+                return ActionSelection(
+                    selected,
+                    False,
+                    0,  # A teacher or candidate policy choice, not a TopK decision.
+                    len(groups),
+                    actual_group,
+                    self._group_mean_scores(q_values, groups),
+                    adaptive_goal_source=adaptive_mode,
+                    adaptive_goal_kind=item.kind,
+                    adaptive_goal_route=item.route,
+                    adaptive_goal_candidate_groups=candidate_groups,
+                    adaptive_teacher_label=(
+                        not evaluation and adaptive_mode == "teacher" and len(candidate_groups) > 1
+                    ),
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                # The optional helper is never allowed to authorize a live action.
+                route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                return chosen
+            finally:
+                route_plan_metrics["adaptive_goal_seconds"] += perf_counter() - started
+
         def prove_route_plan(chosen, legal, groups, q_values, observer_index):
             if (
                 not route_planning_enabled
                 or chosen.used_epsilon
                 or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
                 or game.turn_phase is not TurnPhase.ACTIONS
                 or game.current_player.actions_remaining < 2
             ):
@@ -5262,28 +5420,6 @@ class SelfPlayTrainer:
                         .q_values[0]
                         .tolist()
                     )
-
-                def legal_for_board(board):
-                    branch_mask = training_action_mask(
-                        board,
-                        disable_move_action=self.config.disable_move_action,
-                        move_general_stock_threshold=self.config.move_general_stock_threshold,
-                        restrict_prepared_opening=bool(prepared_goals),
-                        restrict_fresh_opening=restrict_fresh_opening and not evaluation,
-                    )
-                    if use_income_green_policy and apply_full_income_square_green_city_policy(
-                        board, branch_mask
-                    ):
-                        # The planner never inserts free automatic green-city
-                        # responses into a speculative paid-action sequence.
-                        return ()
-                    available = _action_index_tuple(branch_mask.nonzero(as_tuple=False).flatten())
-                    if (
-                        board.waiting_for_bm_swap_office
-                        or branch_mask[SWAP_OFFICE_ACTIVATION_INDEX]
-                    ):
-                        available = ai_swap_office_indices(board, available)
-                    return available
 
                 plan = select_route_plan(
                     game,
@@ -5655,6 +5791,7 @@ class SelfPlayTrainer:
                     pointless_final_selected_type = None
                     scaffold_semantic_q_scores = None
                     if game.turn_phase is TurnPhase.ACTIONS:
+                        personal_turns[observation.observer_index].add(game.turn_number)
                         equivalent_groups = action_phase_selection_groups(
                             game,
                             legal_action_indices,
@@ -5923,6 +6060,14 @@ class SelfPlayTrainer:
                         and not prepared_forced
                         and not forced_opening
                     ):
+                        selection = adaptive_goal_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            policy_logits,
+                            observation.observer_index,
+                        )
                         selection = prove_route_plan(
                             selection,
                             legal_action_indices,
@@ -5935,6 +6080,7 @@ class SelfPlayTrainer:
                         and scripted_step is None
                         and not prepared_forced
                         and not selection.route_planned
+                        and selection.adaptive_goal_source is None
                     ):
                         record_shadow_policy_metrics(
                             shadow_policy_metrics,
@@ -5948,6 +6094,7 @@ class SelfPlayTrainer:
                         and not prepared_forced
                         and scripted_step is None
                         and not selection.route_planned
+                        and selection.adaptive_goal_source is None
                     ):
                         shadow_filter_metrics.record(
                             len(decisions),
@@ -6219,7 +6366,9 @@ class SelfPlayTrainer:
                                 movement_role,
                                 selection.used_epsilon,
                                 selection.model_rank,
-                                scripted_step is not None or selection.route_planned,
+                                scripted_step is not None
+                                or selection.route_planned
+                                or selection.adaptive_goal_source is not None,
                             )
                         )
                     movement_capacity = acting_player.book
@@ -6392,6 +6541,7 @@ class SelfPlayTrainer:
                         final_placement_pool is not None
                         and scripted_step is None
                         and not selection.route_planned
+                        and selection.adaptive_goal_source is None
                         and selection.model_rank == 1
                         and pointless_final_selected_type == "exact_restoration"
                         and pointless_final_nonpointless_action_groups
@@ -7394,6 +7544,11 @@ class SelfPlayTrainer:
                         setup_claim_forced_posts=setup_tracker.last_claim_forced,
                         route_planned=selection.route_planned,
                         route_plan_original_action=selection.route_plan_original_action,
+                        adaptive_goal_source=selection.adaptive_goal_source,
+                        adaptive_goal_kind=selection.adaptive_goal_kind,
+                        adaptive_goal_route=selection.adaptive_goal_route,
+                        adaptive_goal_candidate_groups=selection.adaptive_goal_candidate_groups,
+                        adaptive_teacher_label=selection.adaptive_teacher_label,
                         opening_placement_groups=opening_placement_groups,
                         opening_income_indices=opening_income_indices,
                         receives_terminal_credit=claim_terminal_eligible
@@ -7473,6 +7628,10 @@ class SelfPlayTrainer:
                         evaluation=evaluation,
                         reward_eligible=not (normal_move_completed and no_change_type),
                     )
+                if selection.adaptive_goal_source is not None:
+                    route_plan_metrics[f"adaptive_{selection.adaptive_goal_source}_choices"] += 1
+                    if selection.adaptive_teacher_label:
+                        route_plan_metrics["adaptive_teacher_labels"] += 1
                 if selection.route_planned:
                     route_plan_metrics["route_plan_interactions"] += 1
                     if not plan_steps:
@@ -7704,6 +7863,7 @@ class SelfPlayTrainer:
                 or decision.upgrade_demonstration
                 or decision.scripted_filler
                 or getattr(decision, "route_planned", False)
+                or getattr(decision, "adaptive_goal_source", None) is not None
             ):
                 continue  # This was not a tier-selected move.
             tier = decision.policy_tier
@@ -8079,6 +8239,14 @@ class SelfPlayTrainer:
             targets,
             self.config.policy_return_scale,
         )
+        # The explicit candidate teacher supplies its own head-only lesson.
+        # Do not simultaneously teach it the opposite return-weighted label.
+        teacher_rows = torch.as_tensor(
+            [getattr(sample, "adaptive_goal_source", None) == "teacher" for sample in batch],
+            dtype=torch.bool,
+            device=quality_signals.device,
+        )
+        quality_signals = quality_signals.masked_fill(teacher_rows, 0.0)
         policy_loss = policy_batch_losses(
             model_outputs.policy_logits,
             batch,
@@ -8408,6 +8576,67 @@ class SelfPlayTrainer:
         self.optimizer.step()
         return loss_value, True
 
+    def _optimize_adaptive_teacher(self, samples):
+        """One head-only imitation step from real completed candidate decisions."""
+        samples = tuple(samples)
+        if not samples or not self._policy_parameters or not self.config.policy_loss_weight:
+            return None
+        targets = []
+        for sample in samples:
+            groups = sample.adaptive_goal_candidate_groups
+            flat = tuple(index for group in groups for index in group)
+            if (
+                sample.adaptive_goal_source != "teacher"
+                or not sample.adaptive_teacher_label
+                or len(groups) < 2
+                or any(not group for group in groups)
+                or len(set(flat)) != len(flat)
+                or any(
+                    not 0 <= index < len(sample.legal_action_mask)
+                    or not sample.legal_action_mask[index]
+                    for index in flat
+                )
+                or sample.action_index not in flat
+                or sample.used_epsilon
+                or sample.upgrade_demonstration
+                or sample.scripted_filler
+            ):
+                raise TrainingRunError("Adaptive teacher requires a real legal candidate choice")
+            targets.append(
+                next(i for i, group in enumerate(groups) if sample.action_index in group)
+            )
+        self.optimizer.zero_grad(set_to_none=True)
+        loss_value = 0.0
+        for start in range(0, len(samples), self.config.decision_batch_size):
+            pause_training()
+            chunk = samples[start : start + self.config.decision_batch_size]
+            observations = torch.stack([sample.observation for sample in chunk]).float().to(device)
+            logits = self._model_outputs(observations).policy_logits
+            losses = [
+                -torch.log_softmax(
+                    semantic_group_logits(values, sample.adaptive_goal_candidate_groups), dim=0
+                )[target]
+                for values, sample, target in zip(
+                    logits, chunk, targets[start : start + len(chunk)], strict=True
+                )
+            ]
+            contribution = torch.stack(losses).sum() / len(samples)
+            if not bool(torch.isfinite(contribution).item()):
+                self.optimizer.zero_grad(set_to_none=True)
+                raise TrainingRunError("Cannot optimize non-finite adaptive teacher loss")
+            contribution.backward()
+            loss_value += float(contribution.detach().item())
+        if any(parameter.grad is not None for parameter in self._q_and_trunk_parameters):
+            self.optimizer.zero_grad(set_to_none=True)
+            raise TrainingRunError("Adaptive teacher gradient must remain in the policy head")
+        if loss_value == 0.0:
+            self.optimizer.zero_grad(set_to_none=True)
+            return None
+        self._clip_policy_gradients()
+        self.optimizer.step()
+        self.optimizer.zero_grad(set_to_none=True)
+        return loss_value
+
     def update_model(self, trajectories, *, curriculum_maturities=None) -> float:
         """Update from representative batches within each trajectory's configured cap."""
         trajectories = tuple(trajectories)
@@ -8494,6 +8723,8 @@ class SelfPlayTrainer:
         demonstration_target_count = demonstration_sample_count = 0
         demonstration_loss_sum = 0.0
         demonstration_learning_count = 0
+        adaptive_loss_total = 0.0
+        adaptive_sample_count = 0
         for trajectory, curriculum_maturity, (autonomous, taught) in zip(
             trajectories, curriculum_maturities, learning_splits, strict=True
         ):
@@ -8671,6 +8902,19 @@ class SelfPlayTrainer:
                 self.progress.training_updates += 1
                 if self._policy_parameters and self.config.policy_loss_weight:
                     self.progress.policy_training_updates += 1
+            lesson = tuple(
+                sample for sample in autonomous if getattr(sample, "adaptive_teacher_label", False)
+            )
+            if lesson and self.config.route_planning:
+                adaptive_loss = self._optimize_adaptive_teacher(lesson)
+                if adaptive_loss is not None:
+                    self.progress.adaptive_teacher_updates += 1
+                    self.progress.adaptive_teacher_samples += len(lesson)
+                    adaptive_loss_total += adaptive_loss * len(lesson)
+                    adaptive_sample_count += len(lesson)
+        self.progress.last_adaptive_teacher_loss = (
+            adaptive_loss_total / adaptive_sample_count if adaptive_sample_count else None
+        )
         self.last_training_sample_coverage = tuple(coverage)
         self.progress.last_upgrade_demonstration_target_decisions = demonstration_target_count
         self.progress.last_upgrade_demonstration_samples = demonstration_sample_count
@@ -9217,8 +9461,20 @@ class SelfPlayTrainer:
             config_values["tier_rosters"] = TierRosterConfig.from_serialized(serialized_rosters)
         config = TrainingConfig(**config_values)
         stored_planner = checkpoint.get("route_planning_protocol", "off")
-        if stored_planner != (ROUTE_PLANNING_PROTOCOL if config.route_planning else "off"):
-            raise ValueError("Checkpoint route-planning policy does not match its config")
+        expected_planner = ROUTE_PLANNING_PROTOCOL if config.route_planning else "off"
+        if stored_planner != expected_planner:
+            legacy_completed = (
+                stored_planner == "move-claim-v1"
+                and config.route_planning
+                and (
+                    not checkpoint.get("curriculum_state")
+                    or checkpoint["curriculum_state"].get("batch_complete") is True
+                )
+            )
+            if not legacy_completed:
+                raise ValueError(
+                    "Checkpoint route-planning policy does not match its config or completed batch"
+                )
         owner_version = validate_owner_input(checkpoint, "Training checkpoint")
         hidden_version = validate_hidden_width(checkpoint, "Training checkpoint")
         trainer = cls(

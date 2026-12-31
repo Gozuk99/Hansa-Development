@@ -337,8 +337,13 @@ def summarize_upgrade_rankings(rows):
         for ranking in json.loads(row["upgrade_demonstration_rankings"]):
             count = ranking["legal_group_count"]
             rank = ranking["model_rank"]
-            if count <= 1:
-                continue  # Choosing the only action does not demonstrate learning.
+            if (
+                count <= 1
+                or not 1 <= rank <= count
+                or ranking.get("route_planned")
+                or ranking.get("adaptive_goal_source")
+            ):
+                continue  # Only a genuine ranked lesson with alternatives measures Q preference.
             metrics = (
                 100 * (count - rank) / (count - 1),
                 100 * (rank == 1),
@@ -411,7 +416,11 @@ def dual_upgrade_summary_lines(rows):
             continue
         primary = scenario.split("upgrade_demo_", 1)[-1].split("_", 1)[0].capitalize()
         for goal in json.loads(row["upgrade_demonstration_rankings"]):
-            if not goal.get("is_goal_claim"):
+            if (
+                not goal.get("is_goal_claim")
+                or goal.get("route_planned")
+                or goal.get("adaptive_goal_source")
+            ):
                 continue
             alternate = next(
                 (

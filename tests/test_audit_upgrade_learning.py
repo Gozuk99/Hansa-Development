@@ -78,7 +78,15 @@ class UpgradeLearningAuditTests(unittest.TestCase):
         trainer = SelfPlayTrainer(model=model, config=TrainingConfig(seed=124))
         teacher = teacher_decision()
         ordinary = tiny_training_decisions(5)[1:]
-        trajectory = Mock(completed=True, decisions=(teacher, *ordinary))
+        trajectory = Mock(
+            completed=True,
+            decisions=(
+                teacher,
+                replace(teacher, route_planned=True),
+                replace(teacher, adaptive_goal_source="teacher"),
+                *ordinary,
+            ),
+        )
         initial = deepcopy(trainer.model.state_dict())
         optimizer_before = deepcopy(trainer.optimizer.state_dict())
         rng_before = trainer.rng.getstate()

@@ -1,0 +1,460 @@
+"""Bounded public route-goal proposals for adaptive early-game teaching.
+
+These scores order candidate *plans*, not neural rewards or Q targets. A setup
+proposal is not a promise of a later claim: after the paid action, reconsider
+the live board and any real opponent response.
+"""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+from math import ceil, isfinite
+
+from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
+from game.structured_actions import IncomeInteraction, PieceShape, PostInteraction, RouteInteraction
+from game.turn_state import TurnPhase
+from map_data.constants import (
+    ACTIONS_MAX_VALUES,
+    BANK_MAX_VALUES,
+    BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    CITY_KEYS_MAX_VALUES,
+    DARK_GREEN,
+    PRIVILEGE_COLORS,
+)
+
+_TRACKS = {
+    "Actions": ACTIONS_MAX_VALUES,
+    "Bank": BANK_MAX_VALUES,
+    "Book": BOOK_OF_KNOWLEDGE_MAX_VALUES,
+    "Keys": CITY_KEYS_MAX_VALUES,
+    "Privilege": PRIVILEGE_COLORS,
+}
+
+
+@dataclass(frozen=True)
+class AdaptiveGoal:
+    action_index: int
+    route: int | None
+    claim_index: int | None
+    kind: str
+    step: str
+    paid_cost: int
+    estimated_gain: float
+    estimated_saved_actions: float = 0.0
+    displacement_gift: int = 0
+    ready: bool = False
+    priority: float = 0.0
+    verification: object | None = None
+
+
+def _track_index(player, ability):
+    if ability == "Actions":
+        return player.actions_index
+    if ability == "Keys":
+        return player.keys_index
+    return _TRACKS[ability].index(getattr(player, ability.lower()))
+
+
+def _network_with_office(game, player, extra):
+    """Public office-weighted component size with one prospective office."""
+    counts = {
+        city: sum(office.controller is player for office in city.offices) + (city is extra)
+        for city in game.selected_map.cities
+    }
+    counts = {city: count for city, count in counts.items() if count}
+    best = 0
+    seen = set()
+    for city in counts:
+        if city in seen:
+            continue
+        pending = [city]
+        seen.add(city)
+        total = 0
+        while pending:
+            current = pending.pop()
+            total += counts[current]
+            for route in current.routes:
+                for neighbor in route.cities:
+                    if neighbor in counts and neighbor not in seen:
+                        seen.add(neighbor)
+                        pending.append(neighbor)
+        best = max(best, total)
+    return best
+
+
+def _controller_with_office(city, player):
+    owners = [office.controller for office in city.offices]
+    owners[owners.index(None)] = player
+    counts = Counter(owner for owner in owners if owner is not None)
+    tied = {owner for owner, count in counts.items() if count == max(counts.values())}
+    return next(owner for owner in reversed(owners) if owner in tied)
+
+
+def _regional_delta(game, player, extra_city):
+    """Britannia's public regional ladder with one prospective office."""
+    if game.map_num != 3:
+        return 0, 0
+    regions = ("Wales", "Scotland") if len(game.players) > 3 else ("Wales",)
+    totals = dict.fromkeys(game.players, 0)
+    previous = game.calculate_britannia_region_points()
+    awards = (7, 4, 2)
+    for region in regions:
+        cities = game.selected_map.regional_scoring_cities(region)
+        controlled = Counter(
+            _controller_with_office(city, player)
+            if city is extra_city
+            else city.determine_controller()
+            for city in cities
+        )
+        offices = Counter(office.controller for city in cities for office in city.offices)
+        if extra_city in cities:
+            offices[player] += 1
+        standings = sorted(
+            ((seat, controlled[seat], offices[seat]) for seat in game.players if offices[seat]),
+            key=lambda item: item[1:],
+            reverse=True,
+        )
+        i = 0
+        while i < len(standings) and i < len(awards):
+            j = i + 1
+            while j < len(standings) and standings[j][1:] == standings[i][1:]:
+                j += 1
+            points = sum(awards[i : min(j, len(awards))]) // (j - i)
+            for seat, _, _ in standings[i:j]:
+                totals[seat] += points
+            i = j
+    return (
+        totals[player] - previous[player],
+        max(
+            (previous[seat] - totals[seat] for seat in game.players if seat is not player),
+            default=0,
+        ),
+    )
+
+
+def _public_payback_horizon(game):
+    """Small planning horizon shortened by visible game-ending pressure."""
+    max_score = max(player.score for player in game.players)
+    full = sum(city.city_is_full() for city in game.selected_map.cities)
+    pool = len(game.selected_map.bonus_marker_pool)
+    score_left = max(1, 20 - max_score)
+    city_left = max(1, game.selected_map.max_full_cities - full)
+    if max_score >= 15 or city_left <= 2 or pool <= 3:
+        return 1
+    if max_score >= 10:
+        return min(4, score_left, city_left, pool)
+    return max(1, min(6, score_left, city_left, pool))
+
+
+def _office_estimates(game, player, network):
+    offices = {}
+    for city in game.selected_map.cities:
+        if not city.has_empty_office() or city.color == DARK_GREEN:
+            continue
+        old = city.determine_controller()
+        new = _controller_with_office(city, player)
+        own_control_value = 4 if game.FourPtsPerOwnedCityOwner is player else 2
+        denied_control_value = 4 if game.FourPtsPerOwnedCityOwner is old else 2
+        gain = own_control_value if new is player and old is not player else 0
+        gain += (_network_with_office(game, player, city) - network) * player.keys
+        denied = denied_control_value if old not in (None, player) and new is player else 0
+        regional, regional_denied = _regional_delta(game, player, city)
+        offices[city] = (
+            gain + denied + regional + regional_denied,
+            city.get_next_open_office_shape(),
+            city.get_next_open_office_color(),
+        )
+    return offices
+
+
+def _q(index, scores):
+    return scores[index] if scores is not None else 0.0
+
+
+def _route_goals(game, route_index, route, player, own, network, horizon, cost, office_info):
+    own_vp = sum(city.determine_controller() is player for city in route.cities)
+    opponents = Counter(
+        city.determine_controller()
+        for city in route.cities
+        if city.determine_controller() not in (None, player)
+    )
+    net_vp = own_vp - max(opponents.values(), default=0)
+    bm_count = len(player.bonus_markers) + len(player.used_bonus_markers)
+    bm_gain = (
+        game.get_bonus_marker_points(bm_count + 1) - game.get_bonus_marker_points(bm_count)
+        if route.bonus_marker
+        else 0
+    )
+    if net_vp + bm_gain > 0:
+        yield (
+            CODEC.encode(RouteInteraction(route_index, 0)),
+            net_vp + bm_gain,
+            0.0,
+            None,
+            "BM" if route.bonus_marker else "VP",
+        )
+    stock = player.general_stock_squares + player.general_stock_circles
+    circles = player.personal_supply_circles + player.general_stock_circles
+    for endpoint, city in enumerate(route.cities):
+        if city in office_info:
+            gain, shape, color = office_info[city]
+            if (
+                player.player_can_claim_office(color)
+                and (
+                    shape != "circle"
+                    or circles
+                    or any(p.owner_piece_shape == "circle" for p in own)
+                )
+                and net_vp + bm_gain + gain > 0
+            ):
+                yield (
+                    CODEC.encode(RouteInteraction(route_index, endpoint + 1)),
+                    net_vp + bm_gain + gain,
+                    0.0,
+                    shape,
+                    "Office",
+                )
+        for choice, ability in enumerate(city.upgrade_city_type):
+            if ability not in _TRACKS:
+                continue
+            track = _TRACKS[ability]
+            index = _track_index(player, ability)
+            if index >= len(track) - 1:
+                continue
+            old, new = track[index : index + 2]
+            gain = net_vp + bm_gain
+            saved = 0.0
+            if ability == "Keys":
+                gain += (new - old) * network
+            elif index + 1 == len(track) - 1:
+                gain += 7 if game.SevenPtsPerCompletedAbilityOwner is player else 4
+            if ability == "Actions":
+                # Repeated spaces (3→3, 4→4) are only bridges to actual capacity.
+                next_capacity = next((v for v in track[index + 1 :] if v > old), old)
+                steps = next((j for j, v in enumerate(track[index + 1 :], 1) if v > old), 1)
+                saved = (
+                    max(0, horizon - ceil(cost * steps / max(1, player.actions)))
+                    * (next_capacity - old)
+                    / steps
+                )
+            elif ability == "Bank":
+                saved = max(0, ceil(stock / old) - ceil(stock / new))
+            elif ability == "Book":
+                outside = sum(
+                    post.owner is player
+                    for other in game.selected_map.routes
+                    if other is not route
+                    for post in other.posts
+                )
+                saved = int(
+                    horizon > 1
+                    and outside >= new
+                    and any(
+                        sum(post.owner is None for post in other.posts) == new
+                        and all(post.owner in (None, player) for post in other.posts)
+                        and (
+                            other.bonus_marker
+                            or any(
+                                c.determine_controller() is player or c in office_info
+                                for c in other.cities
+                            )
+                        )
+                        for other in game.selected_map.routes
+                    )
+                )
+            elif ability == "Privilege":
+                unlock = [
+                    office_info[c][0]
+                    / max(1, 1 + sum(post.owner is not player for post in other.posts))
+                    for other in game.selected_map.routes
+                    for c in other.cities
+                    if c in office_info
+                    and office_info[c][2] == new
+                    and (office_info[c][1] != "circle" or circles)
+                ]
+                gain += max(unlock, default=0) if horizon > 1 else 0
+            if gain > 0 or saved > 0:
+                yield (
+                    CODEC.encode(RouteInteraction(route_index, 3 + endpoint * 2 + choice)),
+                    gain,
+                    saved,
+                    None,
+                    ability,
+                )
+
+
+def adaptive_goal_candidates(game, legal_indices, q_scores=None):
+    """Return legal first actions ranked by public payoff and setup cost.
+
+    The estimates are intentionally bounded and approximate. No candidate
+    compares or accesses opponents' private missions, hidden marker types,
+    or unseen supply order. Only a live legal step can be selected.
+    """
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.active_player != game.current_player_index
+    ):
+        return ()
+    legal = frozenset(legal_indices)
+    if q_scores is not None and not all(isfinite(q_scores[index]) for index in legal):
+        return ()
+    player = game.current_player
+    personal = player.personal_supply_squares, player.personal_supply_circles
+    general = player.general_stock_squares, player.general_stock_circles
+    network = game.calculate_largest_network(player)
+    horizon = _public_payback_horizon(game)
+    office_info = _office_estimates(game, player, network)
+    by_route = defaultdict(list)
+    incomes = []
+    for index in legal:
+        action = CODEC.decode(index)
+        if isinstance(action, IncomeInteraction):
+            incomes.append((action.merchant_count, index))
+        elif isinstance(action, PostInteraction):
+            route, post = game.post_context(action.post_slot)
+            if post.owner is not player:
+                by_route[route].append((index, action, post))
+    items = []
+    for route_index, route in enumerate(game.selected_map.routes):
+        own = [post for post in route.posts if post.owner is player]
+        missing = [post for post in route.posts if post.owner is not player]
+        blockers = [post for post in missing if post.owner is not None]
+        if (
+            sum(post.required_shape == "circle" for post in missing) > personal[1] + general[1]
+            or sum(post.required_shape == "square" for post in missing) > personal[0] + general[0]
+        ):
+            continue
+        # Displace costs one paid action plus actual pieces; count visible
+        # gift to the opponent unless it also breaks their almost-ready route.
+        stock_cost = len(missing) + sum(
+            2 if post.owner_piece_shape == "circle" else 1 for post in blockers
+        )
+        gift = sum(
+            2 if post.owner_piece_shape == "circle" else 1
+            for post in blockers
+            if sum(other.owner is post.owner for other in route.posts) < len(route.posts) - 1
+        )
+        cost = 1 + len(missing) + ceil(max(0, stock_cost - sum(personal)) / max(1, player.bank))
+        for claim, gain, saved, shape, kind in _route_goals(
+            game, route_index, route, player, own, network, horizon, cost, office_info
+        ):
+            if claim in legal:
+                items.append(
+                    AdaptiveGoal(
+                        claim, route_index, claim, kind, "claim", 1, gain, saved, ready=True
+                    )
+                )
+                continue
+            if not missing or not by_route[route]:
+                continue
+            has_circle = any(post.owner_piece_shape == "circle" for post in own)
+            choices = []
+            for index, action, post in by_route[route]:
+                piece = "circle" if action.shape is PieceShape.MERCHANT else "square"
+                if shape == "circle" and not has_circle and len(missing) == 1 and piece != "circle":
+                    continue
+                if post.required_shape and post.required_shape != piece:
+                    continue
+                preferred = "circle" if shape == "circle" and not has_circle else "square"
+                choices.append(
+                    (
+                        (post.owner is None, piece == preferred, _q(index, q_scores), -index),
+                        index,
+                    )
+                )
+            if choices:
+                first = max(choices)[1]
+                items.append(
+                    AdaptiveGoal(first, route_index, claim, kind, "setup", cost, gain, saved, gift)
+                )
+    scoring = max(
+        (
+            max(0, item.estimated_gain) / item.paid_cost
+            for item in items
+            if item.kind in ("Office", "VP", "BM", "Keys")
+        ),
+        default=0.0,
+    )
+    value = max(1.0, scoring)
+    ranked = [
+        replace(
+            item,
+            priority=(item.estimated_gain + item.estimated_saved_actions * value)
+            / (item.paid_cost + item.displacement_gift),
+        )
+        for item in items
+    ]
+    ranked = [item for item in ranked if item.priority > 0]
+    ranked.sort(
+        key=lambda item: (
+            -item.priority,
+            -int(item.ready),
+            -_q(item.action_index, q_scores),
+            item.route if item.route is not None else -1,
+            item.action_index,
+            item.claim_index,
+        )
+    )
+    if not ranked and incomes and sum(personal) <= 1 and sum(general):
+        # Full legal Income composition is determined by the caller's policy mask.
+        ranked.append(AdaptiveGoal(min(incomes)[1], None, None, "Income", "income", 1, 0.0))
+    return tuple(ranked)
+
+
+def select_teacher_goal(
+    game, legal_indices, q_scores=None, *, legal_for_board=None, verify=True, candidates=None
+):
+    """Select one goal; proof covers only the action/prefix actually present.
+
+    The caller rechecks the action against its current policy mask and reranks
+    after the paid action. A full hypothetical future turn is never executed.
+    """
+    ranked = (
+        adaptive_goal_candidates(game, legal_indices, q_scores)
+        if candidates is None
+        else tuple(candidates)
+    )
+    if not ranked:
+        return None
+    best = ranked[0]
+    if best.action_index not in legal_indices:
+        return None
+    if not verify or best.route is None:
+        return best
+    # Lazy import keeps the pure public ranking independent of clone proof.
+    from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
+
+    budget = CandidateBudget(max_clones=8, max_steps=25, max_nodes=128)
+    proofs = generate_route_candidates(
+        game,
+        requested_routes=(best.route,),
+        requested_claim=best.claim_index,
+        preferred_action=best.action_index,
+        q_scores=q_scores,
+        legal_for_board=legal_for_board,
+        budget=budget,
+        max_routes=1,
+    )
+    relevant = [
+        proof
+        for proof in proofs
+        if proof.action == best.action_index
+        and proof.status
+        not in (
+            "terminal-unproven-win",
+            "contingent-private-end",
+        )
+    ]
+    # A legal immediate claim that ends the game is only taught if the
+    # observer-safe outcome certifies a win; never imply that a private end is won.
+    if relevant:
+        proof = min(
+            relevant,
+            key=lambda p: (
+                p.status != "certified",
+                p.paid_cost,
+                p.remaining,
+            ),
+        )
+        return replace(best, verification=proof)
+    return None

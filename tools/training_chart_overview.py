@@ -183,7 +183,11 @@ def record_overview(records, row, interpreted, completed, turn_count):
             entry["losses"].append(loss)
         if "upgrade_demo_" in interpreted.scenario:
             for rank in _list(row.get("upgrade_demonstration_rankings")):
-                if not isinstance(rank, dict):
+                if (
+                    not isinstance(rank, dict)
+                    or rank.get("route_planned")
+                    or rank.get("adaptive_goal_source")
+                ):
                     continue
                 legal = _number(rank.get("legal_group_count"))
                 position = _number(rank.get("model_rank"))

@@ -209,7 +209,11 @@ def prepared_opening_choice_records(goals, decisions):
     by_actor = {goal.actor: goal for goal in goals}
     records = []
     for decision in decisions:
-        if not getattr(decision, "prepared_opening_first_choice", False):
+        if (
+            not getattr(decision, "prepared_opening_first_choice", False)
+            or getattr(decision, "route_planned", False)
+            or getattr(decision, "adaptive_goal_source", None)
+        ):
             continue
         goal = by_actor[decision.acting_player_index]
         selected = DEFAULT_ACTION_CODEC.decode(decision.action_index)

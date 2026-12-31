@@ -8,7 +8,22 @@ from typing import Mapping
 
 EARNED_UPGRADE_ABILITIES = ("actions", "bank", "book", "privilege", "keys")
 
-ROUTE_PLANNING_PROTOCOL = "move-claim-v1"
+LEGACY_ROUTE_PLANNING_PROTOCOL = "move-claim-v1"
+ADAPTIVE_GOAL_PROTOCOL = "adaptive-goal-policy-v1"
+ROUTE_PLANNING_PROTOCOL = f"{LEGACY_ROUTE_PLANNING_PROTOCOL}+{ADAPTIVE_GOAL_PROTOCOL}"
+ADAPTIVE_GOAL_MODES = frozenset(("teacher", "learned", "fallback", "off"))
+ADAPTIVE_GOAL_COUNT_FIELDS = (
+    "adaptive_goal_attempts",
+    "adaptive_teacher_choices",
+    "adaptive_learned_choices",
+    "adaptive_goal_fallbacks",
+    "adaptive_teacher_labels",
+)
+ADAPTIVE_GOAL_PROGRESS_FIELDS = (
+    "adaptive_teacher_updates",
+    "adaptive_teacher_samples",
+    "last_adaptive_teacher_loss",
+)
 ROUTE_PLAN_COUNT_FIELDS = (
     "route_plan_attempts",
     "route_plans_committed",

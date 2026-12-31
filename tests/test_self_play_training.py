@@ -8126,11 +8126,43 @@ class SelfPlayTrainingTests(unittest.TestCase):
             checkpoint = Path(directory) / "planning.pth"
             trainer.save_checkpoint(checkpoint, (STATE,))
             payload = torch.load(checkpoint, weights_only=True)
-            self.assertEqual(payload["route_planning_protocol"], "move-claim-v1")
+            self.assertEqual(
+                payload["route_planning_protocol"], "move-claim-v1+adaptive-goal-policy-v1"
+            )
             self.assertTrue(payload["training_config"]["route_planning"])
             restored = SelfPlayTrainer.from_checkpoint(checkpoint)
             self.assertTrue(restored.config.route_planning)
             self.assertEqual(restored.rng.getstate(), trainer.rng.getstate())
+            # A previously completed original-planner checkpoint can adopt the
+            # added candidate teacher with its existing weights and Adam intact.
+            # A partial batch cannot silently change its action policy.
+            payload["route_planning_protocol"] = "move-claim-v1"
+            payload["curriculum_state"] = {"batch_complete": True}
+            for name in (
+                "adaptive_teacher_updates",
+                "adaptive_teacher_samples",
+                "last_adaptive_teacher_loss",
+            ):
+                payload["training_progress"].pop(name)
+            torch.save(payload, checkpoint)
+            migrated = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(migrated.progress.adaptive_teacher_updates, 0)
+            self.assertEqual(migrated.progress.adaptive_teacher_samples, 0)
+            self.assertIsNone(migrated.progress.last_adaptive_teacher_loss)
+            self.assertEqual(migrated.rng.getstate(), trainer.rng.getstate())
+            self.assertTrue(
+                all(
+                    torch.equal(a, b)
+                    for a, b in zip(
+                        migrated.model.parameters(), trainer.model.parameters(), strict=True
+                    )
+                )
+            )
+            self.assertEqual(migrated.optimizer.state_dict(), trainer.optimizer.state_dict())
+            payload["curriculum_state"] = {"batch_complete": False}
+            torch.save(payload, checkpoint)
+            with self.assertRaisesRegex(ValueError, "completed batch"):
+                SelfPlayTrainer.from_checkpoint(checkpoint)
             payload["route_planning_protocol"] = "off"
             torch.save(payload, checkpoint)
             with self.assertRaisesRegex(ValueError, "route-planning policy"):

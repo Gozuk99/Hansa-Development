@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from ai.current_model import WIDE_RESULTS_PATH, verify_default_results  # noqa: E402
 from training.results_schema import (  # noqa: E402
+    ADAPTIVE_GOAL_PROTOCOL,
     EARNED_UPGRADE_ABILITIES,
     interpret_results_row,
     maturity_from_stage_name,
@@ -861,6 +862,11 @@ def _representation(row):
     planner_protocol = str(row.get("route_planning_protocol") or "").strip()
     if planner_protocol and planner_protocol != "off":
         representation += f":route-planning-{planner_protocol}"
+        if ADAPTIVE_GOAL_PROTOCOL in planner_protocol.split("+"):
+            # Teacher-assisted behavior is not comparable to learned-only
+            # evaluation or a fallback without a trained adaptive head.
+            mode = str(row.get("adaptive_goal_mode") or "").strip() or "unknown"
+            representation += f":adaptive-goal-{mode}"
     return representation
 
 
@@ -1809,12 +1815,22 @@ def _representation_scope(counts, row_count=0, source_path=""):
         if scope["mixed"]
         else selected or "No recorded representation"
     )
+    assisted_tiers = (
+        '<p class="hint">Tier outcomes include planner or adaptive-policy assistance; '
+        "they are not pure Q-only tier results.</p>"
+        if any(
+            ":route-planning-" in key
+            for key in (inventory if scope["mixed"] else (selected or "",))
+        )
+        else ""
+    )
     return (
         f"<p><strong>{html.escape(label)}</strong> · {scope['selected_rows']:,} selected records.</p>"
+        f"{assisted_tiers}"
         '<details class="scope-details"><summary>Model and results history</summary>'
         f"<p>{row_count:,} total CSV records: {html.escape(str(source_path))}</p>"
         f"<p><strong>Representation:</strong> {html.escape(technical)}. "
-        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised) : route planning (if enabled).</p>"
+        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised) : route planning (if enabled) : adaptive goal mode (if applicable).</p>"
         f'<p class="hint">Available history:<br>{cohorts}. '
         "Use --representation KEY to view one cohort, or --representation all for mixed history.</p></details>"
     )
