@@ -244,6 +244,15 @@ CSV_FIELDS = (
     "upgrade_demonstration_loss",
     "upgrade_demonstration_rankings",
     "earned_upgrades_by_seat",
+    "earned_east_west_awards",
+    "earned_east_west_awards_by_seat",
+    "optional_goal_stats",
+    "earned_prestige_points",
+    "earned_action_tiles",
+    "mission_points_change",
+    "observed_full_player_turns",
+    "longest_claimless_player_turn_streak",
+    "longest_all_move_player_turn_streak",
     "prepared_opening_choices",
     "move_action_count",
     "spent_action_count",
@@ -1542,6 +1551,52 @@ class CurriculumRunner:
                 and getattr(trajectory, "earned_upgrades_by_seat", None) is not None
                 else None
             ),
+            "earned_east_west_awards": (
+                sum(trajectory.earned_east_west_awards_by_seat)
+                if trajectory.completed
+                and getattr(trajectory, "earned_east_west_awards_by_seat", None) is not None
+                else None
+            ),
+            "earned_east_west_awards_by_seat": (
+                json.dumps(trajectory.earned_east_west_awards_by_seat, separators=(",", ":"))
+                if trajectory.completed
+                and getattr(trajectory, "earned_east_west_awards_by_seat", None) is not None
+                else None
+            ),
+            "optional_goal_stats": json.dumps(trajectory.optional_goal_stats, separators=(",", ":"))
+            if trajectory.completed and getattr(trajectory, "optional_goal_stats", None) is not None
+            else None,
+            "earned_prestige_points": sum(trajectory.optional_goal_stats["prestige_points_by_seat"])
+            if trajectory.completed and getattr(trajectory, "optional_goal_stats", None) is not None
+            else None,
+            "earned_action_tiles": sum(
+                types.count("+1Action") for types in trajectory.optional_goal_stats["tiles_by_seat"]
+            )
+            if trajectory.completed and getattr(trajectory, "optional_goal_stats", None) is not None
+            else None,
+            "mission_points_change": sum(
+                trajectory.optional_goal_stats["mission_points_change_by_seat"]
+            )
+            if trajectory.completed
+            and getattr(trajectory, "optional_goal_stats", None) is not None
+            and all(
+                value is not None
+                for value in trajectory.optional_goal_stats["mission_points_change_by_seat"]
+            )
+            else None,
+            "observed_full_player_turns": getattr(trajectory, "observed_full_player_turns", None)
+            if trajectory.completed
+            else None,
+            "longest_claimless_player_turn_streak": getattr(
+                trajectory, "longest_claimless_player_turn_streak", None
+            )
+            if trajectory.completed
+            else None,
+            "longest_all_move_player_turn_streak": getattr(
+                trajectory, "longest_all_move_player_turn_streak", None
+            )
+            if trajectory.completed
+            else None,
             "prepared_opening_choices": prepared_choices,
             "move_action_count": move_action_count,
             "spent_action_count": spent_action_count,

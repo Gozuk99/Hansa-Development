@@ -13,6 +13,7 @@ from math import isfinite
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
 from game.action_groups import post_contexts_by_slot
+from game.action_schema import PRESTIGE_VALUES, ROUTE_OUTCOME_SLOT_START, special_prestige_endpoint
 from game.invariants import validate_game
 from game.route_planning import (
     RoutePlanStep,
@@ -144,6 +145,17 @@ def _goals(game, route_slot, requested_ability):
     route = game.selected_map.routes[route_slot]
     player = game.current_player
     goals = []
+    if requested_ability is None and special_prestige_endpoint(route) is not None:
+        prestige = game.selected_map.specialprestigepoints
+        for slot, value in enumerate(PRESTIGE_VALUES):
+            if prestige.can_claim_prestige(player, value):
+                goals.append(
+                    RouteGoal(
+                        route_slot,
+                        CODEC.encode(RouteInteraction(route_slot, ROUTE_OUTCOME_SLOT_START + slot)),
+                        "Prestige",
+                    )
+                )
     for endpoint, city in enumerate(route.cities):
         for choice, ability in enumerate(city.upgrade_city_type):
             if (
@@ -204,7 +216,7 @@ def _route_actions(game, route_slot, legal, q_scores=None):
     return sorted(candidates, key=order)
 
 
-def _move_prefix(game, route_slot, legal, q_scores, budget):
+def _move_prefix(game, route_slot, legal, q_scores, budget, *, allow_partial=False):
     """Assign full normal Move capacity to actual legal route holes."""
     player = game.current_player
     contexts = post_contexts_by_slot(game)
@@ -242,7 +254,11 @@ def _move_prefix(game, route_slot, legal, q_scores, budget):
             continue
         donors.append((slot, post.owner_piece_shape, post.region))
     capacity = min(player.book, len(movable))
-    if capacity < 2 or len(holes) < capacity or len(donors) < capacity:
+    if allow_partial:
+        capacity = min(capacity, len(holes), len(donors))
+        if capacity < 1:
+            return None
+    elif capacity < 2 or len(holes) < capacity or len(donors) < capacity:
         return None
     donors.sort(
         key=lambda donor: (
@@ -323,6 +339,7 @@ def generate_route_candidates(
     preferred_action=None,
     budget=None,
     max_routes=MAX_ROUTES,
+    split_move=False,
 ):
     """Return only legal prefixes, labeling complete engine receipts separately.
 
@@ -343,6 +360,7 @@ def generate_route_candidates(
             preferred_action,
             budget,
             max_routes,
+            split_move,
         )
     except (
         AssertionError,
@@ -368,6 +386,7 @@ def _generate_candidates(
     preferred_first_action,
     budget,
     max_routes,
+    split_move,
 ):
     if (
         game.game_end
@@ -495,7 +514,13 @@ def _generate_candidates(
                 else "displace"
             )
             branches.append((method, (selected,)))
-        move = _move_prefix(game, route_slot, lambda _: permitted, q_scores, budget)
+        move = _move_prefix(
+            game, route_slot, lambda _: permitted, q_scores, budget, allow_partial=split_move
+        )
+        if split_move and move:
+            from game.split_move_planning import extend_move_prefix
+
+            move = extend_move_prefix(game, route_slot, permitted, move)
         if move:
             branches.append(("move", move))
         if (not actions and not move) or (

@@ -77,6 +77,22 @@ def save_evaluation_record(directory, start, trajectory, row):
             trajectory, "green_city_tribute_rules_version", 0
         ),
     }
+    earned_east_west = getattr(trajectory, "earned_east_west_awards_by_seat", None)
+    if earned_east_west is not None and getattr(trajectory, "completed", True):
+        record["earned_east_west_awards"] = sum(earned_east_west)
+        record["earned_east_west_awards_by_seat"] = earned_east_west
+    if getattr(trajectory, "completed", True):
+        optional = getattr(trajectory, "optional_goal_stats", None)
+        if optional is not None:
+            record["optional_goal_stats"] = optional
+        for field in (
+            "observed_full_player_turns",
+            "longest_claimless_player_turn_streak",
+            "longest_all_move_player_turn_streak",
+        ):
+            value = getattr(trajectory, field, None)
+            if value is not None:
+                record[field] = value
     # The trace is replayed exactly, independent of whichever policy selected it.
     # Add the opt-in policy provenance only to new planner-enabled records.
     if row.get("route_planning_enabled") is True:

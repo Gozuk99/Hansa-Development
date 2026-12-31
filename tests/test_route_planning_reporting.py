@@ -156,7 +156,7 @@ class RoutePlanningReportingTests(unittest.TestCase):
                     not previous,
                 )
 
-    def test_planner_csv_metrics_preserve_legacy_identity_and_split_policy_cohorts(self):
+    def test_planner_csv_metrics_preserve_legacy_identity_and_filter_policy_modes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "results.csv"
@@ -270,7 +270,7 @@ class RoutePlanningReportingTests(unittest.TestCase):
                 self.assertNotEqual(_representation(row), _representation(old_planner))
                 rows.append(row)
             teacher, learned, fallback, planner_only = rows
-            self.assertEqual(len({_representation(row) for row in rows}), 4)
+            self.assertEqual(len({_representation(row) for row in rows}), 1)
 
             no_plan = fixtures.completed_trajectory()
             no_plan.route_planning_enabled = True
@@ -297,16 +297,22 @@ class RoutePlanningReportingTests(unittest.TestCase):
             self.assertEqual(_representation(migrated), _representation(baseline))
             self.assertEqual(old["adaptive_goal_mode"], "")
             self.assertEqual(_representation(old), _representation(old_planner))
-            self.assertNotEqual(_representation(train), _representation(evaluation))
+            self.assertEqual(_representation(train), _representation(evaluation))
             self.assertEqual(_representation(fallback_row), _representation(fallback))
             self.assertEqual(_representation(off_row), _representation(planner_only))
             row_count, series, counts = read_results(path, 100)
             self.assertIn(
                 "not pure Q-only tier results", build_dashboard(row_count, series, counts, path)
             )
-            self.assertEqual(counts["representation"]["selected_rows"], 2)
-            self.assertEqual(len(counts["representation"]["inventory"]), 6)
-            for row in (learned, fallback, planner_only, old_planner, baseline):
+            self.assertEqual(counts["representation"]["selected_rows"], 5)
+            self.assertEqual(len(counts["representation"]["inventory"]), 3)
+            for row in (learned, fallback, planner_only):
+                legacy_mode_key = (
+                    _representation(row) + ":adaptive-goal-" + row["adaptive_goal_mode"]
+                )
+                _, _, selected = read_results(path, 100, representation=legacy_mode_key)
+                self.assertEqual(selected["representation"]["selected_rows"], 1)
+            for row in (old_planner, baseline):
                 _, _, selected = read_results(path, 100, representation=_representation(row))
                 self.assertEqual(selected["representation"]["selected_rows"], 1)
 

@@ -20,7 +20,6 @@ if str(ROOT) not in sys.path:
 
 from ai.current_model import WIDE_RESULTS_PATH, verify_default_results  # noqa: E402
 from training.results_schema import (  # noqa: E402
-    ADAPTIVE_GOAL_PROTOCOL,
     EARNED_UPGRADE_ABILITIES,
     interpret_results_row,
     maturity_from_stage_name,
@@ -862,11 +861,8 @@ def _representation(row):
     planner_protocol = str(row.get("route_planning_protocol") or "").strip()
     if planner_protocol and planner_protocol != "off":
         representation += f":route-planning-{planner_protocol}"
-        if ADAPTIVE_GOAL_PROTOCOL in planner_protocol.split("+"):
-            # Teacher-assisted behavior is not comparable to learned-only
-            # evaluation or a fallback without a trained adaptive head.
-            mode = str(row.get("adaptive_goal_mode") or "").strip() or "unknown"
-            representation += f":adaptive-goal-{mode}"
+        # Mode is a per-game exposure, not a model representation. The
+        # dashboard separately filters source (training/evaluation) and mode.
     return representation
 
 
@@ -949,6 +945,9 @@ def _record_tier_stats(counts, player_count, assigned_tiers, winner_tiers, final
 def read_results(path: Path, max_points: int, representation="latest"):
     latest_representation, inventory = _representations(path)
     selected = latest_representation if representation == "latest" else representation
+    mode_filter = None
+    if selected and ":adaptive-goal-" in selected:
+        selected, mode_filter = selected.rsplit(":adaptive-goal-", 1)
     if selected not in (None, "all") and selected not in inventory:
         raise ValueError(f"Unknown representation {selected!r}; available: {', '.join(inventory)}")
     selected_rows = 0
@@ -1023,6 +1022,11 @@ def read_results(path: Path, max_points: int, representation="latest"):
             if run_type == "training" and completed:
                 training_game_number += 1
             if selected not in (None, "all") and _representation(row) != selected:
+                continue
+            if (
+                mode_filter
+                and (str(row.get("adaptive_goal_mode") or "").strip() or "unknown") != mode_filter
+            ):
                 continue
             selected_rows += 1
             counts["run"][interpreted.run] += 1
@@ -1830,7 +1834,7 @@ def _representation_scope(counts, row_count=0, source_path=""):
         '<details class="scope-details"><summary>Model and results history</summary>'
         f"<p>{row_count:,} total CSV records: {html.escape(str(source_path))}</p>"
         f"<p><strong>Representation:</strong> {html.escape(technical)}. "
-        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised) : route planning (if enabled) : adaptive goal mode (if applicable).</p>"
+        "Key: layout : owner input : canonical posts : action-selection protocol : wide (if used) : reward attribution (if revised) : route planning (if enabled).</p>"
         f'<p class="hint">Available history:<br>{cohorts}. '
         "Use --representation KEY to view one cohort, or --representation all for mixed history.</p></details>"
     )

@@ -101,7 +101,6 @@ from game.strategic_coach import (
     exchange_response,
     grant_plan,
     recovery_plan,
-    reserve as strategic_reserve,
     stock as strategic_stock,
     strategic_goal_candidates as adaptive_goal_candidates,
 )
@@ -137,6 +136,8 @@ from training.development_rewards import (
     remaining_development_fraction,
 )
 from training.closed_place_cycle import ClosedPlaceCycle
+from training.turn_run_metrics import TurnRunMetrics
+from training.optional_goal_metrics import optional_goal_snapshot, optional_goal_delta
 from training.move_claim_efficiency import (
     observe_direct_places,
     prove_equal_place_transfer,
@@ -158,6 +159,7 @@ from training.results_schema import (
     ROUTE_PLANNING_PROTOCOL,
     PREVIOUS_ROUTE_PLANNING_PROTOCOL,
     STRATEGIC_COACH_V2_PROTOCOL,
+    PROMO_COACH_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -732,6 +734,11 @@ class CompletedTrajectory:
     green_city_tribute_rules_version: int = 0
     use_emperors_favour: bool | None = None
     earned_upgrades_by_seat: tuple[tuple[int, ...], ...] | None = None
+    earned_east_west_awards_by_seat: tuple[int, ...] | None = None
+    optional_goal_stats: dict | None = None
+    observed_full_player_turns: int | None = None
+    longest_claimless_player_turn_streak: int | None = None
+    longest_all_move_player_turn_streak: int | None = None
     linked_setup_claim_count: int = 0
     linked_setup_credit_total: float = 0.0
     route_planning_enabled: bool = False
@@ -4813,6 +4820,9 @@ class SelfPlayTrainer:
         green_city_tribute_rules_version=0,
         use_emperors_favour=None,
         earned_upgrades_by_seat=None,
+        earned_east_west_awards_by_seat=None,
+        optional_goal_stats=None,
+        turn_run_summary=None,
         route_plan_metrics=None,
     ):
         movement_metrics = movement_metrics or MovementBehaviorMetrics()
@@ -4947,6 +4957,17 @@ class SelfPlayTrainer:
             green_city_tribute_rules_version=green_city_tribute_rules_version,
             use_emperors_favour=use_emperors_favour,
             earned_upgrades_by_seat=earned_upgrades_by_seat if completed else None,
+            earned_east_west_awards_by_seat=earned_east_west_awards_by_seat if completed else None,
+            optional_goal_stats=optional_goal_stats if completed else None,
+            observed_full_player_turns=turn_run_summary[0]
+            if completed and turn_run_summary is not None
+            else None,
+            longest_claimless_player_turn_streak=turn_run_summary[1]
+            if completed and turn_run_summary is not None
+            else None,
+            longest_all_move_player_turn_streak=turn_run_summary[2]
+            if completed and turn_run_summary is not None
+            else None,
             linked_setup_claim_count=linked_claim_count,
             linked_setup_credit_total=sum(linked_amounts.values()),
             **(route_plan_metrics or {}),
@@ -5352,6 +5373,16 @@ class SelfPlayTrainer:
                 elif game.waiting_for_bm_exchange_bm and game.exchange_target_player is not None:
                     index = exchange_response(game, legal, q_values.tolist())
                     kind = "Exchange"
+                elif (
+                    game.turn_phase is TurnPhase.BUY_TILE_PAYMENT and game.tile_to_buy == "+1Action"
+                ):
+                    from game.adaptive_goals import _public_payback_horizon
+                    from game.tile_planning import choose_action_tile_payment
+
+                    index = choose_action_tile_payment(
+                        game, legal, q_values.tolist(), _public_payback_horizon(game)
+                    )
+                    kind = "ActionTilePayment"
                 else:
                     return chosen
                 group = next((g for g in groups if index in g), None)
@@ -5370,6 +5401,42 @@ class SelfPlayTrainer:
             except (ValueError, RuntimeError, GameInvariantError):
                 return chosen
 
+        def east_west_plan_choice(chosen, legal, groups, q_values, observer_index):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            from game.east_west_planning import ready_east_west_plan
+
+            started = perf_counter()
+            try:
+                steps = ready_east_west_plan(game, legal, legal_for_board)
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plan_attempts"] += 1
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
         def strategic_plan_choice(
             chosen, legal, groups, q_values, observer_index, *, recovery=False
         ):
@@ -5384,7 +5451,13 @@ class SelfPlayTrainer:
                 return chosen
             actor = game.current_player
             if recovery:
-                if strategic_stock(actor) + strategic_reserve(actor) or actor.actions_remaining < 2:
+                if strategic_stock(actor) or actor.actions_remaining < 2:
+                    return chosen
+                action = _ACTIONS_BY_INDEX[chosen.action_index]
+                if not isinstance(action, IncomeInteraction) and not (
+                    isinstance(action, PostInteraction)
+                    and game.post_context(action.post_slot)[1].owner is actor
+                ):
                     return chosen
             elif (
                 not fresh_for_goals
@@ -5435,13 +5508,78 @@ class SelfPlayTrainer:
                 or chosen.route_planned
                 or game.turn_phase is not TurnPhase.ACTIONS
                 or game.current_player_index != observer_index
-                or len(personal_turns[observer_index]) > 10
             ):
                 return chosen
+            late_goal = len(personal_turns[observer_index]) > 10
+            if late_goal:
+                from game.east_west_planning import selective_office_bonus
+                from game.adaptive_goals import _public_payback_horizon, own_mission_gain
+
+                progress = selective_office_bonus(
+                    game, game.current_player, game.selected_map.cities, _public_payback_horizon
+                )
+                from game.tile_planning import ACTION_TILE
+
+                immediate_prestige = any(
+                    isinstance(_ACTIONS_BY_INDEX[index], RouteInteraction)
+                    and _ACTIONS_BY_INDEX[index].interaction_slot >= 3
+                    and any(
+                        "SpecialPrestigePoints" in city.upgrade_city_type
+                        for city in game.selected_map.routes[
+                            _ACTIONS_BY_INDEX[index].route_slot
+                        ].cities
+                    )
+                    for index in legal
+                )
+                immediate_mission = False
+                if game.use_mission_cards:
+                    immediate_mission = any(
+                        isinstance(_ACTIONS_BY_INDEX[index], RouteInteraction)
+                        and _ACTIONS_BY_INDEX[index].interaction_slot in (1, 2)
+                        and own_mission_gain(
+                            game,
+                            game.current_player,
+                            game.selected_map.routes[_ACTIONS_BY_INDEX[index].route_slot].cities[
+                                _ACTIONS_BY_INDEX[index].interaction_slot - 1
+                            ],
+                        )
+                        >= 5
+                        for index in legal
+                    )
+                if (
+                    not progress
+                    and ACTION_TILE not in legal
+                    and not immediate_prestige
+                    and not immediate_mission
+                ):
+                    return chosen
             route_plan_metrics["adaptive_goal_attempts"] += 1
             started = perf_counter()
             try:
                 candidates = adaptive_goal_candidates(game, legal, q_values.tolist())
+                if late_goal:
+                    if not candidates:
+                        route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                        return chosen
+                    top = candidates[0]
+                    late_relevant = top.kind == "ActionTile" or (
+                        top.kind == "Prestige" and top.ready
+                    )
+                    if top.kind == "Office" and top.claim_index is not None:
+                        action = _ACTIONS_BY_INDEX[top.claim_index]
+                        if isinstance(action, RouteInteraction) and action.interaction_slot in (
+                            1,
+                            2,
+                        ):
+                            city = game.selected_map.routes[action.route_slot].cities[
+                                action.interaction_slot - 1
+                            ]
+                            late_relevant = progress.get(city, 0) > 0.1 or (
+                                top.ready and own_mission_gain(game, game.current_player, city) >= 5
+                            )
+                    if not late_relevant:
+                        route_plan_metrics["adaptive_goal_fallbacks"] += 1
+                        return chosen
                 ids = {item.action_index for item in candidates if item.action_index in legal}
                 candidate_groups = tuple(
                     tuple(index for index in group if index in ids)
@@ -5604,11 +5742,20 @@ class SelfPlayTrainer:
         )
         action_trace = []
         earned_upgrades = [[0] * len(EARNED_UPGRADE_ABILITIES) for _ in game.players]
+        starting_optional_goals = optional_goal_snapshot(game)
+        starting_east_west_awardees = frozenset(
+            p.order for p in game.players_who_completed_east_west
+        )
         game_end_trigger_player = None
         pending_disruption = None
         rewarded_defensive_routes = set()
         tracked_turn = game.turn_number
         tracked_turn_player = game.current_player
+        turn_runs = TurnRunMetrics(
+            eligible=game.turn_phase is TurnPhase.ACTIONS
+            and game.active_player == game.current_player_index
+            and not game.current_player.paid_actions_spent_this_turn
+        )
         extra_action_credit = ExtraActionCredit(tracked_turn_player.actions_remaining)
         movement_metrics = MovementBehaviorMetrics()
         pointless_move_audit_enabled = self.config.pointless_move_attribution_audit_enabled
@@ -5701,6 +5848,7 @@ class SelfPlayTrainer:
                     break
                 pause_training()
                 if game.turn_number != tracked_turn:
+                    turn_runs.handoff()
                     finalize_all_move_turn(
                         decisions,
                         movement_metrics,
@@ -6175,6 +6323,13 @@ class SelfPlayTrainer:
                     ):
                         selection = strategic_response_choice(
                             selection, legal_action_indices, semantic_action_groups, scores
+                        )
+                        selection = east_west_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
                         )
                         selection = strategic_plan_choice(
                             selection,
@@ -7219,6 +7374,10 @@ class SelfPlayTrainer:
                 if move_blocks_next_player:
                     move_blocking_posts[move_placement_post] = len(decisions)
                 if action_was_spent:
+                    turn_runs.record(
+                        move=normal_move_completed or unknown_move_completed,
+                        claim=_is_paid_route_claim(action, action_phase),
+                    )
                     movement_metrics.spent_action_count += 1
                     # Count the paid action, not an inferred full-Move classification.
                     movement_metrics.move_action_count += int(unknown_move_completed)
@@ -7963,6 +8122,15 @@ class SelfPlayTrainer:
             green_city_tribute_rules_version=game.green_city_tribute_rules_version,
             use_emperors_favour=game.use_emperors_favour,
             earned_upgrades_by_seat=tuple(tuple(counts) for counts in earned_upgrades),
+            earned_east_west_awards_by_seat=tuple(
+                int(
+                    player in game.players_who_completed_east_west
+                    and player.order not in starting_east_west_awardees
+                )
+                for player in game.players
+            ),
+            turn_run_summary=turn_runs.summary(),
+            optional_goal_stats=optional_goal_delta(starting_optional_goals, game),
             route_plan_metrics=route_plan_metrics,
         )
 
@@ -9602,6 +9770,7 @@ class SelfPlayTrainer:
                     LEGACY_ROUTE_PLANNING_PROTOCOL,
                     PREVIOUS_ROUTE_PLANNING_PROTOCOL,
                     STRATEGIC_COACH_V2_PROTOCOL,
+                    PROMO_COACH_PROTOCOL,
                 )
                 and config.route_planning
                 and (
