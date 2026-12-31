@@ -3,6 +3,7 @@
 import csv
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 from tests import test_curriculum_training as fixtures
 from tools import run_curriculum_training as cli
 from tools.chart_training_results import _representation, build_dashboard, read_results
-from training.curriculum import CurriculumConfig, StateDescriptor
+from training.curriculum import CurriculumConfig, StateDescriptor, _route_plan_summary
 from training.evaluation_records import load_evaluation_record, save_evaluation_record
 from training.results_schema import (
     ADAPTIVE_GOAL_COUNT_FIELDS,
@@ -24,6 +25,37 @@ from training.self_play import TrainingConfig
 
 
 class RoutePlanningReportingTests(unittest.TestCase):
+    def test_summary_omits_redundant_goal_counters(self):
+        t = SimpleNamespace(
+            route_planning_enabled=True,
+            route_plans_committed=11,
+            route_plans_converted=11,
+            route_plans_aborted=0,
+            route_plan_attempts=61,
+            route_plan_interactions=66,
+            route_plan_seconds=1.50,
+            adaptive_goal_mode="teacher",
+            adaptive_goal_attempts=90,
+            adaptive_teacher_choices=80,
+            adaptive_learned_choices=0,
+            adaptive_goal_fallbacks=10,
+            adaptive_teacher_labels=70,
+            adaptive_goal_seconds=1.20,
+        )
+        summary = _route_plan_summary(t)
+        self.assertIn("plans 11/61 completed, 0 aborted", summary)
+        self.assertIn("goals (teacher): 80/90 selected, 10 fallbacks, 70 labels", summary)
+        self.assertNotIn("committed,", summary)
+        self.assertNotIn("learned choices", summary)
+        t.adaptive_goal_mode = "learned"
+        t.adaptive_teacher_choices, t.adaptive_learned_choices = 0, 80
+        t.adaptive_teacher_labels = 0
+        t.route_plans_converted, t.route_plans_aborted = 10, 1
+        summary = _route_plan_summary(t)
+        self.assertIn("plans 11/61 committed, 10 completed, 1 aborted", summary)
+        self.assertIn("goals (learned): 80/90 selected, 10 fallbacks", summary)
+        self.assertNotIn("labels", summary)
+
     def test_cli_has_explicit_opt_in_and_explicit_disable(self):
         self.assertFalse(TrainingConfig().route_planning)
         self.assertIsNone(cli.parse_args([]).route_planning)

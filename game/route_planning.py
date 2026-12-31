@@ -111,8 +111,13 @@ def _known_standard_supply(game):
 
 def _observer_knowledge(game, actor):
     """Reconstruct only the public-consistent marker multiset, not its actual order."""
+    standard = _known_standard_supply(game)
+    configuration = getattr(game, "configuration", None)
+    alternate = getattr(game, "route_planning_standard_supply", None) is False or bool(
+        getattr(configuration, "use_promo_markers", False)
+    )
     if (
-        not _known_standard_supply(game)
+        not (standard or alternate)
         or game.pending_bonus_markers
         or game.replace_bonus_marker
         or game.pending_exchange_marker is not None
@@ -121,7 +126,19 @@ def _observer_knowledge(game, actor):
     ):
         return None
     board = game.selected_map
-    available = Counter(board.STANDARD_BONUS_MARKER_SUPPLY)
+    manual = bool(
+        not standard
+        and getattr(configuration, "use_promo_markers", False)
+        and getattr(configuration, "promo_marker_mode", None) == "manual"
+    )
+    if manual:
+        # The selected supply is public; discard its ordering completely.
+        available = Counter(configuration.promo_markers)
+    else:
+        available = Counter(board.STANDARD_BONUS_MARKER_SUPPLY)
+        if not standard:
+            # For unknown custom/random mixes, only public upper bounds.
+            available.update(board.PROMO_BONUS_MARKERS)
     available.update(STARTING_BONUS_MARKER_TYPES)
     available.subtract(marker.type for player in game.players for marker in player.bonus_markers)
     available.subtract(marker.type for marker in game.players[actor].used_bonus_markers)
@@ -132,10 +149,20 @@ def _observer_knowledge(game, actor):
         if seat != actor
     )
     pool = tuple(sorted(available.elements()))
-    if any(count < 0 for count in available.values()) or len(pool) != (
-        len(board.bonus_marker_pool) + sum(count for _, count in unknown)
-    ):
+    hidden_count = len(board.bonus_marker_pool) + sum(count for _, count in unknown)
+    if any(count < 0 for count in available.values()):
         return None
+    if standard or manual:
+        if len(pool) != hidden_count:
+            return None
+    else:
+        # A deterministic feasible hidden multiset, not a prediction of the draw.
+        # The existing proof stops before any hidden replacement or response.
+        if len(pool) < hidden_count or len(pool) - hidden_count != sum(
+            board.PROMO_BONUS_MARKERS.values()
+        ):
+            return None
+        pool = pool[:hidden_count]
     if game.use_mission_cards:
         # Only the actor's own mission card is known. Unknown historical
         # missions are unsupported rather than guessed from another seat.

@@ -8128,32 +8128,37 @@ class SelfPlayTrainingTests(unittest.TestCase):
             payload = torch.load(checkpoint, weights_only=True)
             self.assertEqual(
                 payload["route_planning_protocol"],
-                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2",
+                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1",
             )
             self.assertTrue(payload["training_config"]["route_planning"])
             restored = SelfPlayTrainer.from_checkpoint(checkpoint)
             self.assertTrue(restored.config.route_planning)
             self.assertEqual(restored.rng.getstate(), trainer.rng.getstate())
-            # The immediately previous policy can migrate only after a completed batch.
-            payload["route_planning_protocol"] = "move-claim-v1+adaptive-goal-policy-v1"
-            payload["curriculum_state"] = {"batch_complete": True}
-            payload["training_progress"]["adaptive_teacher_updates"] = 7
-            torch.save(payload, checkpoint)
-            prior = SelfPlayTrainer.from_checkpoint(checkpoint)
-            self.assertEqual(prior.progress.adaptive_teacher_updates, 7)
-            self.assertTrue(
-                all(
-                    torch.equal(a, b)
-                    for a, b in zip(
-                        prior.model.parameters(), trainer.model.parameters(), strict=True
+            # Previously completed adaptive/strategic policies retain their weights,
+            # Adam state and teaching counters; partial batches remain incompatible.
+            for protocol in (
+                "move-claim-v1+adaptive-goal-policy-v1",
+                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2",
+            ):
+                payload["route_planning_protocol"] = protocol
+                payload["curriculum_state"] = {"batch_complete": True}
+                payload["training_progress"]["adaptive_teacher_updates"] = 7
+                torch.save(payload, checkpoint)
+                prior = SelfPlayTrainer.from_checkpoint(checkpoint)
+                self.assertEqual(prior.progress.adaptive_teacher_updates, 7)
+                self.assertTrue(
+                    all(
+                        torch.equal(a, b)
+                        for a, b in zip(
+                            prior.model.parameters(), trainer.model.parameters(), strict=True
+                        )
                     )
                 )
-            )
-            self.assertEqual(prior.optimizer.state_dict(), trainer.optimizer.state_dict())
-            payload["curriculum_state"] = {"batch_complete": False}
-            torch.save(payload, checkpoint)
-            with self.assertRaisesRegex(ValueError, "completed batch"):
-                SelfPlayTrainer.from_checkpoint(checkpoint)
+                self.assertEqual(prior.optimizer.state_dict(), trainer.optimizer.state_dict())
+                payload["curriculum_state"] = {"batch_complete": False}
+                torch.save(payload, checkpoint)
+                with self.assertRaisesRegex(ValueError, "completed batch"):
+                    SelfPlayTrainer.from_checkpoint(checkpoint)
             # A previously completed original-planner checkpoint can adopt the
             # added candidate teacher with its existing weights and Adam intact.
             # A partial batch cannot silently change its action policy.
