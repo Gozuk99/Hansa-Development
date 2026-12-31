@@ -5,6 +5,7 @@ from game.action_codec import DEFAULT_ACTION_CODEC
 from game.action_groups import (
     ai_swap_office_indices,
     ai_exchange_loop_indices,
+    ai_income_favour_indices,
     group_mean_scores,
     rank_group_positions,
     unmasked_action_groups,
@@ -88,6 +89,7 @@ def ranked_action_values(game, model, *, observation=None, use_ai_policy=False):
         observation = ObservationEncoder().build(game)
     legal = tuple(observation.legal_action_mask.nonzero().flatten().tolist())
     if use_ai_policy:
+        legal = ai_income_favour_indices(game, legal)
         legal = ai_exchange_loop_indices(game, ai_swap_office_indices(game, legal))
     groups = unmasked_action_groups(game, legal)
     with torch.inference_mode():
