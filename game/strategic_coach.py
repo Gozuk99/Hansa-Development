@@ -8,9 +8,16 @@ from dataclasses import replace
 from math import isfinite
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
+from game.action_schema import BONUS_MARKER_PAYMENT_TYPES, EXCHANGED_BONUS_MARKER_START
 from game.adaptive_goals import AdaptiveGoal, _public_payback_horizon, adaptive_goal_candidates
 from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
-from game.structured_actions import IncomeInteraction, PostInteraction, PieceShape, RouteInteraction
+from game.structured_actions import (
+    BonusMarkerInteraction,
+    IncomeInteraction,
+    PostInteraction,
+    PieceShape,
+    RouteInteraction,
+)
 from game.turn_state import TurnPhase
 from map_data.constants import UPGRADE_MAX_VALUES
 
@@ -29,6 +36,70 @@ def action_route(r):
 
 def marker_types(p):
     return {m.type for m in p.bonus_markers}
+
+
+def exchange_response(game, legal, q):
+    """Choose among the revealed used markers, never inspect an unselected rival."""
+    if (
+        not game.waiting_for_bm_exchange_bm
+        or game.exchange_target_player is None
+        or game.turn_phase is not TurnPhase.BONUS_MARKER_CHOICE
+        or not all(isfinite(q[index]) for index in legal)
+    ):
+        return None
+    options = {}
+    for index in legal:
+        action = CODEC.decode(index)
+        if isinstance(action, BonusMarkerInteraction):
+            slot = action.marker_slot - EXCHANGED_BONUS_MARKER_START
+            if 0 <= slot < len(BONUS_MARKER_PAYMENT_TYPES):
+                options[BONUS_MARKER_PAYMENT_TYPES[slot]] = index
+    player = game.current_player
+    can_upgrade = any(
+        getattr(player, name) != maximum for name, maximum in UPGRADE_MAX_VALUES.items()
+    )
+    deployed = sum(
+        post.owner is player for route in game.selected_map.routes for post in route.posts
+    )
+    has_pieces = stock(player) + reserve(player) + deployed >= 2
+    horizon = _public_payback_horizon(game)
+    # The first additional permanent action is unusually valuable early.
+    if can_upgrade and player.actions < 3 and horizon > 1 and "UpgradeAbility" in options:
+        return options["UpgradeAbility"]
+    primary = []
+    if can_upgrade and "UpgradeAbility" in options:
+        primary.append(options["UpgradeAbility"])
+    if has_pieces:
+        # Four actions strictly supply at least as many options as three.
+        for name in ("4Actions", "3Actions"):
+            if name in options:
+                primary.append(options[name])
+                break
+    if primary:
+        return max(primary, key=lambda index: (q[index], -index))
+    # Prefer a visible opportunity over a speculative special-marker use.
+    secondary = []
+    if "SwapOffice" in options and any(
+        city.offices[left].controller is player
+        for city in game.selected_map.cities
+        for left, _ in city.eligible_swap_pairs(player, game)
+    ):
+        secondary.append(options["SwapOffice"])
+    if "Move3" in options and any(
+        (
+            action_route(route)
+            or route.bonus_marker
+            or any(post.owner is player for post in route.posts)
+        )
+        and any(post.owner not in (None, player) for post in route.posts)
+        for route in game.selected_map.routes
+    ):
+        secondary.append(options["Move3"])
+    if secondary:
+        return max(secondary, key=lambda index: (q[index], -index))
+    # No clear preference: leave situational PlaceAdjacent/Tribute/Block and
+    # other tradeoffs to the model, rather than inventing an unconditional bonus.
+    return None
 
 
 def _base_strategic_candidates(game, legal, q):

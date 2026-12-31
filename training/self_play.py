@@ -97,6 +97,7 @@ from game.route_planning import _step, select_route_plan, step_matches
 from game.adaptive_goals import select_teacher_goal
 from game.strategic_coach import (
     displacement_response,
+    exchange_response,
     grant_plan,
     recovery_plan,
     reserve as strategic_reserve,
@@ -155,6 +156,7 @@ from training.results_schema import (
     EARNED_UPGRADE_ABILITIES,
     ROUTE_PLANNING_PROTOCOL,
     PREVIOUS_ROUTE_PLANNING_PROTOCOL,
+    STRATEGIC_COACH_V2_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -5335,15 +5337,17 @@ class SelfPlayTrainer:
             return available
 
         def strategic_response_choice(chosen, legal, groups, q_values):
-            if (
-                not route_planning_enabled
-                or chosen.used_epsilon
-                or chosen.route_planned
-                or game.turn_phase is not TurnPhase.DISPLACEMENT
-            ):
+            if not route_planning_enabled or chosen.used_epsilon or chosen.route_planned:
                 return chosen
             try:
-                index = displacement_response(game, legal, q_values.tolist())
+                if game.turn_phase is TurnPhase.DISPLACEMENT:
+                    index = displacement_response(game, legal, q_values.tolist())
+                    kind = "Displacement"
+                elif game.waiting_for_bm_exchange_bm and game.exchange_target_player is not None:
+                    index = exchange_response(game, legal, q_values.tolist())
+                    kind = "Exchange"
+                else:
+                    return chosen
                 group = next((g for g in groups if index in g), None)
                 if index is None or index not in legal or group is None:
                     return chosen
@@ -5355,7 +5359,7 @@ class SelfPlayTrainer:
                     group,
                     self._group_mean_scores(q_values, groups),
                     adaptive_goal_source="strategic",
-                    adaptive_goal_kind="Displacement",
+                    adaptive_goal_kind=kind,
                 )
             except (ValueError, RuntimeError, GameInvariantError):
                 return chosen
@@ -9587,7 +9591,12 @@ class SelfPlayTrainer:
         expected_planner = ROUTE_PLANNING_PROTOCOL if config.route_planning else "off"
         if stored_planner != expected_planner:
             legacy_completed = (
-                stored_planner in (LEGACY_ROUTE_PLANNING_PROTOCOL, PREVIOUS_ROUTE_PLANNING_PROTOCOL)
+                stored_planner
+                in (
+                    LEGACY_ROUTE_PLANNING_PROTOCOL,
+                    PREVIOUS_ROUTE_PLANNING_PROTOCOL,
+                    STRATEGIC_COACH_V2_PROTOCOL,
+                )
                 and config.route_planning
                 and (
                     not checkpoint.get("curriculum_state")

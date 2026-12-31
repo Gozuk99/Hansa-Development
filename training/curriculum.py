@@ -679,14 +679,17 @@ def _route_plan_summary(trajectory):
     mode = getattr(trajectory, "adaptive_goal_mode", "off")
     if mode == "off":
         return summary
-    return (
-        summary + f"; adaptive goals ({mode}): {trajectory.adaptive_goal_attempts} attempts, "
-        f"{trajectory.adaptive_teacher_choices} teacher choices, "
-        f"{trajectory.adaptive_learned_choices} learned choices, "
-        f"{trajectory.adaptive_goal_fallbacks} fallbacks, "
-        f"{trajectory.adaptive_teacher_labels} labels, "
-        f"{trajectory.adaptive_goal_seconds:.2f}s"
-    )
+    choices = trajectory.adaptive_teacher_choices + trajectory.adaptive_learned_choices
+    summary += f"; goals ({mode}): {choices}/{trajectory.adaptive_goal_attempts} selected"
+    summary += f", {trajectory.adaptive_goal_fallbacks} fallbacks"
+    if trajectory.adaptive_teacher_choices and trajectory.adaptive_learned_choices:
+        summary += (
+            f" ({trajectory.adaptive_teacher_choices} teacher, "
+            f"{trajectory.adaptive_learned_choices} learned)"
+        )
+    if mode == "teacher" or trajectory.adaptive_teacher_labels:
+        summary += f", {trajectory.adaptive_teacher_labels} labels"
+    return summary + f", {trajectory.adaptive_goal_seconds:.2f}s"
 
 
 def _verify_playable_weights(training_weights, training_observation, model):
