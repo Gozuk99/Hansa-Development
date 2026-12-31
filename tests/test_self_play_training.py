@@ -8041,11 +8041,14 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 )
             )
             del previous
-            # Actual historical checkpoint: missing descriptive protocol must
+            # Actual historical checkpoint: missing descriptive protocols must
             # not invalidate or reset the existing model, Adam, or RNG.
+            self.assertEqual(payload.pop("route_planning_protocol"), "off")
+            self.assertFalse(payload["training_config"].pop("route_planning"))
             torch.save(payload, checkpoint)
             restored = SelfPlayTrainer.from_checkpoint(checkpoint)
             self.assertEqual(restored.loaded_reward_attribution_protocol, "legacy-reward-to-go")
+            self.assertFalse(restored.config.route_planning)
             old_adam = payload["optimizer_state_dict"]["state"]
             new_adam = restored.optimizer.state_dict()["state"]
             self.assertEqual(old_adam.keys(), new_adam.keys())
@@ -8115,6 +8118,57 @@ class SelfPlayTrainingTests(unittest.TestCase):
                     )
                 )
             )
+
+    def test_route_planning_checkpoint_requires_matching_policy_metadata(self):
+        trainer = self.trainer()
+        trainer.config = replace(trainer.config, route_planning=True)
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "planning.pth"
+            trainer.save_checkpoint(checkpoint, (STATE,))
+            payload = torch.load(checkpoint, weights_only=True)
+            self.assertEqual(
+                payload["route_planning_protocol"], "move-claim-v1+adaptive-goal-policy-v1"
+            )
+            self.assertTrue(payload["training_config"]["route_planning"])
+            restored = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertTrue(restored.config.route_planning)
+            self.assertEqual(restored.rng.getstate(), trainer.rng.getstate())
+            # A previously completed original-planner checkpoint can adopt the
+            # added candidate teacher with its existing weights and Adam intact.
+            # A partial batch cannot silently change its action policy.
+            payload["route_planning_protocol"] = "move-claim-v1"
+            payload["curriculum_state"] = {"batch_complete": True}
+            for name in (
+                "adaptive_teacher_updates",
+                "adaptive_teacher_samples",
+                "last_adaptive_teacher_loss",
+            ):
+                payload["training_progress"].pop(name)
+            torch.save(payload, checkpoint)
+            migrated = SelfPlayTrainer.from_checkpoint(checkpoint)
+            self.assertEqual(migrated.progress.adaptive_teacher_updates, 0)
+            self.assertEqual(migrated.progress.adaptive_teacher_samples, 0)
+            self.assertIsNone(migrated.progress.last_adaptive_teacher_loss)
+            self.assertEqual(migrated.rng.getstate(), trainer.rng.getstate())
+            self.assertTrue(
+                all(
+                    torch.equal(a, b)
+                    for a, b in zip(
+                        migrated.model.parameters(), trainer.model.parameters(), strict=True
+                    )
+                )
+            )
+            self.assertEqual(migrated.optimizer.state_dict(), trainer.optimizer.state_dict())
+            payload["curriculum_state"] = {"batch_complete": False}
+            torch.save(payload, checkpoint)
+            with self.assertRaisesRegex(ValueError, "completed batch"):
+                SelfPlayTrainer.from_checkpoint(checkpoint)
+            payload["route_planning_protocol"] = "off"
+            torch.save(payload, checkpoint)
+            with self.assertRaisesRegex(ValueError, "route-planning policy"):
+                SelfPlayTrainer.from_checkpoint(checkpoint)
+        with self.assertRaisesRegex(ValueError, "route_planning must be a boolean"):
+            TrainingConfig(route_planning="true")
 
     def test_checkpoint_with_previous_default_top_k_uses_new_normal_tiers(self):
         trainer = self.trainer(seed=412)

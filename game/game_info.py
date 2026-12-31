@@ -87,6 +87,11 @@ class Game:
         self.map_num = map_num
         self.use_mission_cards = use_mission_cards
         self.use_emperors_favour = use_emperors_favour
+        # Public setup provenance; unknown historical setups are not safe
+        # for observer-only route planning.
+        # Randomized starter *locations* leave the public starter multiset
+        # unchanged. Only an explicit/custom draw supply is unknown here.
+        self.route_planning_standard_supply = bonus_marker_supply is None
         self.selected_map = self.assign_map(map_num, num_players)
         self._observation_structure_revision = 0
         self.normal_move_pre_board_snapshot = None

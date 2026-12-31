@@ -813,6 +813,64 @@ already comparable windows are retained on subsequent resumes. Model weights,
 optimizer state, counters and historical results remain unchanged. Improvement
 in playing strength must be measured separately.
 
+### Experimental same-turn route planning
+
+Add `--route-planning` to a training command to test bounded Move-to-Claim
+planning and early-game goal teaching. It is **off by default**. This is an
+action-selection and learning experiment, not a new game reward, network
+architecture, or gameplay rule. The normal Q model and rewards remain in use. The planner checks a concrete legal same-turn sequence moving
+at full capacity and claiming a beneficial route against the selected action
+and its deterministic greedy-Q continuation for two paid actions. It does not
+replace a currently available useful upgrade, and rejects incomparable
+scoring or resource tradeoffs. This is not a proof against every possible
+future opponent response. The planner uses known standard draw supplies
+(including visible randomized starter locations); it falls back on custom or
+unknown marker supplies and unresolved private effects. Deterministic
+operation limits bound each proof (four candidate routes, 512 assignment
+nodes, 32 clones, four candidate-score calls and 24 rival interactions).
+A 0.5-second wall-time fail-safe can also fall back under load.
+Random exploration and prescribed demonstration actions are preserved.
+The existing full-Income/square-green-office policy remains in effect
+during ordinary training and every planner proof. Keep the planner separate
+from optional opening/undo experiments and mixed curriculum.
+
+The adaptive part is limited to genuine Fresh starts (turn 1, initial scores
+and abilities, empty routes and offices), during each player's first ten
+turns. In eligible training decisions the teacher picks from a bounded,
+legal public-board candidate set. Random epsilon choices and scripted
+demonstrations are not replaced. After a completed game, real teacher choices
+with multiple alternatives teach the existing policy head with a separate
+candidate-imitation loss. The ordinary Q targets still use actual game rewards.
+
+Evaluation normally does **not** use teacher choices. It can select from the
+same public candidate set using the learned policy head, provided the
+checkpoint records actual adaptive teacher updates. Otherwise it falls back to
+ordinary selection and the independent same-turn planner. This still measures
+an assisted candidate-selection policy, not pure Q-only play. An explicit
+internal teacher-evaluation option is for benchmarks only, not this command.
+Use disposable checkpoint copies for comparisons. When continuing a checkpoint that used planning, explicitly
+supply `--route-planning` again, or use `--no-route-planning` to return to
+ordinary play. A policy change requires a completed batch (or a checkpoint
+without curriculum history), not a partially saved batch. An older planner-only
+checkpoint also needs this boundary before the adaptive policy can resume.
+Neither switch clears model weights or historical results.
+
+CSV and evaluation records identify the planner protocol and actual adaptive
+mode: `teacher` (eligible teacher-assisted play), `learned` (learned candidate
+selection), `fallback` (eligible Fresh start without verified adaptive
+learning), or `off` (other starts or disabled policy). The mode identifies the
+policy available in that game; the attempts and choice counters show how many
+times it was actually used, even if zero. Teacher labels are per-game counts;
+the training CSV also records cumulative teacher optimizer updates, samples
+learned, and the last separate teacher loss. Planner and adaptive wall times
+are reported separately. The dashboard keeps ordinary, older planner-only,
+teacher-assisted and learned/fallback/off adaptive cohorts distinct; choose
+the desired `--representation` key for comparison. Planned and adaptive
+choices are not ordinary top-ranked Q choices.
+A successful planned claim verifies the action sequence, not stronger play
+or faster NN learning. Human/desktop play, recorded-game replay and teaching rules
+are not changed by this flag. It is not enabled in desktop practice.
+
 Training progress reports games, wins, selection counts, average selected rank,
 average immediate reward, and average reward-to-go by assigned tier rather than
 by seat.

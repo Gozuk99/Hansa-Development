@@ -76,6 +76,27 @@ class CompactTrainingDashboardTests(unittest.TestCase):
                 "model_rank": 1,
                 "is_goal_claim": True,
             },
+            {
+                "action_category": "place",
+                "legal_group_count": 4,
+                "model_rank": 1,
+                "top_k_eligible": True,
+                "route_planned": True,
+            },
+            {
+                "action_category": "place",
+                "legal_group_count": 4,
+                "model_rank": 1,
+                "top_k_eligible": True,
+                "adaptive_goal_source": "teacher",
+            },
+            {
+                "action_category": "claim",
+                "legal_group_count": 2,
+                "model_rank": 1,
+                "is_goal_claim": True,
+                "adaptive_goal_source": "learned",
+            },
         ]
         counts, _ = self.read(
             [

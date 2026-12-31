@@ -2,6 +2,7 @@
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import replace
 from random import Random
 import unittest
 from pathlib import Path
@@ -425,6 +426,15 @@ class PreparedOpeningTests(unittest.TestCase):
             )
             records = prepared_opening_choice_records(goals, result.decisions)
             self.assertEqual(len(records), 3)
+            assisted = (
+                replace(first[0], route_planned=True),
+                replace(first[1], adaptive_goal_source="teacher"),
+                first[2],
+            )
+            self.assertEqual(
+                prepared_opening_choice_records(goals, assisted),
+                [records[2]],
+            )
             self.assertEqual(sum(r["forced"] for r in records), 3 if force else 0)
             self.assertEqual(
                 sum(r["beneficial_designated_claim"] for r in records), 3 if force else 0

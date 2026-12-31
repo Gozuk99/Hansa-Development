@@ -120,7 +120,11 @@ def compare_orders(trainer, trajectory, maturity):
     taught = tuple(
         d
         for d in trajectory.decisions
-        if d.upgrade_demonstration and not d.scripted_filler and d.local_training_target is None
+        if d.upgrade_demonstration
+        and not d.scripted_filler
+        and d.local_training_target is None
+        and not getattr(d, "route_planned", False)
+        and not getattr(d, "adaptive_goal_source", None)
     )
     ordinary = tuple(
         d for d in trajectory.decisions if not d.upgrade_demonstration and not d.scripted_filler

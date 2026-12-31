@@ -173,7 +173,14 @@ class UpgradeRankingSummaryTests(unittest.TestCase):
     def test_improve_and_worse_are_measured_from_matched_real_choices(self):
         before = summarize_upgrade_rankings(
             (
-                self.row(self.ranking(3, 4), self.ranking(1, 1)),
+                self.row(
+                    self.ranking(3, 4),
+                    self.ranking(1, 1),
+                    self.ranking(0, 4),
+                    dict(self.ranking(1, 4), route_planned=True),
+                    dict(self.ranking(1, 4), adaptive_goal_source="teacher"),
+                    dict(self.ranking(1, 4), adaptive_goal_source="learned"),
+                ),
                 self.row(),  # Normal games and filler never contribute a ranking.
             )
         )

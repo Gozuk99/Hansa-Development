@@ -43,6 +43,11 @@ from tools.evaluation_suite import (
 from training.evaluation_records import save_evaluation_record
 from training.isolated_outputs import require_isolated_outputs
 from training.results_schema import (
+    ADAPTIVE_GOAL_COUNT_FIELDS,
+    ADAPTIVE_GOAL_MODES,
+    ADAPTIVE_GOAL_PROGRESS_FIELDS,
+    ROUTE_PLANNING_PROTOCOL,
+    ROUTE_PLAN_COUNT_FIELDS,
     TRAINING_MATURITIES,
     interpret_results_row,
     maturity_from_stage_name as _maturity_from_stage_name,
@@ -326,6 +331,14 @@ CSV_FIELDS = (
     "hidden_width_version",
     "post_symmetry_version",
     "action_selection_protocol",
+    "route_planning_enabled",
+    "route_planning_protocol",
+    *ROUTE_PLAN_COUNT_FIELDS,
+    "route_plan_seconds",
+    "adaptive_goal_mode",
+    *ADAPTIVE_GOAL_COUNT_FIELDS,
+    "adaptive_goal_seconds",
+    *ADAPTIVE_GOAL_PROGRESS_FIELDS,
     "reward_attribution_protocol",
     "linked_setup_claim_count",
     "linked_setup_credit_total",
@@ -639,6 +652,29 @@ def _pointless_move_attribution_lines(maturity_trajectories):
 
 def _rounded_seconds(value):
     return round(float(value), 2)
+
+
+def _route_plan_summary(trajectory):
+    if not getattr(trajectory, "route_planning_enabled", False):
+        return ""
+    summary = (
+        f"; route plans {trajectory.route_plans_committed}/{trajectory.route_plan_attempts} committed, "
+        f"{trajectory.route_plans_converted} converted, "
+        f"{trajectory.route_plans_aborted} aborted, "
+        f"{trajectory.route_plan_interactions} planned interactions, "
+        f"{trajectory.route_plan_seconds:.2f}s"
+    )
+    mode = getattr(trajectory, "adaptive_goal_mode", "off")
+    if mode == "off":
+        return summary
+    return (
+        summary + f"; adaptive goals ({mode}): {trajectory.adaptive_goal_attempts} attempts, "
+        f"{trajectory.adaptive_teacher_choices} teacher choices, "
+        f"{trajectory.adaptive_learned_choices} learned choices, "
+        f"{trajectory.adaptive_goal_fallbacks} fallbacks, "
+        f"{trajectory.adaptive_teacher_labels} labels, "
+        f"{trajectory.adaptive_goal_seconds:.2f}s"
+    )
 
 
 def _verify_playable_weights(training_weights, training_observation, model):
@@ -1356,6 +1392,10 @@ class CurriculumRunner:
         moves_creating_claimable_route = getattr(trajectory, "moves_creating_claimable_route", 0)
         move_claim_conversions = getattr(trajectory, "move_claim_conversions", 0)
         completion_reason = getattr(trajectory, "completion_reason", "normal")
+        route_planning_enabled = bool(getattr(trajectory, "route_planning_enabled", False))
+        adaptive_goal_mode = getattr(trajectory, "adaptive_goal_mode", "off")
+        if adaptive_goal_mode not in ADAPTIVE_GOAL_MODES:
+            adaptive_goal_mode = "unknown"
         turn_numbers = getattr(trajectory, "turn_numbers", None)
         terminal_turn = getattr(trajectory, "terminal_turn", None)
         starting_turn = ending_turn = turn_count = None
@@ -1382,12 +1422,15 @@ class CurriculumRunner:
                 asdict(decision.upgrade_demonstration_ranking)
                 for decision in trajectory.decisions
                 if decision.upgrade_demonstration_ranking is not None
+                and not getattr(decision, "route_planned", False)
+                and not getattr(decision, "adaptive_goal_source", None)
             ]
             if descriptor.upgrade_demonstration_secondary is not None and rankings:
                 _, _, secondary_index = descriptor.upgrade_demonstration_secondary
                 goal = rankings[-1]
                 # Only an actual same-player, same-turn next AI decision with the
-                # second upgrade still legal counts as an opportunity.
+                # second upgrade still legal counts as an opportunity. A
+                # committed planner interaction is not a network preference.
                 following = next(
                     (
                         d
@@ -1399,6 +1442,8 @@ class CurriculumRunner:
                 chosen_next = None
                 if (
                     following is not None
+                    and not getattr(following, "route_planned", False)
+                    and not getattr(following, "adaptive_goal_source", None)
                     and following.acting_player_index + 1 == goal["actor"]
                     and following.game_turn_number == goal["turn"]
                     and bool(following.legal_action_mask[secondary_index])
@@ -1712,6 +1757,21 @@ class CurriculumRunner:
                 getattr(self.trainer, "model", None), "post_symmetry_version", NATIVE_POSTS
             ),
             "action_selection_protocol": ACTION_SELECTION_PROTOCOL,
+            "route_planning_enabled": route_planning_enabled,
+            "route_planning_protocol": ROUTE_PLANNING_PROTOCOL if route_planning_enabled else "off",
+            **{field: getattr(trajectory, field, 0) for field in ROUTE_PLAN_COUNT_FIELDS},
+            "route_plan_seconds": _rounded_seconds(getattr(trajectory, "route_plan_seconds", 0.0)),
+            "adaptive_goal_mode": adaptive_goal_mode,
+            **{field: getattr(trajectory, field, 0) for field in ADAPTIVE_GOAL_COUNT_FIELDS},
+            "adaptive_goal_seconds": _rounded_seconds(
+                getattr(trajectory, "adaptive_goal_seconds", 0.0)
+            ),
+            **{
+                field: getattr(self.trainer.progress, field, None)
+                if is_training and route_planning_enabled
+                else None
+                for field in ADAPTIVE_GOAL_PROGRESS_FIELDS
+            },
             "reward_attribution_protocol": REWARD_ATTRIBUTION_PROTOCOL,
             "linked_setup_claim_count": getattr(trajectory, "linked_setup_claim_count", 0)
             if is_training
@@ -2135,6 +2195,7 @@ class CurriculumRunner:
                     f"{len(trajectory.action_trace)} interactions; "
                     f"{trajectory.spent_action_count} paid actions; "
                     f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
+                    + _route_plan_summary(trajectory)
                 )
                 if self.config.opening_upgrade_bonus and descriptor.scenario == "fresh":
                     events = trajectory.credited_opening_upgrades
@@ -2331,7 +2392,7 @@ class CurriculumRunner:
                     f"Evaluation game {index + 1}/{total_games}: {displayed_result}; "
                     f"{len(trajectory.action_trace)} interactions; "
                     f"{trajectory.spent_action_count} paid actions; "
-                    f"play {trajectory.play_seconds:.2f}s{timing}"
+                    f"play {trajectory.play_seconds:.2f}s{timing}" + _route_plan_summary(trajectory)
                 )
                 self.game_number += 1
                 self.report_game_number += 1
