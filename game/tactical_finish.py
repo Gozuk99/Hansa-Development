@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
-from itertools import product
+from itertools import combinations, product
 from time import monotonic
 
 from game.action_codec import DEFAULT_ACTION_CODEC
@@ -10,6 +10,8 @@ from game.action_schema import (
     BONUS_MARKER_SLOT_BY_TYPE,
     GREEN_CITY_SLOT_START,
     green_city_catalogue,
+    PRESTIGE_VALUES,
+    special_prestige_endpoint,
 )
 from game.structured_actions import (
     BonusMarkerInteraction,
@@ -20,6 +22,7 @@ from game.structured_actions import (
     RouteInteraction,
 )
 from game.turn_state import TurnPhase
+from map_data.constants import DARK_GREEN, UPGRADE_MAX_VALUES
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,18 @@ def _outcomes(game, actions, stopped, can_expand, *, empty_green_only=False):
             or trial.game_end
             or trial.current_player_index != seat
             or trial.active_player != seat
-            or trial.turn_phase not in (TurnPhase.ACTIONS, TurnPhase.MOVE_PIECES)
+            or (
+                trial.turn_phase not in (TurnPhase.ACTIONS, TurnPhase.MOVE_PIECES)
+                and not (
+                    trial.turn_phase in (TurnPhase.REPLACE_BONUS_MARKERS, TurnPhase.TURN_COMPLETE)
+                    and isinstance(action, BonusMarkerInteraction)
+                    and action.marker_slot
+                    in (
+                        BONUS_MARKER_SLOT_BY_TYPE["3Actions"],
+                        BONUS_MARKER_SLOT_BY_TYPE["4Actions"],
+                    )
+                )
+            )
             or action not in trial.get_legal_actions()
         ):
             return None
@@ -366,8 +380,246 @@ def _double_green(game, stopped, can_expand):
     return None
 
 
+def _claim_options(game, route_slot):
+    """Public claim outcomes, ordered by potential scoring swing (not a proof)."""
+    route = game.selected_map.routes[route_slot]
+    actor = game.current_player
+    points = sum(
+        1 if city.determine_controller() is actor else -1 if city.determine_controller() else 0
+        for city in route.cities
+    )
+    options = [(points, RouteInteraction(route_slot, 0), None)]
+    for i, city in enumerate(route.cities):
+        if (
+            city.color != DARK_GREEN
+            and city.has_empty_office()
+            and actor.player_can_claim_office(city.get_next_open_office_color())
+        ):
+            shape = city.get_next_open_office_shape()
+            controller = city.determine_controller()
+            swing = 1 + (0 if controller is actor else 2 if controller is None else 4)
+            if any(
+                c.has_office_owned_by(actor) for r in city.routes for c in r.cities if c is not city
+            ):
+                swing += 1
+            swing += next(o.awards_points for o in city.offices if o.controller is None)
+            options.append((points + swing, RouteInteraction(route_slot, i + 1), shape))
+    prestige = special_prestige_endpoint(route)
+    if prestige is not None:
+        for i, value in enumerate(PRESTIGE_VALUES):
+            if game.selected_map.specialprestigepoints.can_claim_prestige(actor, value):
+                options.append((points + value, RouteInteraction(route_slot, i + 3), "circle"))
+    else:
+        for i, city in enumerate(route.cities):
+            for j, upgrade in enumerate(city.upgrade_city_type[:2]):
+                ability = upgrade.lower()
+                if getattr(actor, ability) != UPGRADE_MAX_VALUES[ability]:
+                    value = game.calculate_largest_network(actor) if ability == "keys" else 2
+                    options.append(
+                        (points + value, RouteInteraction(route_slot, 3 + i * 2 + j), None)
+                    )
+    return sorted(options, key=lambda item: -item[0])
+
+
+def _chain_fills(game, route_slot, shape, stopped):
+    """Generate mixed Move/Place fills; each chosen origin is picked up once."""
+    actor = game.current_player
+    route = game.selected_map.routes[route_slot]
+    empty = [
+        (slot, post)
+        for slot, (r, post) in enumerate(game._post_catalogue)
+        if r is route and post.owner is None
+    ]
+    occupied_shapes = {p.owner_piece_shape for p in route.posts if p.owner is actor}
+    stocks = actor.personal_supply_squares, actor.personal_supply_circles
+    if not empty:
+        if shape is None or shape in occupied_shapes:
+            yield ()
+        return
+    origins = [
+        (slot, post.owner_piece_shape)
+        for slot, (r, post) in enumerate(game._post_catalogue)
+        if r is not route
+        and post.owner is actor
+        and actor.is_valid_region_transition(post.region, route.region)
+    ]
+    # Spend as few paid actions as possible; preserve spare merchants where possible.
+    for moves in range(min(len(empty), actor.book, len(origins)), -1, -1):
+        places = len(empty) - moves
+        if 1 + bool(moves) + places > actor.actions_remaining or places > sum(stocks):
+            continue
+        for circles in range(moves + 1):
+            if stopped():
+                return
+            traders = moves - circles
+            circle_sources = [s for s, kind in origins if kind == "circle"]
+            trader_sources = [s for s, kind in origins if kind == "square"]
+            if circles > len(circle_sources) or traders > len(trader_sources):
+                continue
+            for stock_circles in range(min(places, stocks[1]) + 1):
+                stock_traders = places - stock_circles
+                if stock_traders > stocks[0]:
+                    continue
+                total_circles = circles + stock_circles
+                if total_circles < sum(p.required_shape == "circle" for _, p in empty):
+                    continue
+                if shape == "circle" and shape not in occupied_shapes and total_circles == 0:
+                    continue
+                if (
+                    shape == "square"
+                    and shape not in occupied_shapes
+                    and total_circles == len(empty)
+                ):
+                    continue
+                # Circle destinations first, then the remaining ordinary posts. This
+                # canonical ordering avoids permutations of equivalent free posts.
+                dst = sorted(empty, key=lambda item: item[1].required_shape != "circle")
+                circle_targets = [s for s, _ in dst[:total_circles]]
+                trader_targets = [s for s, _ in dst[total_circles:]]
+                for c_sources in combinations(circle_sources, circles):
+                    for t_sources in combinations(trader_sources, traders):
+                        if stopped():
+                            return
+                        yield (
+                            *(PostInteraction(s, PieceShape.MERCHANT) for s in c_sources),
+                            *(PostInteraction(s, PieceShape.TRADER) for s in t_sources),
+                            *(
+                                PostInteraction(s, PieceShape.MERCHANT)
+                                for s in circle_targets[:circles]
+                            ),
+                            *(
+                                PostInteraction(s, PieceShape.TRADER)
+                                for s in trader_targets[:traders]
+                            ),
+                            *(
+                                PostInteraction(s, PieceShape.MERCHANT)
+                                for s in circle_targets[circles:]
+                            ),
+                            *(
+                                PostInteraction(s, PieceShape.TRADER)
+                                for s in trader_targets[traders:]
+                            ),
+                        )
+
+
+def _chain_lines(game, stopped, *, grant_only=False, final_only=False):
+    """Rank legal-route candidates; engine replay, not this ranking, proves wins."""
+    actor = game.current_player
+    pool_empty = not game.selected_map.bonus_marker_pool
+    candidates = []
+    for i, route in enumerate(game.selected_map.routes):
+        if stopped():
+            return
+        if route.has_permanent_bm_type or any(
+            p.owner is not None and p.owner is not actor for p in route.posts
+        ):
+            continue
+        marker = route.bonus_marker
+        grant = marker and marker.type in ("3Actions", "4Actions") and not pool_empty
+        if grant_only and not grant:
+            continue
+        if not grant_only and grant:
+            # A subsequent grant is outside this particular bounded search.
+            continue
+        empty = sum(p.owner is None for p in route.posts)
+        if empty and actor.actions_remaining < 2:
+            continue
+        # If only the last claim remains, skip outcomes which cannot end the game.
+        score_trigger = any(
+            p.score + sum(c.determine_controller() is p for c in route.cities) >= 20
+            for p in game.players
+        )
+        for value, claim, shape in _claim_options(game, i):
+            full_trigger = (
+                claim.interaction_slot in (1, 2)
+                and game.current_full_cities_count == game.selected_map.max_full_cities - 1
+                and sum(
+                    o.controller is None for o in route.cities[claim.interaction_slot - 1].offices
+                )
+                == 1
+            )
+            possible_end = (
+                score_trigger
+                or full_trigger
+                or (pool_empty and marker is not None)
+                # Printed office points or an East-West connection may also end play.
+                or (claim.interaction_slot in (1, 2) and actor.score >= 9)
+            )
+            if final_only and not possible_end:
+                continue
+            candidates.append((value, empty, claim, shape, marker.type if grant else None))
+    # Prefer strategic score swings; empty posts break ties in favor of cheap claims.
+    candidates.sort(key=lambda x: (-x[0], x[1], x[2].route_slot, x[2].interaction_slot))
+    # Interleave origin variants so a single route cannot spend the entire budget.
+    generators = [
+        (claim, marker, _chain_fills(game, claim.route_slot, shape, stopped))
+        for _, _, claim, shape, marker in candidates
+    ]
+    while generators and not stopped():
+        next_round = []
+        for claim, marker, fills in generators:
+            fill = next(fills, None)
+            if fill is not None:
+                yield (*fill, claim), marker
+                next_round.append((claim, marker, fills))
+        generators = next_round
+
+
+def _acquire_action_grant(game, stopped, can_expand):
+    """Prove a public +3/+4 acquisition followed by up to two more claims."""
+    if not game.selected_map.bonus_marker_pool or not any(
+        r.bonus_marker and r.bonus_marker.type in ("3Actions", "4Actions")
+        for r in game.selected_map.routes
+    ):
+        return None
+    seat = game.current_player_index
+    for opening, marker in _chain_lines(game, stopped, grant_only=True):
+        for branch, trace in _outcomes(game, opening, stopped, can_expand):
+            result = _finished(branch, seat, trace)
+            if result is not None:
+                return result
+            if (
+                branch.game_end
+                or branch.current_player_index != seat
+                or branch.turn_phase
+                not in (TurnPhase.ACTIONS, TurnPhase.REPLACE_BONUS_MARKERS, TurnPhase.TURN_COMPLETE)
+            ):
+                continue
+            grant = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[marker])
+            for extended, activation in _outcomes(branch, (grant,), stopped, can_expand):
+                if (
+                    extended.current_player_index != seat
+                    or extended.turn_phase is not TurnPhase.ACTIONS
+                ):
+                    continue
+                for line, _ in _chain_lines(extended, stopped):
+                    for mid, suffix in _outcomes(extended, line, stopped, can_expand):
+                        all_actions = (*trace, *activation, *suffix)
+                        result = _finished(mid, seat, all_actions)
+                        if result is not None:
+                            return result
+                        if (
+                            mid.game_end
+                            or mid.current_player_index != seat
+                            or mid.turn_phase is not TurnPhase.ACTIONS
+                        ):
+                            continue
+                        for last, _ in _chain_lines(mid, stopped, final_only=True):
+                            result = _prove(mid, last, stopped, can_expand)
+                            if result is not None:
+                                return TacticalFinish(
+                                    result.winner_seat,
+                                    result.final_scores,
+                                    (
+                                        *map(DEFAULT_ACTION_CODEC.encode, all_actions),
+                                        *result.action_indices,
+                                    ),
+                                )
+    return None
+
+
 def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.4):
-    """Try a same-turn Claim, Move/Claim, or stock fill, with bounded action grants."""
+    """Prove bounded same-turn claim lines including a public action-marker chain."""
     if game.game_end or game.turn_phase is not TurnPhase.ACTIONS or game.use_mission_cards:
         return None
     deadline = monotonic() + max_seconds
@@ -390,6 +642,23 @@ def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.
     special = _double_green(game, exhausted, can_expand)
     if special is not None:
         return special
+    if (
+        max(p.score for p in game.players) >= 15
+        or game.current_full_cities_count >= game.selected_map.max_full_cities - 2
+        or len(game.selected_map.bonus_marker_pool) <= 2
+    ):
+        chain_deadline = monotonic() + max(0.0, deadline - monotonic()) * 0.5
+        chain_limit = expansions + max(1, (max_lines - expansions) // 2)
+
+        def chain_stopped():
+            return exhausted() or expansions >= chain_limit or monotonic() >= chain_deadline
+
+        def chain_expand():
+            return not chain_stopped() and can_expand()
+
+        chain = _acquire_action_grant(game, chain_stopped, chain_expand)
+        if chain is not None:
+            return chain
     for actions in _lines(game, exhausted):
         if exhausted():
             break
