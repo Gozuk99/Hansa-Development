@@ -100,8 +100,10 @@ from game.action_grant_combos import grant_combo_plan, possible_grant_combo
 from game.strategic_coach import (
     displacement_response,
     exchange_response,
+    first_actions_plan,
     grant_plan,
     recovery_plan,
+    stocked_income_alternative,
     stock as strategic_stock,
     strategic_goal_candidates as adaptive_goal_candidates,
 )
@@ -165,6 +167,8 @@ from training.results_schema import (
     OPTIONAL_GOAL_COACH_PROTOCOL,
     MARKER_COMBO_COACH_PROTOCOL,
     PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
+    TERMINAL_TACTICS_COACH_PROTOCOL,
+    FIRST_ACTIONS_COACH_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -5768,6 +5772,44 @@ class SelfPlayTrainer:
             finally:
                 route_plan_metrics["route_plan_seconds"] += perf_counter() - started
 
+        def first_actions_plan_choice(chosen, legal, groups, q_values, observer_index):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+                or game.current_player.actions_index != 0
+                or game.current_player.actions_remaining < 2
+                or max(p.score for p in game.players) > 10
+            ):
+                return chosen
+            started = perf_counter()
+            try:
+                proof = first_actions_plan(game, legal, q_values.tolist(), legal_for_board)
+                steps = proof.bindings if proof is not None else ()
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                route_plan_metrics["route_plan_attempts"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
         def adaptive_goal_choice(chosen, legal, groups, q_values, logits, observer_index):
             if (
                 adaptive_mode not in ("teacher", "learned")
@@ -5883,6 +5925,39 @@ class SelfPlayTrainer:
                 return chosen
             finally:
                 route_plan_metrics["adaptive_goal_seconds"] += perf_counter() - started
+
+        def avoid_redundant_income(chosen, legal, groups, q_values, observer_index):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source not in (None, "learned")
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+                or not isinstance(_ACTIONS_BY_INDEX[chosen.action_index], IncomeInteraction)
+                or not decisions
+                or decisions[-1].acting_player_index != observer_index
+                or decisions[-1].game_turn_number != game.turn_number
+                or not isinstance(_ACTIONS_BY_INDEX[decisions[-1].action_index], IncomeInteraction)
+            ):
+                return chosen
+            try:
+                index = stocked_income_alternative(game, legal, q_values.tolist(), legal_for_board)
+                group = next((group for group in groups if index in group), None)
+                if index is None or index not in legal or group is None:
+                    return chosen
+                return ActionSelection(
+                    index,
+                    False,
+                    0,
+                    len(groups),
+                    group,
+                    self._group_mean_scores(q_values, groups),
+                    adaptive_goal_source="strategic",
+                    adaptive_goal_kind="StockedIncome",
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                return chosen
 
         def prove_route_plan(chosen, legal, groups, q_values, observer_index):
             if (
@@ -6676,6 +6751,13 @@ class SelfPlayTrainer:
                             observation.observer_index,
                             kind="RegionalPermission",
                         )
+                        selection = first_actions_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
                         selection = adaptive_goal_choice(
                             selection,
                             legal_action_indices,
@@ -6691,6 +6773,13 @@ class SelfPlayTrainer:
                             scores,
                             observation.observer_index,
                             recovery=True,
+                        )
+                        selection = avoid_redundant_income(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
                         )
                         selection = prove_route_plan(
                             selection,
@@ -10112,6 +10201,8 @@ class SelfPlayTrainer:
                     OPTIONAL_GOAL_COACH_PROTOCOL,
                     MARKER_COMBO_COACH_PROTOCOL,
                     PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
+                    TERMINAL_TACTICS_COACH_PROTOCOL,
+                    FIRST_ACTIONS_COACH_PROTOCOL,
                 )
                 and config.route_planning
                 and (

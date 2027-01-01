@@ -16,9 +16,11 @@ PROMO_COACH_PROTOCOL = f"{STRATEGIC_COACH_V2_PROTOCOL}+promo-public-supply-v1"
 OPTIONAL_GOAL_COACH_PROTOCOL = f"{PROMO_COACH_PROTOCOL}+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1"
 MARKER_COMBO_COACH_PROTOCOL = f"{OPTIONAL_GOAL_COACH_PROTOCOL}+marker-combos-bank-horizon-v1"
 PUBLIC_OPPORTUNITY_COACH_PROTOCOL = f"{MARKER_COMBO_COACH_PROTOCOL}+public-opportunity-defense-v1"
-ROUTE_PLANNING_PROTOCOL = (
+TERMINAL_TACTICS_COACH_PROTOCOL = (
     f"{PUBLIC_OPPORTUNITY_COACH_PROTOCOL}+verified-terminal-tactics-v1+late-filter-v1"
 )
+FIRST_ACTIONS_COACH_PROTOCOL = f"{TERMINAL_TACTICS_COACH_PROTOCOL}+first-actions-proof-v1"
+ROUTE_PLANNING_PROTOCOL = f"{FIRST_ACTIONS_COACH_PROTOCOL}+stocked-income-v1"
 STRATEGIC_COACH_COUNT_FIELDS = (
     "strategic_response_choices",
     "strategic_grant_plans",
