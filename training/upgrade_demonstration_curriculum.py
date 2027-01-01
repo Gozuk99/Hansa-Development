@@ -44,6 +44,7 @@ from training.upgrade_demonstrations import (
 )
 
 DEMONSTRATION_PROFILE = "upgrade_demo_v1"
+DEMONSTRATION_CONTEXT_PROTOCOL = "productive-opponent-context-v1"
 DEMONSTRATION_STAGES = ("fresh", "early", "mid", "late", "end")
 DEMONSTRATION_ABILITIES = ("Actions", "Bank", "Book", "Privilege", "Keys")
 _STRATA = tuple(
@@ -474,6 +475,17 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
                 "Keep upgrade demonstration separate from opening, undo and mixed experiments"
             )
         partial = saved.get("batch_complete") is False
+        # The same seed can produce a different board or scripted prefix when
+        # generation behavior changes. Preserve completed history and schedule,
+        # but never mix an old partial curriculum with a different generator.
+        if (
+            partial
+            and saved.get("upgrade_demonstration_context_protocol")
+            != DEMONSTRATION_CONTEXT_PROTOCOL
+        ):
+            raise ValueError(
+                "Upgrade demonstration generator changed; restore a verified completed batch"
+            )
         legacy = partial and "results_sha256" not in saved
         legacy_evidence = None
         if legacy:
@@ -619,6 +631,7 @@ class UpgradeDemonstrationCurriculumRunner(BalancedCurriculumRunner):
         state = {
             **super()._curriculum_state(batch_complete=batch_complete),
             "upgrade_demonstration_profile": DEMONSTRATION_PROFILE,
+            "upgrade_demonstration_context_protocol": DEMONSTRATION_CONTEXT_PROTOCOL,
             "upgrade_demonstration_origin_generation": self.demonstration_origin_generation,
             "upgrade_demonstration_holdout_id": self.demonstration_holdout_id,
             "upgrade_demonstration_rank_summary": self.demonstration_rank_summary,

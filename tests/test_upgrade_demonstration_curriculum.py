@@ -663,6 +663,52 @@ class UpgradeDemonstrationPartialRestartTests(unittest.TestCase):
             )
         return runner
 
+    def test_old_completed_context_resumes_existing_weights_csv_and_schedule(self):
+        from training.upgrade_demonstration_curriculum import DEMONSTRATION_CONTEXT_PROTOCOL
+
+        runner = self.runner()
+        old = runner._curriculum_state(batch_complete=True)
+        old.pop("upgrade_demonstration_context_protocol")
+        old_csv = self.paths["csv_path"].read_bytes()
+        old["results_sha256"] = hashlib.sha256(old_csv).hexdigest()
+        self.trainer.curriculum_state = old
+        resumed = self.runner()
+        self.assertIs(resumed.trainer.model, self.weights)
+        self.assertEqual(resumed.training_generation_number, runner.training_generation_number)
+        self.assertEqual(resumed._current_slot(), runner._current_slot())
+        self.assertEqual(self.paths["csv_path"].read_bytes(), old_csv)
+        self.assertEqual(
+            resumed._curriculum_state()["upgrade_demonstration_context_protocol"],
+            DEMONSTRATION_CONTEXT_PROTOCOL,
+        )
+
+    def test_old_partial_context_rejected_before_regeneration_even_with_planner_off(self):
+        self.save_partial()
+        saved = self.trainer.curriculum_state.copy()
+        self.trainer.config.route_planning = False
+        csv_bytes = self.paths["csv_path"].read_bytes()
+        for old in (None, "legacy-income-first"):
+            with self.subTest(old=old):
+                self.trainer.curriculum_state = saved.copy()
+                if old is None:
+                    self.trainer.curriculum_state.pop("upgrade_demonstration_context_protocol")
+                else:
+                    self.trainer.curriculum_state["upgrade_demonstration_context_protocol"] = old
+                with (
+                    patch(
+                        "training.upgrade_demonstration_curriculum.generate_upgrade_demonstration"
+                    ) as generate,
+                    patch(
+                        "training.upgrade_demonstration_curriculum.validate_legacy_upgrade_partial"
+                    ) as legacy,
+                    self.assertRaisesRegex(ValueError, "generator changed"),
+                ):
+                    self.runner()
+                generate.assert_not_called()
+                legacy.assert_not_called()
+                self.assertIs(self.trainer.model, self.weights)
+                self.assertEqual(self.paths["csv_path"].read_bytes(), csv_bytes)
+
     def test_partial_restarts_next_batch_at_same_absolute_cursor_and_same_weights(self):
         previous = self.save_partial()
         restart = self.runner()
