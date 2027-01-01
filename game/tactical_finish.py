@@ -618,6 +618,97 @@ def _acquire_action_grant(game, stopped, can_expand):
     return None
 
 
+def _marker_exhaustion_chain(game, stopped, can_expand):
+    """Prove a same-turn exhaustion win using publicly visible marker routes."""
+    actor_seat = game.current_player_index
+
+    def visit(board, trace):
+        if stopped():
+            return None
+        result = _finished(board, actor_seat, trace)
+        if result is not None:
+            return result
+        if board.game_end or board.current_player_index != actor_seat:
+            return None
+        actor = board.current_player
+        # Only the remaining count is public. Never branch on hidden draw types.
+        needed = len(board.selected_map.bonus_marker_pool) + 1
+        candidates = []
+        for i, route in enumerate(board.selected_map.routes):
+            if (
+                not route.bonus_marker
+                or route.has_permanent_bm_type
+                or any(p.owner not in (None, actor) for p in route.posts)
+            ):
+                continue
+            empty = [
+                (slot, p)
+                for slot, (r, p) in enumerate(board._post_catalogue)
+                if r is route and p.owner is None
+            ]
+            kind = route.bonus_marker.type
+            grant = int(kind[0]) if kind in ("3Actions", "4Actions") else 0
+            candidates.append((i, route, empty, grant))
+        if len(candidates) < needed:
+            return None
+        candidates.sort(key=lambda x: (-x[3] if needed > 1 else 0, len(x[2]), x[0]))
+
+        def extend_actions():
+            for extra in (4, 3):
+                grant = BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[f"{extra}Actions"])
+                if stopped():
+                    return None
+                if grant not in board.get_legal_actions():
+                    continue
+                for extended, suffix in _outcomes(board, (grant,), stopped, can_expand):
+                    result = visit(extended, (*trace, *suffix))
+                    if result is not None:
+                        return result
+            return None
+
+        lower_bound = sum(sorted(1 + bool(c[2]) for c in candidates)[:needed])
+        needs_grant = actor.actions_remaining < lower_bound
+        # Prefer grants early only if the optimistic paid-action bound requires one.
+        if needs_grant:
+            result = extend_actions()
+            if result is not None:
+                return result
+        for slot, route, empty, _ in candidates:
+            if stopped():
+                return None
+            for _, claim, shape in _claim_options(board, slot):
+                if stopped():
+                    return None
+                # Preserve pieces on the other near-complete marker routes.
+                # Prefer stock when feasible, then consider bounded movement fills.
+                fills = []
+                if not empty:
+                    if shape is None or any(p.owner_piece_shape == shape for p in route.posts):
+                        fills.append(())
+                elif len(empty) + 1 <= actor.actions_remaining:
+                    need_merchant = shape == "circle" and not any(
+                        p.owner_piece_shape == "circle" for p in route.posts
+                    )
+                    stock = _stock_fill(actor, empty, need_merchant=need_merchant)
+                    if stock:
+                        fills.append(stock)
+                for fill in _chain_fills(board, slot, shape, stopped):
+                    if fill not in fills:
+                        fills.append(fill)
+                    if len(fills) >= 3:
+                        break
+                for fill in fills:
+                    for branch, suffix in _outcomes(board, (*fill, claim), stopped, can_expand):
+                        result = visit(branch, (*trace, *suffix))
+                        if result is not None:
+                            return result
+        # The optimistic bound may underestimate the real cost (e.g. stock-only
+        # placement of several missing pieces). A grant can still make it feasible.
+        return None if needs_grant else extend_actions()
+
+    return visit(game, ())
+
+
 def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.4):
     """Prove bounded same-turn claim lines including a public action-marker chain."""
     if game.game_end or game.turn_phase is not TurnPhase.ACTIONS or game.use_mission_cards:
@@ -692,6 +783,30 @@ def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.
                 swap.final_scores,
                 tuple(step.action_index for step in swap.bindings),
             )
+    if 0 < len(game.selected_map.bonus_marker_pool) <= 2:
+        # Preserve inexpensive ordinary terminal claims, including a one-line budget.
+        if not direct_checked:
+            for actions in _lines(game, exhausted):
+                if len(actions) != 1:
+                    break
+                result = _prove(game, actions, stopped, can_expand)
+                if result is not None:
+                    return result
+                if exhausted():
+                    return None
+            direct_checked = True
+        marker_deadline = monotonic() + max(0.0, deadline - monotonic()) * 0.5
+        marker_limit = expansions + max(1, (max_lines - expansions) // 2)
+
+        def marker_stopped():
+            return exhausted() or expansions >= marker_limit or monotonic() >= marker_deadline
+
+        def marker_expand():
+            return not marker_stopped() and can_expand()
+
+        marker_finish = _marker_exhaustion_chain(game, marker_stopped, marker_expand)
+        if marker_finish is not None:
+            return marker_finish
     if (
         max(p.score for p in game.players) >= 15
         or game.current_full_cities_count >= game.selected_map.max_full_cities - 2
