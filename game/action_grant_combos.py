@@ -283,7 +283,7 @@ def _receipt_value(candidate, original, horizon):
     return candidate.margin_delta + future
 
 
-def grant_combo_plan(game, legal, q, legal_for_board, *, only_terminal_win=False):
+def _grant_combo_plan(game, legal, q, legal_for_board, *, only_terminal_win=False):
     """Return (activation, proof) only for a worthwhile incremental two-claim chain.
 
     Compare against conserving the marker, verified one-claim goals, and the
@@ -418,3 +418,121 @@ def grant_combo_plan(game, legal, q, legal_for_board, *, only_terminal_win=False
         return None
     item = max(choices, key=lambda candidate: candidate[:5])
     return item[-2:]
+
+
+def possible_single_grant_win(game):
+    """Cheap public gate for a single route that can reach 20 printed VP."""
+    player = game.current_player
+    return (
+        not game.game_end
+        and not game.use_mission_cards
+        and game.turn_phase is TurnPhase.ACTIONS
+        and game.active_player == game.current_player_index
+        and not game.has_pending_immediate_workflow
+        and not game.replace_bonus_marker
+        and 18 <= player.score < 20
+        and any(marker.type in ("3Actions", "4Actions") for marker in player.bonus_markers)
+        and any(
+            not route.permanent_bonus_marker
+            and all(post.owner in (None, player) for post in route.posts)
+            and player.score + sum(city.determine_controller() is player for city in route.cities)
+            >= 20
+            and 1 + sum(post.owner is None for post in route.posts) <= player.actions_remaining + 4
+            for route in game.selected_map.routes
+        )
+    )
+
+
+def _single_grant_win(game, legal, q, legal_for_board):
+    """Exact public single-route win; no heuristic gain or extra-paid floor."""
+    if not possible_single_grant_win(game) or (
+        q is not None and not all(isfinite(q[index]) for index in legal)
+    ):
+        return None
+    actor = game.active_player
+    turn = game.turn_number
+    knowledge = _observer_knowledge(game, actor)
+    if knowledge is None:
+        return None
+    base = _observer_clone(game, actor, knowledge)
+    player = base.current_player
+    before = player.actions_remaining
+    routes = [
+        ri
+        for ri, route in enumerate(base.selected_map.routes)
+        if not route.permanent_bonus_marker
+        and all(post.owner in (None, player) for post in route.posts)
+        and player.score + sum(city.determine_controller() is player for city in route.cities) >= 20
+        and 1 + sum(post.owner is None for post in route.posts) <= before + 4
+    ]
+    if len(routes) > DIRECT_WIN_LIMIT:
+        return None
+
+    def wins(board):
+        return [
+            proof
+            for ri in routes
+            for proof in generate_route_candidates(
+                board,
+                requested_routes=(ri,),
+                q_scores=q,
+                legal_for_board=legal_for_board,
+                budget=CandidateBudget(max_clones=8, max_steps=25, max_nodes=128),
+                max_routes=1,
+            )
+            if proof.status == "certified"
+            and proof.sole_public_win
+            and proof.terminal
+            and not proof.pending_claim
+        ]
+
+    # Do not spend a held marker when an ordinary exact single-route win exists.
+    if _direct_win_or_uncertain(base, actor, turn, legal_for_board) or wins(base):
+        return None
+    choices = []
+    for grant in (3, 4):
+        index = CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE[f"{grant}Actions"]))
+        if index not in legal:
+            continue
+        branch = deepcopy(base)
+        if _perform(branch, actor, turn, index, legal_for_board) is None:
+            continue
+        for candidate in wins(branch):
+            if candidate.paid <= before:
+                continue
+            proof = ActionGrantProof(
+                candidate.steps,
+                candidate.bindings,
+                (candidate.steps[-1],),
+                candidate.paid,
+                candidate.score_delta,
+                candidate.margin_delta,
+            )
+            choices.append(
+                (proof.margin_delta, proof.score_delta, -grant, -proof.paid, -index, index, proof)
+            )
+    return max(choices, default=None, key=lambda item: item[:5])[-2:] if choices else None
+
+
+def grant_combo_plan(game, legal, q, legal_for_board, *, only_terminal_win=False):
+    existing = _grant_combo_plan(
+        game, legal, q, legal_for_board, only_terminal_win=only_terminal_win
+    )
+    if not only_terminal_win:
+        return existing
+    single = _single_grant_win(game, legal, q, legal_for_board)
+    if existing is None:
+        return single
+    if single is None:
+        return existing
+
+    def priority(result):
+        index, proof = result
+        grant = (
+            3
+            if index == CODEC.encode(BonusMarkerInteraction(BONUS_MARKER_SLOT_BY_TYPE["3Actions"]))
+            else 4
+        )
+        return proof.margin_delta, proof.score_delta, -grant, -proof.paid
+
+    return max((existing, single), key=priority)

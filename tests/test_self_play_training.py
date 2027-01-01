@@ -8128,7 +8128,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
             payload = torch.load(checkpoint, weights_only=True)
             self.assertEqual(
                 payload["route_planning_protocol"],
-                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1+marker-combos-bank-horizon-v1+public-opportunity-defense-v1",
+                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1+marker-combos-bank-horizon-v1+public-opportunity-defense-v1+verified-terminal-tactics-v1+late-filter-v1",
             )
             self.assertTrue(payload["training_config"]["route_planning"])
             restored = SelfPlayTrainer.from_checkpoint(checkpoint)
@@ -8142,6 +8142,7 @@ class SelfPlayTrainingTests(unittest.TestCase):
                 "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1",
                 "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1",
                 "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1+marker-combos-bank-horizon-v1",
+                "move-claim-v1+adaptive-goal-policy-v1+strategic-coach-v2+promo-public-supply-v1+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1+marker-combos-bank-horizon-v1+public-opportunity-defense-v1",
             ):
                 payload["route_planning_protocol"] = protocol
                 payload["curriculum_state"] = {"batch_complete": True}

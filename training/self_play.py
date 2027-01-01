@@ -139,6 +139,7 @@ from training.development_rewards import (
 from training.closed_place_cycle import ClosedPlaceCycle
 from training.turn_run_metrics import TurnRunMetrics
 from training.optional_goal_metrics import optional_goal_snapshot, optional_goal_delta
+from training.adaptive_goal_selection import late_adaptive_candidates
 from training.move_claim_efficiency import (
     observe_direct_places,
     prove_equal_place_transfer,
@@ -163,6 +164,7 @@ from training.results_schema import (
     PROMO_COACH_PROTOCOL,
     OPTIONAL_GOAL_COACH_PROTOCOL,
     MARKER_COMBO_COACH_PROTOCOL,
+    PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -5376,9 +5378,10 @@ class SelfPlayTrainer:
                 return chosen
             try:
                 if terminal_defense:
-                    if game.turn_phase is not TurnPhase.ACTIONS or (
-                        game.players[(game.current_player_index + 1) % len(game.players)].score
-                        != 19
+                    if game.turn_phase is not TurnPhase.ACTIONS or not (
+                        11
+                        <= game.players[(game.current_player_index + 1) % len(game.players)].score
+                        <= 19
                     ):
                         return chosen
                     from game.defensive_threats import terminal_denial_action
@@ -5389,7 +5392,9 @@ class SelfPlayTrainer:
                     index = displacement_response(game, legal, q_values.tolist())
                     kind = "Displacement"
                 elif game.waiting_for_bm_exchange_bm and game.exchange_target_player is not None:
-                    index = exchange_response(game, legal, q_values.tolist())
+                    index = exchange_response(
+                        game, legal, q_values.tolist(), legal_for_board=legal_for_board
+                    )
                     kind = "Exchange"
                 elif (
                     game.turn_phase is TurnPhase.BUY_TILE_PAYMENT and game.tile_to_buy == "+1Action"
@@ -5427,6 +5432,43 @@ class SelfPlayTrainer:
                 <= 2
                 or len(game.selected_map.bonus_marker_pool) <= 3
             )
+
+        def marker_finish_choice(chosen, legal, groups, q_values, observer_index):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            from game.marker_terminal_planning import marker_finish_plan, possible_marker_finish
+
+            if not possible_marker_finish(game):
+                return chosen
+            started = perf_counter()
+            route_plan_metrics["route_plan_attempts"] += 1
+            try:
+                steps = marker_finish_plan(game, legal, legal_for_board)
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
 
         def east_west_plan_choice(
             chosen, legal, groups, q_values, observer_index, *, only_terminal_win=False
@@ -5503,9 +5545,15 @@ class SelfPlayTrainer:
                     return chosen
             else:
                 early_grant = fresh_for_goals and len(personal_turns[observer_index]) <= 10
+                from game.action_grant_combos import possible_single_grant_win
+
                 if not any(
                     marker.type in ("3Actions", "4Actions") for marker in actor.bonus_markers
-                ) or (not early_grant and not possible_grant_combo(game)):
+                ) or (
+                    not early_grant
+                    and not possible_grant_combo(game)
+                    and not (only_terminal_win and possible_single_grant_win(game))
+                ):
                     return chosen
             route_plan_metrics["route_plan_attempts"] += 1
             started = perf_counter()
@@ -5778,26 +5826,8 @@ class SelfPlayTrainer:
             try:
                 candidates = adaptive_goal_candidates(game, legal, q_values.tolist())
                 if late_goal:
+                    candidates = late_adaptive_candidates(game, candidates, progress)
                     if not candidates:
-                        route_plan_metrics["adaptive_goal_fallbacks"] += 1
-                        return chosen
-                    top = candidates[0]
-                    late_relevant = top.kind == "ActionTile" or (
-                        top.kind == "Prestige" and top.ready
-                    )
-                    if top.kind == "Office" and top.claim_index is not None:
-                        action = _ACTIONS_BY_INDEX[top.claim_index]
-                        if isinstance(action, RouteInteraction) and action.interaction_slot in (
-                            1,
-                            2,
-                        ):
-                            city = game.selected_map.routes[action.route_slot].cities[
-                                action.interaction_slot - 1
-                            ]
-                            late_relevant = progress.get(city, 0) > 0.1 or (
-                                top.ready and own_mission_gain(game, game.current_player, city) >= 5
-                            )
-                    if not late_relevant:
                         route_plan_metrics["adaptive_goal_fallbacks"] += 1
                         return chosen
                 ids = {item.action_index for item in candidates if item.action_index in legal}
@@ -6545,6 +6575,13 @@ class SelfPlayTrainer:
                             selection, legal_action_indices, semantic_action_groups, scores
                         )
                         # Exact same-turn wins precede any productive strategy.
+                        selection = marker_finish_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
                         selection = permission_swap_plan_choice(
                             selection,
                             legal_action_indices,
@@ -10074,6 +10111,7 @@ class SelfPlayTrainer:
                     PROMO_COACH_PROTOCOL,
                     OPTIONAL_GOAL_COACH_PROTOCOL,
                     MARKER_COMBO_COACH_PROTOCOL,
+                    PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
                 )
                 and config.route_planning
                 and (

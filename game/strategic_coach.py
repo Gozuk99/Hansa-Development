@@ -8,7 +8,7 @@ from dataclasses import replace
 from math import isfinite
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
-from game.action_schema import BONUS_MARKER_PAYMENT_TYPES, EXCHANGED_BONUS_MARKER_START
+from game.action_schema import BONUS_MARKER_TYPES, EXCHANGED_BONUS_MARKER_START
 from game.adaptive_goals import (
     AdaptiveGoal,
     _office_estimates,
@@ -17,7 +17,11 @@ from game.adaptive_goals import (
     adaptive_goal_candidates,
 )
 from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
-from game.defensive_threats import permanent_move2_bypass, terminal_denial_action
+from game.defensive_threats import (
+    permanent_move2_bypass,
+    terminal_denial_action,
+    winning_displacement_response,
+)
 from game.structured_actions import (
     BonusMarkerInteraction,
     IncomeInteraction,
@@ -45,7 +49,7 @@ def marker_types(p):
     return {m.type for m in p.bonus_markers}
 
 
-def exchange_response(game, legal, q):
+def exchange_response(game, legal, q, legal_for_board=None):
     """Choose among the revealed used markers, never inspect an unselected rival."""
     if (
         not game.waiting_for_bm_exchange_bm
@@ -55,12 +59,14 @@ def exchange_response(game, legal, q):
     ):
         return None
     options = {}
+    opponents = [p for p in game.players if p is not game.current_player]
+    target_offset = opponents.index(game.exchange_target_player) * len(BONUS_MARKER_TYPES)
     for index in legal:
         action = CODEC.decode(index)
         if isinstance(action, BonusMarkerInteraction):
-            slot = action.marker_slot - EXCHANGED_BONUS_MARKER_START
-            if 0 <= slot < len(BONUS_MARKER_PAYMENT_TYPES):
-                options[BONUS_MARKER_PAYMENT_TYPES[slot]] = index
+            slot = action.marker_slot - EXCHANGED_BONUS_MARKER_START - target_offset
+            if 0 <= slot < len(BONUS_MARKER_TYPES):
+                options[BONUS_MARKER_TYPES[slot]] = index
     player = game.current_player
     can_upgrade = any(
         getattr(player, name) != maximum for name, maximum in UPGRADE_MAX_VALUES.items()
@@ -83,7 +89,21 @@ def exchange_response(game, legal, q):
                 primary.append(options[name])
                 break
     if primary:
-        return max(primary, key=lambda index: (q[index], -index))
+        ordinary = max(primary, key=lambda index: (q[index], -index))
+        from game.exchange_terminal_planning import revealed_exchange_terminal_choice
+
+        proof = revealed_exchange_terminal_choice(
+            game,
+            options,
+            ordinary,
+            legal_for_board
+            or (
+                lambda board: tuple(
+                    i for i, allowed in enumerate(board.ai_action_mask()) if allowed
+                )
+            ),
+        )
+        return ordinary if proof is None else proof
     # Prefer a visible opportunity over a speculative special-marker use.
     secondary = []
     if "SwapOffice" in options and any(
@@ -315,6 +335,9 @@ def displacement_response(game, legal, q):
     p = d.player
     if p is None or p.order - 1 != game.active_player:
         return None
+    winning = winning_displacement_response(game, legal, q)
+    if winning is not None:
+        return winning
     displacer = game.current_player
     next_to_play = game.active_player == (game.current_player_index + 1) % len(game.players)
     best = []

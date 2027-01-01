@@ -109,7 +109,7 @@ def _known_standard_supply(game):
     return marker is True
 
 
-def _observer_knowledge(game, actor):
+def _observer_knowledge(game, actor, *, allow_displacement=False):
     """Reconstruct only the public-consistent marker multiset, not its actual order."""
     standard = _known_standard_supply(game)
     configuration = getattr(game, "configuration", None)
@@ -122,7 +122,12 @@ def _observer_knowledge(game, actor):
         or game.replace_bonus_marker
         or game.pending_exchange_marker is not None
         or game.waiting_for_bm_exchange_bm
-        or game.has_pending_immediate_workflow
+        or (
+            game.has_pending_immediate_workflow
+            and not (
+                allow_displacement and game.immediate_pending_workflows == (TurnPhase.DISPLACEMENT,)
+            )
+        )
     ):
         return None
     board = game.selected_map
