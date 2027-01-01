@@ -638,23 +638,32 @@ def first_actions_plan(game, legal, q, legal_for_board):
     )
 
 
-def stocked_income_alternative(game, legal, q, legal_for_board):
+def stocked_income_alternative(game, legal, q, legal_for_board, *, repeated=True):
     """Find a public constructive alternative to a redundant trader-only draw."""
     p = game.current_player
     if (
         game.game_end
         or game.turn_phase is not TurnPhase.ACTIONS
         or game.current_player_index != game.active_player
-        or p.actions_remaining != 1
+        or not 1 <= p.actions_remaining <= 2
         or p.actions > 3
         or p.personal_supply_squares < 4
         or stock(p) < max(5, 2 * p.actions)
         or p.general_stock_circles
         or not p.general_stock_squares
         or marker_types(p) & {"3Actions", "4Actions"}
-        or _public_payback_horizon(game) <= 1
         or not all(isfinite(q[index]) for index in legal)
     ):
+        return None
+    if repeated:
+        if p.actions_remaining != 1 or _public_payback_horizon(game) <= 1:
+            return None
+    elif p.personal_supply_squares < max(
+        6, 2 * p.actions + p.actions_remaining
+    ) or "ExchangeBonusMarker" in marker_types(p):
+        # A first draw is only redundant when even the more conservative
+        # trader reserve covers the remaining turn and another normal turn.
+        # Keep any possible merchant draw or extra-action combo available.
         return None
     from game.adaptive_goals import select_teacher_goal
 
@@ -684,8 +693,10 @@ def stocked_income_alternative(game, legal, q, legal_for_board):
     proof = item.verification
     if (
         proof.status not in ("certified", "partial-handoff")
-        or proof.paid_cost != 1
-        or proof.steps != (goal.action_index,)
+        or not 1 <= proof.paid_cost <= p.actions_remaining
+        or (repeated and proof.steps != (goal.action_index,))
+        or not proof.steps
+        or proof.steps[0] != goal.action_index
         or (proof.terminal and not proof.sole_public_win)
         or any(proof.opponent_vp_delta)
     ):

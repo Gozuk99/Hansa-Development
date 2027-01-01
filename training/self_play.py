@@ -169,6 +169,7 @@ from training.results_schema import (
     PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
     TERMINAL_TACTICS_COACH_PROTOCOL,
     FIRST_ACTIONS_COACH_PROTOCOL,
+    STOCKED_INCOME_COACH_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -5935,14 +5936,18 @@ class SelfPlayTrainer:
                 or game.turn_phase is not TurnPhase.ACTIONS
                 or game.current_player_index != observer_index
                 or not isinstance(_ACTIONS_BY_INDEX[chosen.action_index], IncomeInteraction)
-                or not decisions
-                or decisions[-1].acting_player_index != observer_index
-                or decisions[-1].game_turn_number != game.turn_number
-                or not isinstance(_ACTIONS_BY_INDEX[decisions[-1].action_index], IncomeInteraction)
             ):
                 return chosen
+            repeated = bool(
+                decisions
+                and decisions[-1].acting_player_index == observer_index
+                and decisions[-1].game_turn_number == game.turn_number
+                and isinstance(_ACTIONS_BY_INDEX[decisions[-1].action_index], IncomeInteraction)
+            )
             try:
-                index = stocked_income_alternative(game, legal, q_values.tolist(), legal_for_board)
+                index = stocked_income_alternative(
+                    game, legal, q_values.tolist(), legal_for_board, repeated=repeated
+                )
                 group = next((group for group in groups if index in group), None)
                 if index is None or index not in legal or group is None:
                     return chosen
@@ -10203,6 +10208,7 @@ class SelfPlayTrainer:
                     PUBLIC_OPPORTUNITY_COACH_PROTOCOL,
                     TERMINAL_TACTICS_COACH_PROTOCOL,
                     FIRST_ACTIONS_COACH_PROTOCOL,
+                    STOCKED_INCOME_COACH_PROTOCOL,
                 )
                 and config.route_planning
                 and (
