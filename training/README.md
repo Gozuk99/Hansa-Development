@@ -1038,7 +1038,16 @@ on other meaningful positions. The engine verifies the complete legal sequence
 and claim before committing. East–West goals consider alternate paths and held
 or visible Place Adjacent markers. The coach also considers merchant availability,
 special prestige, the current player's own mission and the extra-action tile.
-These are planning estimates, not changes to neural training rewards.
+Held Move3 and extra-action markers can fund verified same-turn claim sequences.
+Additional plans cover inspectable permanent Move2, ability-release and Place Adjacent
+workflows, regional access, and a winning Swap Office claim. Defensive priorities
+are conditional on an actual immediate threat and legal responses.
+The coach compares the benefit with ordinary legal claims and preserves a marker
+when spending it is not worthwhile. Imminent Bank payback is limited to usable
+stock before the turn ends; actual maxed-ability points and released pieces are
+unchanged. These are planning estimates, not changes to neural training rewards.
+The updated planning protocol can resume completed earlier checkpoints without
+changing weights or optimizer state; it cannot silently change a partial batch.
 
 Completed-game rows record newly earned East–West awards and special prestige,
 new tiles, mission-point changes, and the longest consecutive fully observed

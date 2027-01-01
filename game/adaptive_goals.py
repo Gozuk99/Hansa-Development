@@ -272,6 +272,100 @@ def _released_piece_displacement_savings(game, player, route, claim):
     return 0
 
 
+def _imminent_bank_draw(game, player, claimed_route, cost, office_info, old, new, returned_stock):
+    """Bound late Bank payback by usable stock before the current turn ends.
+
+    Near an ending trigger, merely having more pieces in GS does not establish
+    a future Income saving. Count one or two currently unblocked, ordinary
+    scoring routes that could be filled and claimed with this turn's action
+    budget; do not speculate about another player's response or marker draw.
+    This is a conservative public estimate, not a certified claim sequence.
+    """
+    if cost != 1 or not claimed_route.is_controlled_by(player) or claimed_route.bonus_marker:
+        return 0
+    claim_points = Counter(city.determine_controller() for city in claimed_route.cities)
+    if any(seat is not None and seat.score + points >= 20 for seat, points in claim_points.items()):
+        return 0
+    # The Bank claim itself releases one trader into personal supply.
+    personal = player.personal_supply_squares + player.personal_supply_circles + 1
+    budget = player.actions_remaining - cost - 1  # Reserve one paid Income.
+    if budget - 1 - personal <= old:  # At least one paid Claim must still fit.
+        return 0
+    available_squares = (
+        player.personal_supply_squares
+        + player.general_stock_squares
+        + 1
+        + sum(post.owner_piece_shape == "square" for post in claimed_route.posts)
+    )
+    full_cities_left = game.selected_map.max_full_cities - sum(
+        city.city_is_full() for city in game.selected_map.cities
+    )
+    options = []
+    for route in game.selected_map.routes:
+        if (
+            route.region is not None
+            or route.permanent_bonus_marker
+            or route.bonus_marker
+            or route.block_marker_owners
+            or any(post.required_shape not in (None, "square") for post in route.posts)
+            or any(post.owner not in (None, player) for post in route.posts)
+        ):
+            continue
+        holes = (
+            len(route.posts)
+            if route is claimed_route
+            else sum(post.owner is None for post in route.posts)
+        )
+        if not 0 < holes <= min(budget - 1, available_squares, personal + new):
+            continue
+        own_vp = sum(city.determine_controller() is player for city in route.cities)
+        opponents = Counter(
+            city.determine_controller()
+            for city in route.cities
+            if city.determine_controller() not in (None, player)
+        )
+        net_vp = own_vp - max(opponents.values(), default=0)
+        offices = [
+            [office for office in city.offices if office.controller is None]
+            for city in route.cities
+            if city in office_info
+            and office_info[city][1] == "square"
+            and player.player_can_claim_office(office_info[city][2])
+            and net_vp + office_info[city][0] > 0
+        ]
+        if net_vp <= 0 and not offices:
+            continue
+        route_points = Counter(city.determine_controller() for city in route.cities)
+        # At least the first of two claims must leave the turn alive.
+        score_safe = all(
+            seat.score + claim_points[seat] + route_points[seat] < 20 for seat in game.players
+        )
+        safe_first = score_safe and (
+            net_vp > 0
+            or any(
+                (full_cities_left > 1 or len(opened) > 1)
+                and player.score
+                + claim_points[player]
+                + route_points[player]
+                + opened[0].awards_points
+                < 20
+                for opened in offices
+            )
+        )
+        options.append((holes, frozenset(route.cities), safe_first))
+    max_places = max((holes for holes, _, _ in options), default=0)
+    for i, (holes, cities, safe_first) in enumerate(options):
+        for other_holes, other_cities, other_safe_first in options[i + 1 :]:
+            if (
+                holes + other_holes + 2 <= budget
+                and holes + other_holes <= min(available_squares, personal + new)
+                and cities.isdisjoint(other_cities)
+                and (safe_first or other_safe_first)
+            ):
+                max_places = max(max_places, holes + other_holes)
+    return min(returned_stock, max(0, min(available_squares, max_places) - personal))
+
+
 def _route_goals(game, route_index, route, player, own, network, horizon, cost, office_info):
     own_vp = sum(city.determine_controller() is player for city in route.cities)
     opponents = Counter(
@@ -383,6 +477,10 @@ def _route_goals(game, route_index, route, player, own, network, horizon, cost, 
                 personal = player.personal_supply_squares + player.personal_supply_circles
                 draw = min(stock, ceil(max(0, supply_needed - personal) / old) * old)
                 returned_stock = stock - draw + len(route.posts)
+                if horizon <= 1:
+                    returned_stock = _imminent_bank_draw(
+                        game, player, route, cost, office_info, old, new, returned_stock
+                    )
                 saved = max(0, ceil(returned_stock / old) - ceil(returned_stock / new))
             elif ability == "Book":
                 # A Book advance also releases a merchant. Its utility is

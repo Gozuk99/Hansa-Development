@@ -642,6 +642,56 @@ def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.
     special = _double_green(game, exhausted, can_expand)
     if special is not None:
         return special
+    # A ready route can end in the wrong player's favor until a free office
+    # swap transfers the tie-controlled endpoint. Keep this proof public and
+    # within the existing tactical expansion/time budget.
+    from game.swap_terminal_planning import possible_swap_win, winning_swap_plan
+
+    def legal_indices(board):
+        return tuple(index for index, allowed in enumerate(board.ai_action_mask()) if allowed)
+
+    direct_checked = False
+    if not exhausted() and any(
+        marker.type == "SwapOffice" for marker in game.current_player.bonus_markers
+    ):
+        legal = legal_indices(game)
+    else:
+        legal = ()
+    if possible_swap_win(game, legal):
+        # Preserve the existing immediate claim proof even under a tight
+        # expansion budget; don't spend that budget twice rejecting a swap.
+        for actions in _lines(game, exhausted):
+            if len(actions) != 1:
+                break
+            result = _prove(game, actions, stopped, can_expand)
+            if result is not None:
+                return result
+            if exhausted():
+                return None
+        direct_checked = True
+        swap_deadline = monotonic() + max(0.0, deadline - monotonic()) * 0.5
+        swap_limit = expansions + max(1, (max_lines - expansions) // 2)
+
+        def swap_stopped():
+            return exhausted() or expansions >= swap_limit or monotonic() >= swap_deadline
+
+        def swap_expand():
+            return not swap_stopped() and can_expand()
+
+        swap = winning_swap_plan(
+            game,
+            legal,
+            legal_indices,
+            stopped=swap_stopped,
+            can_expand=swap_expand,
+            check_direct=False,
+        )
+        if swap is not None:
+            return TacticalFinish(
+                game.current_player_index + 1,
+                swap.final_scores,
+                tuple(step.action_index for step in swap.bindings),
+            )
     if (
         max(p.score for p in game.players) >= 15
         or game.current_full_cities_count >= game.selected_map.max_full_cities - 2
@@ -662,6 +712,8 @@ def find_tactical_finish(game, *, should_stop=None, max_lines=96, max_seconds=0.
     for actions in _lines(game, exhausted):
         if exhausted():
             break
+        if direct_checked and len(actions) == 1:
+            continue
         result = _prove(game, actions, stopped, can_expand)
         if result is not None:
             return result

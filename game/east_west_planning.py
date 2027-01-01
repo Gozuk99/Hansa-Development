@@ -51,7 +51,7 @@ def one_gap_cities(g, p):
     return tuple(c for c in g.selected_map.cities if c not in own and connects(own | {c}))
 
 
-def ready_east_west_plan(g, legal, legal_for_board):
+def ready_east_west_plan(g, legal, legal_for_board, *, only_terminal_win=False):
     """Prove one immediate connection, including a visible marker fetch then use."""
     if g.turn_phase is not TurnPhase.ACTIONS or g.active_player != g.current_player_index:
         return None
@@ -101,7 +101,7 @@ def ready_east_west_plan(g, legal, legal_for_board):
         if not steps or b.players[actor] not in b.players_who_completed_east_west:
             return
         outcome = _outcome(b, actor)
-        if outcome.terminal and not outcome.won:
+        if (only_terminal_win or outcome.terminal) and not outcome.won:
             return
         margin = outcome.margin
         if margin >= orig_margin and (not b.game_end or not b.use_mission_cards):

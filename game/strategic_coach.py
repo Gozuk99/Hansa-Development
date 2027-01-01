@@ -17,6 +17,7 @@ from game.adaptive_goals import (
     adaptive_goal_candidates,
 )
 from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
+from game.defensive_threats import permanent_move2_bypass, terminal_denial_action
 from game.structured_actions import (
     BonusMarkerInteraction,
     IncomeInteraction,
@@ -182,9 +183,20 @@ def _base_strategic_candidates(game, legal, q):
                 continue
             if act.shape == PieceShape.MERCHANT and me.personal_supply_circles <= 0:
                 continue
+            # Ordinary resource cost is not proof against a ready permanent
+            # MoveAny2. Keep the legal placement but remove the special bonus.
+            if permanent_move2_bypass(game, a):
+                continue
             # A trader does the same job if rival has only one piece; conserve circles.
             pr = 2.8 if act.shape == PieceShape.TRADER else 2.6
             ranked.append(AdaptiveGoal(a, None, None, "Deny", "block", 1, 0.0, priority=pr))
+    terminal_block = terminal_denial_action(game, legal, q)
+    if terminal_block is not None:
+        ranked.append(
+            AdaptiveGoal(
+                terminal_block, None, None, "TerminalDeny", "block", 1, 0.0, priority=100.0
+            )
+        )
     # Preserve near-complete first Actions setups; fund future legal displacement without claiming a fake future win.
     if me.actions == 2 and horizon > 1 and stock(me) < 3 and reserve(me) > 0:
         for r in game.selected_map.routes:
