@@ -78,10 +78,15 @@ class EastWestPlanningTests(TestCase):
                         hidden = deepcopy(board)
                         hidden.selected_map.bonus_marker_pool.reverse()
                         self.assertEqual(plan, ready_east_west_plan(hidden, legal(hidden), legal))
+                        terminal_preview = ready_east_west_plan(
+                            board, legal(board), legal, only_terminal_win=True
+                        )
                         actor = board.current_player
                         for step in plan:
                             self.assertTrue(step_matches(board, step, legal(board)))
                             apply(board, step.action_index)
+                        if not board.game_end:
+                            self.assertIsNone(terminal_preview)
                         self.assertIn(actor, board.players_who_completed_east_west)
                         self.assertEqual(actor.score >= 7, True)
 

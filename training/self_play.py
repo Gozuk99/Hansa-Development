@@ -96,6 +96,7 @@ from game.persistence import load_game
 from game.public_seat_facts import public_facts_and_projected_scores
 from game.route_planning import _step, select_route_plan, step_matches
 from game.adaptive_goals import select_teacher_goal
+from game.action_grant_combos import grant_combo_plan, possible_grant_combo
 from game.strategic_coach import (
     displacement_response,
     exchange_response,
@@ -160,6 +161,8 @@ from training.results_schema import (
     PREVIOUS_ROUTE_PLANNING_PROTOCOL,
     STRATEGIC_COACH_V2_PROTOCOL,
     PROMO_COACH_PROTOCOL,
+    OPTIONAL_GOAL_COACH_PROTOCOL,
+    MARKER_COMBO_COACH_PROTOCOL,
     LEGACY_ROUTE_PLANNING_PROTOCOL,
 )
 from training.opening_upgrade import (
@@ -5363,11 +5366,26 @@ class SelfPlayTrainer:
                 available = ai_swap_office_indices(board, available)
             return available
 
-        def strategic_response_choice(chosen, legal, groups, q_values):
-            if not route_planning_enabled or chosen.used_epsilon or chosen.route_planned:
+        def strategic_response_choice(chosen, legal, groups, q_values, *, terminal_defense=False):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+            ):
                 return chosen
             try:
-                if game.turn_phase is TurnPhase.DISPLACEMENT:
+                if terminal_defense:
+                    if game.turn_phase is not TurnPhase.ACTIONS or (
+                        game.players[(game.current_player_index + 1) % len(game.players)].score
+                        != 19
+                    ):
+                        return chosen
+                    from game.defensive_threats import terminal_denial_action
+
+                    index = terminal_denial_action(game, legal, q_values.tolist())
+                    kind = "TerminalDeny"
+                elif game.turn_phase is TurnPhase.DISPLACEMENT:
                     index = displacement_response(game, legal, q_values.tolist())
                     kind = "Displacement"
                 elif game.waiting_for_bm_exchange_bm and game.exchange_target_player is not None:
@@ -5401,7 +5419,18 @@ class SelfPlayTrainer:
             except (ValueError, RuntimeError, GameInvariantError):
                 return chosen
 
-        def east_west_plan_choice(chosen, legal, groups, q_values, observer_index):
+        def public_end_pressure():
+            return not game.use_mission_cards and (
+                max(p.score for p in game.players) >= 15
+                or game.selected_map.max_full_cities
+                - sum(c.city_is_full() for c in game.selected_map.cities)
+                <= 2
+                or len(game.selected_map.bonus_marker_pool) <= 3
+            )
+
+        def east_west_plan_choice(
+            chosen, legal, groups, q_values, observer_index, *, only_terminal_win=False
+        ):
             if (
                 not route_planning_enabled
                 or chosen.used_epsilon
@@ -5415,7 +5444,11 @@ class SelfPlayTrainer:
 
             started = perf_counter()
             try:
-                steps = ready_east_west_plan(game, legal, legal_for_board)
+                if only_terminal_win and not public_end_pressure():
+                    return chosen
+                steps = ready_east_west_plan(
+                    game, legal, legal_for_board, only_terminal_win=only_terminal_win
+                )
                 if (
                     not steps
                     or not step_matches(game, steps[0], legal)
@@ -5438,7 +5471,14 @@ class SelfPlayTrainer:
                 route_plan_metrics["route_plan_seconds"] += perf_counter() - started
 
         def strategic_plan_choice(
-            chosen, legal, groups, q_values, observer_index, *, recovery=False
+            chosen,
+            legal,
+            groups,
+            q_values,
+            observer_index,
+            *,
+            recovery=False,
+            only_terminal_win=False,
         ):
             if (
                 not route_planning_enabled
@@ -5448,6 +5488,8 @@ class SelfPlayTrainer:
                 or game.turn_phase is not TurnPhase.ACTIONS
                 or game.current_player_index != observer_index
             ):
+                return chosen
+            if only_terminal_win and (recovery or not public_end_pressure()):
                 return chosen
             actor = game.current_player
             if recovery:
@@ -5459,14 +5501,12 @@ class SelfPlayTrainer:
                     and game.post_context(action.post_slot)[1].owner is actor
                 ):
                     return chosen
-            elif (
-                not fresh_for_goals
-                or len(personal_turns[observer_index]) > 10
-                or not any(
+            else:
+                early_grant = fresh_for_goals and len(personal_turns[observer_index]) <= 10
+                if not any(
                     marker.type in ("3Actions", "4Actions") for marker in actor.bonus_markers
-                )
-            ):
-                return chosen
+                ) or (not early_grant and not possible_grant_combo(game)):
+                    return chosen
             route_plan_metrics["route_plan_attempts"] += 1
             started = perf_counter()
             try:
@@ -5475,7 +5515,21 @@ class SelfPlayTrainer:
                     steps = proof.bindings if proof is not None else ()
                     metric = "strategic_recovery_plans"
                 else:
-                    result = grant_plan(game, legal, q_values.tolist(), legal_for_board)
+                    result = grant_combo_plan(
+                        game,
+                        legal,
+                        q_values.tolist(),
+                        legal_for_board,
+                        only_terminal_win=only_terminal_win,
+                    )
+                    if result is None and early_grant:
+                        result = grant_plan(game, legal, q_values.tolist(), legal_for_board)
+                        if (
+                            only_terminal_win
+                            and result is not None
+                            and not result[1].sole_public_win
+                        ):
+                            result = None
                     steps = (
                         (_step(game, result[0]), *result[1].bindings) if result is not None else ()
                     )
@@ -5501,11 +5555,177 @@ class SelfPlayTrainer:
             finally:
                 route_plan_metrics["route_plan_seconds"] += perf_counter() - started
 
+        def permission_swap_plan_choice(
+            chosen, legal, groups, q_values, observer_index, *, kind, only_terminal_win=False
+        ):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            from game.regional_permission_planning import (
+                possible_regional_permission_plan,
+                regional_permission_plan,
+            )
+            from game.swap_terminal_planning import possible_swap_win, winning_swap_plan
+
+            if kind == "SwapWin":
+                possible = possible_swap_win(game, legal)
+            else:
+                possible = possible_regional_permission_plan(game, legal)
+                if (
+                    only_terminal_win
+                    and max(p.score for p in game.players) < 15
+                    and (
+                        game.selected_map.max_full_cities
+                        - sum(city.city_is_full() for city in game.selected_map.cities)
+                        > 2
+                    )
+                ):
+                    possible = False
+            if not possible:
+                return chosen
+            route_plan_metrics["route_plan_attempts"] += 1
+            started = perf_counter()
+            try:
+                if kind == "SwapWin":
+                    proof = winning_swap_plan(game, legal, legal_for_board)
+                    steps = proof.bindings if proof is not None else ()
+                else:
+                    steps = regional_permission_plan(
+                        game,
+                        legal,
+                        q_values.tolist(),
+                        legal_for_board,
+                        only_terminal_win=only_terminal_win,
+                    )
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
+        def move3_plan_choice(
+            chosen, legal, groups, q_values, observer_index, *, only_terminal_win=False
+        ):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            from game.move3_planning import MOVE3, productive_move3_plan
+
+            if MOVE3 not in legal or (only_terminal_win and not public_end_pressure()):
+                return chosen
+            route_plan_metrics["route_plan_attempts"] += 1
+            started = perf_counter()
+            try:
+                steps = productive_move3_plan(
+                    game,
+                    legal,
+                    q_values.tolist(),
+                    legal_for_board,
+                    only_terminal_win=only_terminal_win,
+                )
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
+        def optional_marker_plan_choice(
+            chosen, legal, groups, q_values, observer_index, *, only_terminal_win=False
+        ):
+            if (
+                not route_planning_enabled
+                or chosen.used_epsilon
+                or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
+                or game.turn_phase is not TurnPhase.ACTIONS
+                or game.current_player_index != observer_index
+            ):
+                return chosen
+            from game.optional_marker_planning import (
+                possible_optional_marker_plan,
+                productive_optional_marker_plan,
+            )
+
+            if (
+                only_terminal_win and not public_end_pressure()
+            ) or not possible_optional_marker_plan(game, legal):
+                return chosen
+            started = perf_counter()
+            try:
+                steps = productive_optional_marker_plan(
+                    game,
+                    legal,
+                    q_values.tolist(),
+                    legal_for_board,
+                    only_terminal_win=only_terminal_win,
+                )
+                if (
+                    not steps
+                    or not step_matches(game, steps[0], legal)
+                    or not any(steps[0].action_index in group for group in groups)
+                ):
+                    return chosen
+                plan_steps.extend(steps)
+                route_plan_metrics["route_plan_attempts"] += 1
+                route_plan_metrics["route_plans_committed"] += 1
+                first = take_route_step(groups, legal, q_values)
+                return (
+                    replace(first, route_plan_original_action=chosen.action_index)
+                    if first is not None
+                    else chosen
+                )
+            except (ValueError, RuntimeError, GameInvariantError):
+                abort_route_plan()
+                return chosen
+            finally:
+                route_plan_metrics["route_plan_seconds"] += perf_counter() - started
+
         def adaptive_goal_choice(chosen, legal, groups, q_values, logits, observer_index):
             if (
                 adaptive_mode not in ("teacher", "learned")
                 or chosen.used_epsilon
                 or chosen.route_planned
+                or chosen.adaptive_goal_source is not None
                 or game.turn_phase is not TurnPhase.ACTIONS
                 or game.current_player_index != observer_index
             ):
@@ -6324,6 +6544,65 @@ class SelfPlayTrainer:
                         selection = strategic_response_choice(
                             selection, legal_action_indices, semantic_action_groups, scores
                         )
+                        # Exact same-turn wins precede any productive strategy.
+                        selection = permission_swap_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            kind="SwapWin",
+                        )
+                        selection = permission_swap_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            kind="RegionalPermission",
+                            only_terminal_win=True,
+                        )
+                        # Bounded terminal proofs before defensive or merely
+                        # productive action sequences; all retain the live mask.
+                        selection = move3_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            only_terminal_win=True,
+                        )
+                        selection = strategic_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            only_terminal_win=True,
+                        )
+                        selection = optional_marker_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            only_terminal_win=True,
+                        )
+                        selection = east_west_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            only_terminal_win=True,
+                        )
+                        selection = strategic_response_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            terminal_defense=True,
+                        )
                         selection = east_west_plan_choice(
                             selection,
                             legal_action_indices,
@@ -6337,6 +6616,28 @@ class SelfPlayTrainer:
                             semantic_action_groups,
                             scores,
                             observation.observer_index,
+                        )
+                        selection = move3_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
+                        selection = optional_marker_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                        )
+                        selection = permission_swap_plan_choice(
+                            selection,
+                            legal_action_indices,
+                            semantic_action_groups,
+                            scores,
+                            observation.observer_index,
+                            kind="RegionalPermission",
                         )
                         selection = adaptive_goal_choice(
                             selection,
@@ -9771,6 +10072,8 @@ class SelfPlayTrainer:
                     PREVIOUS_ROUTE_PLANNING_PROTOCOL,
                     STRATEGIC_COACH_V2_PROTOCOL,
                     PROMO_COACH_PROTOCOL,
+                    OPTIONAL_GOAL_COACH_PROTOCOL,
+                    MARKER_COMBO_COACH_PROTOCOL,
                 )
                 and config.route_planning
                 and (

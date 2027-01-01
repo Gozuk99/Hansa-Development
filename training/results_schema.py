@@ -13,7 +13,9 @@ ADAPTIVE_GOAL_PROTOCOL = "adaptive-goal-policy-v1"
 PREVIOUS_ROUTE_PLANNING_PROTOCOL = f"{LEGACY_ROUTE_PLANNING_PROTOCOL}+{ADAPTIVE_GOAL_PROTOCOL}"
 STRATEGIC_COACH_V2_PROTOCOL = f"{PREVIOUS_ROUTE_PLANNING_PROTOCOL}+strategic-coach-v2"
 PROMO_COACH_PROTOCOL = f"{STRATEGIC_COACH_V2_PROTOCOL}+promo-public-supply-v1"
-ROUTE_PLANNING_PROTOCOL = f"{PROMO_COACH_PROTOCOL}+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1"
+OPTIONAL_GOAL_COACH_PROTOCOL = f"{PROMO_COACH_PROTOCOL}+split-move-recovery-v1+east-west-public-goals-v1+optional-goal-values-v1"
+MARKER_COMBO_COACH_PROTOCOL = f"{OPTIONAL_GOAL_COACH_PROTOCOL}+marker-combos-bank-horizon-v1"
+ROUTE_PLANNING_PROTOCOL = f"{MARKER_COMBO_COACH_PROTOCOL}+public-opportunity-defense-v1"
 STRATEGIC_COACH_COUNT_FIELDS = (
     "strategic_response_choices",
     "strategic_grant_plans",
