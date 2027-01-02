@@ -364,36 +364,20 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
       + `<p>${evaluationEscape(explanation)}</p><p class="hint">No data available.</p></div>`;
   }
   const baseline = options.baseline || [];
-  const scaleValues = [...available, ...baseline];
-  let minimum = options.allowNegative && scaleValues.length
-    ? Math.min(0, ...scaleValues) : 0;
-  let maximum = options.maximum || (scaleValues.length ? Math.max(...scaleValues) * 1.1 : 1);
-  if (options.focusRange && scaleValues.length) {
-    const low = Math.min(...scaleValues), high = Math.max(...scaleValues);
-    const padding = Math.max((high - low) * .15, high * .05, 1);
-    minimum = options.allowNegative ? low - padding : Math.max(0, low - padding);
-    maximum = high + padding;
-  }
-  maximum = Math.max(maximum, minimum + 1);
-  let tickStep = options.tickStep;
-  if (!tickStep) {
-    const rough = (maximum - minimum) / 5;
-    const magnitude = 10 ** Math.floor(Math.log10(Math.max(rough, 1e-9)));
-    const normalized = rough / magnitude;
-    tickStep = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
-  }
-  minimum = Math.floor(minimum / tickStep) * tickStep;
-  maximum = Math.ceil(maximum / tickStep) * tickStep;
+  const scaleValues = [...available, ...baseline.filter(Number.isFinite)];
+  if (options.zeroReference) scaleValues.push(0);
+  const axis = overviewAxis(scaleValues, {zero:options.zeroRange, percent:suffix==='%'});
+  const minimum=axis.minimum, maximum=axis.maximum;
   const xSpan = Math.max(ordered.length - 1, 1);
   const point = (index, value) => [
     left + index / xSpan * (width - left - right),
     top + (maximum - value) / (maximum - minimum) * (height - top - bottom),
   ];
   const grid = [];
-  for (let value = minimum; value <= maximum + tickStep / 2; value += tickStep) {
+  for (const value of axis.ticks) {
     const y = point(0, value)[1];
     grid.push(`<line x1="${left}" y1="${y.toFixed(1)}" x2="${width-right}" y2="${y.toFixed(1)}" class="svg-grid"/>`
-      + `<text x="5" y="${(y+4).toFixed(1)}">${Math.round(value).toLocaleString()}</text>`);
+      + `<text x="5" y="${(y+4).toFixed(1)}">${value.toFixed(axis.digits)}</text>`);
   }
   const tickIndexes = [...new Set([0,1,2,3,4,5].map(tick =>
     Math.round(tick * (ordered.length - 1) / 5)))];
@@ -422,49 +406,25 @@ function evaluationLineChart(title, explanation, ordered, series, suffix, option
     }).filter(Boolean).join(' ');
     const circles = coordinates.map(([index, x, y, value]) =>
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="${item.color}">`
-      + `<title>${evaluationEscape(item.label)}, batch ${ordered[index].batch}: ${value.toFixed(1)}${suffix}`
+      + `<title>${evaluationEscape(item.label)}, batch ${ordered[index].batch}: ${value.toFixed(2)}${suffix}`
       + `${item.coverage ? ` (${item.coverage[index]} recorded)` : ''}</title></circle>`).join('');
     lines.push(`<path d="${path}" fill="none" stroke="${item.color}" stroke-width="2"/>${circles}`);
     legend.push(`<span style="color:${item.color}">${evaluationEscape(item.label)}</span>`);
   });
   if (baseline.length) {
+    let continuing = false;
     const path = baseline.map((value, index) => {
-      const [x, y] = point(index, value); return `${index ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+      if (!Number.isFinite(value)) { continuing=false; return ''; }
+      const [x,y]=point(index,value), command=continuing?'L':'M'; continuing=true;
+      return `${command}${x.toFixed(1)},${y.toFixed(1)}`;
     }).join(' ');
     lines.push(`<path d="${path}" fill="none" stroke="#f97316" stroke-width="2" stroke-dasharray="8 5"/>`);
     legend.push('<span style="color:#fb923c">Random-win baseline</span>');
   }
   return `<div class="evaluation-chart"><h3>${evaluationEscape(title)}</h3><p>${evaluationEscape(explanation)}</p>`
+    + `<p class="hint">Y-axis: ${minimum.toFixed(axis.digits)}–${maximum.toFixed(axis.digits)} (${options.zeroRange?'from zero':'fitted; may not start at zero'}).</p>`
     + `<p class="chart-legend">${legend.join('')}</p><svg class="tier-svg" viewBox="0 0 ${width} ${height}">`
     + `${grid.join('')}${lines.join('')}</svg></div>`;
-}
-function turnLengthChart(ordered) {
-  const known = ordered.reduce((total, entry) => total + entry.turnGames, 0);
-  const completed = ordered.reduce((total, entry) => total + entry.completed, 0);
-  return evaluationLineChart('Average player turns to finish',
-    'Completed games only, counting from the saved start and including the final turn. '
-    + `${known} of ${completed} matching completed games have turn counts. Older records are unavailable.`,
-    ordered,[{label:'Turns/game',color:'#2563eb',values:ordered.map(entry =>
-      entry.turnGames ? entry.turnTotal / entry.turnGames : null),
-      coverage:ordered.map(entry => `${entry.turnGames}/${entry.completed}`)}], ' turns');
-}
-function renderTrainingTurnPanel(container) {
-  const records = JSON.parse(container.querySelector('[data-training-turn-data]').textContent);
-  const map = container.querySelector('[data-training-turn-map]').value;
-  const players = container.querySelector('[data-training-turn-players]').value;
-  const phase = container.querySelector('[data-training-turn-phase]').value;
-  const batches = new Map();
-  records.filter(record => (map === 'all' || record.map === map)
-    && (players === 'all' || record.players === players)
-    && (phase === 'all' || record.phase === phase)).forEach(record => {
-    const target = batches.get(record.batch) || {
-      batch:record.batch, completed:0, turnGames:0, turnTotal:0
-    };
-    ['completed','turnGames','turnTotal'].forEach(field => { target[field] += record[field]; });
-    batches.set(record.batch,target);
-  });
-  const ordered = [...batches.values()].sort((left,right) => left.batch - right.batch);
-  container.querySelector('[data-training-turn-panel]').innerHTML = turnLengthChart(ordered);
 }
 function renderEvaluationPanel(container) {
   const datasets = JSON.parse(container.querySelector('[data-evaluation-data]').textContent);
@@ -478,9 +438,14 @@ function renderEvaluationPanel(container) {
   container.querySelector('[data-evaluation-title]').textContent =
     `Evaluation — ${labels[mode]} — suite version ${dataset.suiteVersion}`;
   if (!ordered.length) {
+    container.querySelector('[data-evaluation-metric]').innerHTML = '';
     panel.innerHTML = '<p class="hint">No evaluation data matches these filters.</p>'; return;
   }
-  const benchmark = mode === 'fresh';
+  const charts = [];
+  let chartGroup = "Fixed evaluation trends";
+  const registerChart = (...args) => {
+    if (args[3].some(item=>item.values.some(Number.isFinite))) charts.push({group:chartGroup,args});
+  };
   const tiers = [...new Set(ordered.flatMap(entry => Object.keys(entry.tierGames)))].sort();
   const tierColors = {'1':'#2563eb','2':'#16a34a','3':'#7c3aed','4':'#db2777','5':'#64748b'};
   const ratio = (entry, numerator, denominator) => Number.isFinite(entry[numerator])
@@ -491,9 +456,6 @@ function renderEvaluationPanel(container) {
   const movementRatio = (entry, numerator, denominator) =>
     hasMovementCoverage(entry, [numerator, denominator])
       ? ratio(entry.movementTotals, numerator, denominator) : null;
-  const movementAveragePerGame = (entry, field) =>
-    entry.games > 0 && entry.movementGames[field] === entry.games
-      ? entry.movementTotals[field] / entry.games : null;
   const movementDifferenceRatio = (entry, totalNumerator, partNumerator,
     totalDenominator, partDenominator) => {
     const fields = [totalNumerator, partNumerator, totalDenominator, partDenominator];
@@ -512,7 +474,6 @@ function renderEvaluationPanel(container) {
     return Number.isFinite(entry.movementTotals[numerator]) && denominator > 0
       ? entry.movementTotals[numerator] / denominator : null;
   };
-  const moveRatio = entry => movementRatio(entry, 'move_action_count', 'spent_action_count');
   const avoidableMove1Ratio = entry => movementRatioToSum(entry,
     'single_piece_moves_with_multiple_available', [
       'normal_move_effective_capacity_2_moves', 'normal_move_effective_capacity_3_moves',
@@ -569,7 +530,6 @@ function renderEvaluationPanel(container) {
     + '</div></section>';
   const randomBaseline = evaluationRolling(ordered.map(entry => entry.completed ? entry.random/entry.completed*100 : null));
   const interactionValues = ordered.map(entry => entry.games ? entry.allActions/entry.games : null);
-  const paidActionValues = ordered.map(entry => movementAveragePerGame(entry,'spent_action_count'));
   const pathologySeries = [
     ['Pointless normal Moves / 100','pointless_normal_move_workflows','#dc2626'],
     ['Immediate Q-Undo / 100','immediate_one_piece_q_undos','#f59e0b'],
@@ -577,64 +537,37 @@ function renderEvaluationPanel(container) {
   ].map(([label,field,color]) => ({label,color,values:ordered.map(entry =>
     perHundredMoves(entry,field))}));
   const lossValues = ordered.map(entry => entry.lossGames ? entry.lossTotal/entry.lossGames : null);
-  const evaluationLoss = mode === 'standard' ? evaluationLineChart(
+  if (mode === 'standard') registerChart(
     'Evaluation loss by batch','Each point averages completed fixed evaluation boards.',ordered,
     [{label:'Evaluation loss',color:'#2563eb',values:lossValues},
       {label:'Five-batch average',color:'#16a34a',values:evaluationRolling(lossValues,5)}],
-    '',{focusRange:true}) : '';
-  const freshTierOne = mode === 'fresh' ? evaluationLineChart(
-    'Tier 1 win rate by player count',
-    'Descriptive rolling 10-batch win share across the same fixed fresh positions; relative share is not a standalone measure of model strength.',
-    ordered,['3','4','5'].map((playerCount,index) => ({label:`Tier 1 — ${playerCount}P`,
-      color:['#60a5fa','#4ade80','#fb923c'][index],values:evaluationRolling((() => {
-        const playerBatches = new Map(filteredEvaluationBatches(
-          records,map,players === 'all' ? playerCount : players
-        ).map(entry => [entry.batch,entry]));
-        return ordered.map(({batch}) => {
-          const entry = playerBatches.get(batch);
-          return entry && entry.tierGames['1']
-            ? (entry.tierWins['1'] || 0)/entry.tierGames['1']*100 : null;
-        });
-      })())})).filter((_series,index) => players === 'all' || players === String(index+3)),
-    '%',{maximum:100}) : '';
-  const gameQuality = '<section class="evaluation-group"><h3>Game quality / strength</h3>'
-    + '<p>Tier win shares are descriptive comparisons among policies from the same evolving model; a higher Tier 1 share is not automatically better.</p>'
-    + freshTierOne + evaluationLoss
-    + evaluationLineChart('Win share by tier','Rolling 10-batch policy-tier shares.',ordered,
-      winSeries,'%',{maximum:100,baseline:randomBaseline})
-    + evaluationLineChart('Average final score by tier',
+    '',{focusRange:true});
+  registerChart('Win share by tier','Rolling 10-batch policy-tier shares; a higher Tier 1 share is not automatically better.',ordered,
+      winSeries,'%',{maximum:100,baseline:randomBaseline});
+  registerChart('Average final score by tier',
       'Rolling 10-batch averages across the same fixed positions.',ordered,scoreSeries,
-      ' points',{focusRange:true,tickStep:5})
-    + evaluationLineChart('Average interactions per game',
+      ' points',{focusRange:true,tickStep:5});
+  registerChart('Average interactions per game',
       'Counts recorded interactions, including multi-step clicks and automatic transitions, in all recorded games.',ordered,
-      [{label:'Interactions/game',color:'#2563eb',values:interactionValues}],' interactions')
-    + evaluationLineChart('Average paid actions per game',
-      'Counts paid Hansa actions in all recorded games; multi-click workflows count once.',ordered,
-      [{label:'Paid actions/game',color:'#16a34a',values:paidActionValues}],' paid actions')
-    + turnLengthChart(ordered)
-    + (benchmark ? evaluationLineChart('Fresh-game interaction-limit rate',
-      'Percent of recorded fresh evaluation results ending at the interaction limit; excludes unrecorded failed attempts.',ordered,
-      [{label:'Interaction-limit rate',color:'#dc2626',values:ordered.map(entry =>
-        entry.timeouts/entry.games*100)}],'%',{maximum:100}) : '') + '</section>';
-  const moveExecution = '<section class="evaluation-group"><h3>Move execution</h3>'
-    + '<p>Counts observed actions in all recorded games, including incomplete games.</p>'
-    + evaluationLineChart('Move capacity utilization by depth',
+      [{label:'Interactions/game',color:'#2563eb',values:interactionValues}],' interactions');
+  chartGroup = "Move execution";
+  registerChart('Move capacity utilization by depth',
       'In unmasked evaluation games, percent of normal Move workflows that used all pieces they were actually capable of moving.',ordered,
       [2,3,4,5].map((capacity,index) => ({label:`Move${capacity}`,
         color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:ordered.map(entry => {
           const value=movementRatio(entry,`normal_move_capacity_${capacity}_moved_${capacity}`,
             `normal_move_effective_capacity_${capacity}_moves`);
           return value === null ? null : value*100;
-        })})),'%',{maximum:100})
-    + evaluationLineChart('Avoidable Move1 %',
+        })})),'%',{maximum:100});
+  registerChart('Avoidable Move1 %',
       'Normal Moves that stopped after one piece even though effective capacity was at least two.',
       ordered,[{label:'Avoidable Move1',color:'#dc2626',values:ordered.map(entry => {
         const value=avoidableMove1Ratio(entry); return value === null ? null : value*100;
-      })}],'%',{maximum:100})
-    + evaluationLineChart('Movement pathology','Bad movement outcomes per 100 normal Moves. '
+      })}],'%',{maximum:100});
+  registerChart('Movement pathology','Bad movement outcomes per 100 normal Moves. '
       + 'Permanent Move Any 2 and inseparable legacy counts are excluded.',
-      ordered,pathologySeries,' / 100',{maximum:100})
-    + evaluationLineChart('Move → Claim effectiveness',
+      ordered,pathologySeries,' / 100',{maximum:100});
+  registerChart('Move → Claim effectiveness',
       'Percent of route-creating Moves followed by an immediate Claim.',ordered,
       [{label:'Overall',color:'#2563eb',values:ordered.map(entry => {
         const value=movementRatio(entry,'move_claim_conversions','moves_creating_claimable_route');
@@ -648,20 +581,16 @@ function renderEvaluationPanel(container) {
           'single_piece_move_claim_conversions','moves_creating_claimable_route',
           'single_piece_moves_creating_claimable_route');
         return value === null ? null : value*100;
-      })}],'%',{maximum:100})
-    + evaluationLineChart('Move usage',
-      'Normal Move actions as a percent of paid actions. Higher usage is not inherently better; intelligent execution matters more than frequency.',ordered,
-      [{label:'Normal Move actions',color:'#2563eb',values:ordered.map(entry => {
-        const value=moveRatio(entry); return value === null ? null : value*100;
-      })}],'%',{maximum:100}) + '</section>';
-  const continuationQ1 = evaluationLineChart('Move continuation Q1 pickup by holding depth',
+      })}],'%',{maximum:100});
+  chartGroup = "Move continuation training";
+  registerChart('Move continuation Q1 pickup by holding depth',
     'Training telemetry showing how often a continuation pickup is the Q1 semantic family before placement at each holding depth.',
     trainingReadiness,[1,2,3,4].map((depth,index) => ({label:`H${depth}`,
       color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
         const value=readinessValue(entry,`move_pickup_ranking_holding_${depth}_q1_pickup_fraction`);
         return value === null ? null : value*100;
       })})),'%',{maximum:100});
-  const continuationTarget = evaluationLineChart('Move continuation ranking target',
+  registerChart('Move continuation ranking target',
     'Best pickup minus best premature placement. Above zero means a pickup is Q1; below zero means every pickup trails a placement.',
     trainingReadiness,[2,3,4].map((depth,index) => ({label:`H${depth}`,
       color:['#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry =>
@@ -673,31 +602,30 @@ function renderEvaluationPanel(container) {
   const strictMarginField = depth => depth === 1
     ? 'move_pickup_ranking_holding_1_margin_satisfied_fraction'
     : `move_pickup_ranking_holding_${depth}_strict_margin_satisfied_fraction`;
-  const advancedMove = '<details class="diagnostic-section"><summary>Advanced Move diagnostics</summary>'
-    + '<p>H1 still optimizes the strict boundary. For H2/H3/H4 these retained strict-family measures are secondary diagnostics.</p>'
-    + evaluationLineChart('Strict worst-pickup boundary gap',
+  chartGroup = "Advanced Move diagnostics";
+  registerChart('Strict worst-pickup boundary gap',
       'Worst pickup minus best premature placement by holding depth.',trainingReadiness,
       [1,2,3,4].map((depth,index) => ({label:`H${depth}`,
         color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],
         values:trainingReadiness.map(entry => readinessValue(entry,strictGapField(depth)))})),
-      '',{focusRange:true,allowNegative:true,zeroReference:true})
-    + evaluationLineChart('Strict margin satisfied',
+      '',{focusRange:true,allowNegative:true,zeroReference:true});
+  registerChart('Strict margin satisfied',
       'Percent of samples where the worst pickup leads the best placement by the full margin.',
       trainingReadiness,[1,2,3,4].map((depth,index) => ({label:`H${depth}`,
         color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
           const value=readinessValue(entry,strictMarginField(depth));
           return value === null ? null : value*100;
-        })})),'%',{maximum:100})
-    + evaluationLineChart('All pickups above all placements',
+        })})),'%',{maximum:100});
+  registerChart('All pickups above all placements',
       'Retained strict-family ordering diagnostic by holding depth.',trainingReadiness,
       [1,2,3,4].map((depth,index) => ({label:`H${depth}`,
         color:['#2563eb','#16a34a','#f59e0b','#7c3aed'][index],values:trainingReadiness.map(entry => {
           const value=readinessValue(entry,
             `move_pickup_ranking_holding_${depth}_all_pickups_above_all_placements_fraction`);
           return value === null ? null : value*100;
-        })})),'%',{maximum:100}) + '</details>';
-  const optimizationDiagnostics = '<details class="diagnostic-section"><summary>Advanced optimization diagnostics</summary>'
-    + evaluationLineChart('Independent Q-gradient norms',
+        })})),'%',{maximum:100});
+  chartGroup = "Advanced optimization diagnostics";
+  registerChart('Independent Q-gradient norms',
       'Primary-Q and Move-ranking streams before and after independent clipping, plus their combined norm.',
       trainingReadiness,[['Primary Q preclip','q_primary_grad_norm_preclip','#2563eb'],
         ['Primary Q postclip','q_primary_grad_norm_postclip','#60a5fa'],
@@ -705,35 +633,40 @@ function renderEvaluationPanel(container) {
         ['Move ranking postclip','move_ranking_grad_norm_postclip','#4ade80'],
         ['Combined after independent clip','q_combined_grad_norm_after_independent_clip','#7c3aed']]
         .map(([label,field,color]) => ({label,color,values:trainingReadiness.map(entry =>
-          readinessValue(entry,field))})),'',{focusRange:true})
-    + evaluationLineChart('Independent Q-gradient clip scales',
+          readinessValue(entry,field))})),'',{focusRange:true});
+  registerChart('Independent Q-gradient clip scales',
       'Fraction of each gradient stream retained by its independent clipping step.',trainingReadiness,
       [['Primary Q','q_primary_grad_clip_scale','#2563eb'],
         ['Move ranking','move_ranking_grad_clip_scale','#16a34a']]
         .map(([label,field,color]) => ({label,color,values:trainingReadiness.map(entry => {
           const value=readinessValue(entry,field); return value === null ? null : value*100;
-        })})),'%',{maximum:100})
-    + evaluationLineChart('Primary-Q / Move-ranking gradient cosine',
+        })})),'%',{maximum:100});
+  registerChart('Primary-Q / Move-ranking gradient cosine',
       'Directional alignment of the independently accumulated gradient streams.',trainingReadiness,
       [{label:'Gradient cosine',color:'#7c3aed',values:trainingReadiness.map(entry =>
         readinessValue(entry,'q_primary_move_ranking_grad_cosine'))}],
-      '',{focusRange:true,allowNegative:true,zeroReference:true}) + '</details>';
-  panel.innerHTML = latestSummary + status + gameQuality + moveExecution
-    + '<section class="evaluation-group"><h3>Move continuation training</h3>'
-    + continuationQ1 + continuationTarget + '</section>' + advancedMove
-    + optimizationDiagnostics;
+      '',{focusRange:true,allowNegative:true,zeroReference:true});
+  const selector = container.querySelector('[data-evaluation-metric]');
+  const previous = selector.value;
+  const groups = [...new Set(charts.map(chart=>chart.group))];
+  selector.innerHTML = groups.map(group=>`<optgroup label="${evaluationEscape(group)}">`
+    + charts.filter(chart=>chart.group===group).map(chart=>`<option value="${evaluationEscape(chart.args[0])}">${evaluationEscape(chart.args[0])}</option>`).join('')
+    + '</optgroup>').join('');
+  if (charts.some(chart=>chart.args[0]===previous)) selector.value=previous;
+  const selected=charts.find(chart=>chart.args[0]===selector.value);
+  const args = selected ? selected.args : null;
+  if (args) args[5] = {...args[5],zeroRange:container.querySelector('[data-evaluation-range]').value==='zero'};
+  panel.innerHTML = latestSummary + status
+    + (selected && selected.group === "Move execution" ? '<p class="hint">Counts observed actions in all recorded games, including incomplete games.</p>' : '')
+    + (selected ? evaluationLineChart(...args) : '<p class="hint">No data available.</p>');
 }
-document.querySelectorAll('.training-turn-performance').forEach(container => {
-  const update = () => renderTrainingTurnPanel(container);
-  ['map','players','phase'].forEach(field =>
-    container.querySelector(`[data-training-turn-${field}]`).addEventListener('change', update));
-  update();
-});
 document.querySelectorAll('.evaluation-performance').forEach(container => {
   const update = () => renderEvaluationPanel(container);
   container.querySelector('[data-evaluation-type]').addEventListener('change', update);
   container.querySelector('[data-evaluation-map]').addEventListener('change', update);
   container.querySelector('[data-evaluation-players]').addEventListener('change', update);
+  container.querySelector('[data-evaluation-metric]').addEventListener('change', update);
+  container.querySelector('[data-evaluation-range]').addEventListener('change', update);
   update();
 });
 """  # noqa: E501 - Embedded JavaScript follows JavaScript formatting conventions.
@@ -1314,8 +1247,8 @@ def _svg_grouped_bar_chart(
     values, *, maximum, suffix="", baselines=None, group_by_player_count=False
 ):
     """Render one narrow bar for every tier/player-count combination."""
-    width, height = 1000, 320
-    left, right, top, bottom = 52, 986, 18, 240
+    width, height = 1000, 250
+    left, right, top, bottom = 52, 986, 18, 186
     plot_height = bottom - top
     colors = PLAYER_COLORS
 
@@ -1377,7 +1310,7 @@ def _svg_grouped_bar_chart(
             )
         else:
             bars.append(
-                f'<g><title>{html.escape(detail)}</title><text x="{center:.2f}" y="232" '
+                f'<g><title>{html.escape(detail)}</title><text x="{center:.2f}" y="{bottom - 8}" '
                 'text-anchor="middle" class="no-data">N/A</text></g>'
             )
         if baselines is not None:
@@ -1388,12 +1321,12 @@ def _svg_grouped_bar_chart(
                 'class="svg-baseline"/>'
             )
         bars.append(
-            f'<text x="{center:.2f}" y="263" text-anchor="middle" class="tier-label">'
+            f'<text x="{center:.2f}" y="{bottom + 20}" text-anchor="middle" class="tier-label">'
             f"T{html.escape(tier)}</text>"
             + (
                 ""
                 if group_by_player_count
-                else f'<text x="{center:.2f}" y="279" text-anchor="middle">'
+                else f'<text x="{center:.2f}" y="{bottom + 36}" text-anchor="middle">'
                 f"{html.escape(player_count)}p</text>"
             )
         )
@@ -1402,7 +1335,7 @@ def _svg_grouped_bar_chart(
         for player_count, centers in group_centers.items():
             center = sum(centers) / len(centers)
             bars.append(
-                f'<text x="{center:.2f}" y="286" text-anchor="middle" '
+                f'<text x="{center:.2f}" y="{bottom + 42}" text-anchor="middle" '
                 f'class="chart-group-label">{html.escape(player_count)} players</text>'
             )
 
@@ -1705,47 +1638,6 @@ def _training_readiness_records(map_player_batches):
     ]
 
 
-def _training_turn_dashboard(counts):
-    records = [
-        {
-            "map": str(map_value),
-            "players": str(player_value),
-            "phase": phase,
-            "batch": batch,
-            "completed": totals["completed"],
-            "turnGames": totals["turn_games"],
-            "turnTotal": totals["turn_total"],
-        }
-        for (map_value, player_value, phase, batch), totals in sorted(
-            counts["training_turn_batches"].items()
-        )
-    ]
-    if not records:
-        return ""
-    data = json.dumps(records, separators=(",", ":")).replace("</", "<\\/")
-    return f"""
-    <section class="card training-turn-performance">
-      <div class="chart-heading">
-      <h2>Training — player turns</h2>
-      <label>Board: <select data-training-turn-map><option value="all">All maps</option>
-      <option value="1">Map 1</option><option value="2">Map 2</option>
-      <option value="3">Map 3</option></select></label>
-      <label>Players: <select data-training-turn-players><option value="all">All players</option>
-      <option value="3">3 players</option><option value="4">4 players</option>
-      <option value="5">5 players</option></select></label>
-      <label>Starting phase: <select data-training-turn-phase>
-      <option value="all">All phases</option><option value="fresh">Fresh</option>
-      <option value="early">Early</option><option value="mid">Mid</option>
-      <option value="late">Late</option><option value="end">End</option></select></label></div>
-      <script type="application/json" data-training-turn-data>{data}</script>
-      <div data-training-turn-panel></div>
-      <p class="hint">Each point averages completed training games in one batch.
-        Compare the same starting phase, map and player count; later starts
-        naturally have fewer turns remaining.</p>
-    </section>
-    """
-
-
 def _evaluation_dashboard(counts):
     standard_records = _evaluation_records(counts["evaluation_map_player_batches"])
     fresh_records = _evaluation_records(counts["fresh_evaluation_map_player_batches"])
@@ -1781,7 +1673,9 @@ def _evaluation_dashboard(counts):
       <option value="3">Map 3</option></select></label>
       <label>Players: <select data-evaluation-players><option value="all">All players</option>
       <option value="3">3 players</option><option value="4">4 players</option>
-      <option value="5">5 players</option></select></label></div>
+      <option value="5">5 players</option></select></label>
+      <label>Diagnostic: <select data-evaluation-metric></select></label>
+      <label>Y-axis: <select data-evaluation-range><option value="fit">Fit data</option><option value="zero">From zero</option></select></label></div>
       <script type="application/json" data-evaluation-data>{evaluation_data}</script>
       <div data-evaluation-panel></div>
       <p class="hint">Each point summarizes one batch of fixed evaluation positions.
@@ -1840,154 +1734,6 @@ def _representation_scope(counts, row_count=0, source_path=""):
     )
 
 
-def _earned_upgrade_batch_graph(counts, run_type):
-    records = sorted(
-        (batch, record)
-        for (kind, batch), record in counts.get("earned_upgrade_batches", {}).items()
-        if kind == run_type
-    )
-    if not records:
-        return ""
-    labels = (*EARNED_UPGRADE_ABILITIES, "all upgrades")
-    colors = ("#60a5fa", "#4ade80", "#eab308", "#c084fc", "#fb923c", "#f8fafc")
-    points = []
-    for batch, record in records:
-        averages = [value / record["player_games"] for value in record["totals"]]
-        points.append((batch, (*averages, sum(averages))))
-    maximum = max(1, math.ceil(max(values[-1] for _, values in points)))
-    start, end = points[0][0], points[-1][0]
-    width, height, left, right, top, bottom = 1000, 260, 55, 980, 18, 220
-    svg = []
-    for fraction in (0, 0.25, 0.5, 0.75, 1):
-        y = bottom - fraction * (bottom - top)
-        svg.append(
-            f'<line x1="{left}" x2="{right}" y1="{y}" y2="{y}" class="svg-grid"/>'
-            f'<text x="{left - 7}" y="{y + 4}" text-anchor="end">{fraction * maximum:.2f}</text>'
-        )
-    for index, (label, color) in enumerate(zip(labels, colors)):
-        coords = []
-        for batch, values in points:
-            x = left + (right - left) * (batch - start) / max(1, end - start)
-            y = bottom - (bottom - top) * values[index] / maximum
-            coords.append(f"{x:.2f},{y:.2f}")
-            svg.append(
-                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2" fill="{color}">'
-                f"<title>Batch {batch}: {label.title()} {values[index]:.2f}/player-game</title></circle>"
-            )
-        svg.append(
-            f'<polyline fill="none" stroke="{color}" stroke-width="1.5" '
-            f'points="{" ".join(coords)}"/>'
-        )
-    svg.append(f'<text x="{left}" y="242">Batch {start}</text>')
-    if end != start:
-        svg.append(f'<text x="{right}" y="242" text-anchor="end">Batch {end}</text>')
-    legend = " · ".join(
-        f'<span style="color:{color}">{label.title()}</span>'
-        for label, color in zip(labels, colors)
-    )
-    return (
-        "<h4>All-stage ability averages by batch</h4>"
-        f'<p class="hint">{legend}</p><svg class="tier-svg" viewBox="0 0 {width} {height}" '
-        f'role="img">{"".join(svg)}</svg>'
-    )
-
-
-def _fresh_upgrade_trend(points):
-    """Least-squares fit across recorded batch numbers, not a rolling average."""
-    if len(points) < 2:
-        return ()
-    mean_x = statistics.fmean(batch for batch, _, _ in points)
-    mean_y = statistics.fmean(value for _, value, _ in points)
-    variance = sum((batch - mean_x) ** 2 for batch, _, _ in points)
-    if not variance:
-        return ()
-    slope = sum((batch - mean_x) * (value - mean_y) for batch, value, _ in points) / variance
-    return tuple(
-        (batch, mean_y + slope * (batch - mean_x)) for batch in (points[0][0], points[-1][0])
-    )
-
-
-def _fresh_upgrade_player_count_graph(counts):
-    """One comparable series per table size, excluding evaluation and other stages."""
-    records = counts.get("fresh_earned_upgrade_batches", {})
-    points = {
-        n: [
-            (batch, record["upgrades"] / (n * record["games"]), record["games"])
-            for (batch, size), record in sorted(records.items())
-            if size == n
-        ]
-        for n in (3, 4, 5)
-    }
-    title = "Fresh training: average earned upgrades per player, by player count"
-    if not records:
-        return f"<h3>{title}</h3><p>No measured Fresh training games in this selection.</p>"
-    trends = {n: _fresh_upgrade_trend(values) for n, values in points.items()}
-    batches = sorted({batch for values in points.values() for batch, _, _ in values})
-    y_values = [value for values in points.values() for _, value, _ in values]
-    y_values.extend(value for trend in trends.values() for _, value in trend)
-    minimum = min(0, math.floor(min(y_values)))
-    maximum = max(1, math.ceil(max(y_values)))
-    left, right, top, bottom = 62, 972, 24, 240
-    start, end = batches[0], batches[-1]
-
-    def x(batch):
-        return left + (right - left) * (batch - start) / max(1, end - start)
-
-    def y(value):
-        return bottom - (bottom - top) * (value - minimum) / (maximum - minimum)
-
-    svg = []
-    for fraction in (0, 0.25, 0.5, 0.75, 1):
-        value = minimum + fraction * (maximum - minimum)
-        yy = y(value)
-        svg.append(
-            f'<line x1="{left}" x2="{right}" y1="{yy:.2f}" y2="{yy:.2f}" class="svg-grid"/>'
-            f'<text x="{left - 7}" y="{yy + 4:.2f}" text-anchor="end">{value:.2f}</text>'
-        )
-    # At most seven evenly spaced observed batch labels; every point is retained.
-    indices = sorted({round(i * (len(batches) - 1) / 6) for i in range(7)})
-    for i in indices:
-        batch = batches[i]
-        svg.append(f'<text x="{x(batch):.2f}" y="260" text-anchor="middle">{batch}</text>')
-    svg.append('<text x="517" y="280" text-anchor="middle">Training batch</text>')
-    legend = []
-    for n, color in zip((3, 4, 5), ("#60a5fa", "#4ade80", "#fb923c")):
-        values = points[n]
-        if not values:
-            legend.append(f'<span style="color:{color}">{n}P: no measured games</span>')
-            continue
-        batch, value, games = values[-1]
-        legend.append(
-            f'<span style="color:{color}">{n}P: {value:.2f} (batch {batch}, {games} games)</span>'
-        )
-        if trends[n]:
-            (a, av), (b, bv) = trends[n]
-            svg.append(
-                f'<line class="fresh-upgrade-trend" data-player-count="{n}" '
-                f'x1="{x(a):.2f}" y1="{y(av):.2f}" x2="{x(b):.2f}" y2="{y(bv):.2f}" '
-                f'stroke="{color}" stroke-width="2" stroke-dasharray="8 5"/>'
-            )
-        svg.append(
-            f'<polyline fill="none" stroke="{color}" stroke-width="2" '
-            f'points="{" ".join(f"{x(batch):.2f},{y(value):.2f}" for batch, value, _ in values)}"/>'
-        )
-        for batch, value, games in values:
-            svg.append(
-                f'<circle class="fresh-upgrade-point" data-player-count="{n}" '
-                f'cx="{x(batch):.2f}" cy="{y(value):.2f}" r="4" fill="{color}">'
-                f"<title>Batch {batch}: {n}P — {value:.2f} upgrades/player ({games} games)</title></circle>"
-            )
-    return (
-        f"<h3>{title}</h3>"
-        '<p class="hint">Actual independently earned ability upgrades divided by player seats. '
-        "Solid lines = batch averages; dashed lines = straight least-squares trend (two or more batches). "
-        "Hover over points for exact averages and game counts. Unknown games are excluded; measured zero counts.</p>"
-        f'<p class="tier-legend">{" · ".join(legend)}</p>'
-        f'<svg class="tier-svg" id="fresh-upgrades-by-player-count" viewBox="0 0 1000 290" '
-        f'role="img" aria-label="{title}">{"".join(svg)}</svg>'
-    )
-
-
 def _earned_upgrades_dashboard(counts):
     """Separate actual training and evaluation advancements, with denominators and coverage."""
     groups = counts.get("earned_upgrade_groups", {})
@@ -2007,10 +1753,8 @@ def _earned_upgrades_dashboard(counts):
             )
             continue
         overall = groups[run_type, "overall", "all", "All players"]
-        maximum = max(1, *overall["totals"])
         bars = "".join(
-            f'<tr><td>{ability.title()}</td><td><div class="bar" style="width:'
-            f'{100 * total / maximum:.3f}%"></div></td><td>{total:,}</td>'
+            f"<tr><td>{ability.title()}</td><td>{total:,}</td>"
             f"<td>{total / overall['player_games']:.2f}</td></tr>"
             for ability, total in zip(EARNED_UPGRADE_ABILITIES, overall["totals"])
         )
@@ -2052,12 +1796,11 @@ def _earned_upgrades_dashboard(counts):
             f"<h3>{run_type.title()}</h3>"
             f"<p>Measured {known:,} completed games; {unknown:,} historical/unknown excluded. "
             f"{overall['player_games']:,} players counted across those games.</p>"
-            f"<table><thead><tr><th>Ability</th><th>Total graph</th><th>Total</th>"
+            f"<table><thead><tr><th>Ability</th><th>Total</th>"
             f"<th>Average per player</th></tr></thead><tbody>{bars}</tbody></table>"
             f"<p>Total independently earned upgrades: {sum(overall['totals']):,}. "
             "Each cell shows upgrades per player (top) and the total (bottom). "
             "Each player in each game counts once, even if they earn no upgrades.</p>"
-            + _earned_upgrade_batch_graph(counts, run_type)
             + "".join(sections)
         )
     return (
@@ -2066,7 +1809,6 @@ def _earned_upgrades_dashboard(counts):
         "bonus-marker upgrades. Starting upgrades and forced lesson actions are excluded. "
         "Zero means measured no advances; unknown historical games are not counted. "
         "Stage is the starting board stage, not when the upgrade occurred.</p>"
-        + _fresh_upgrade_player_count_graph(counts)
         + "".join(panels)
         + "</section>"
     )
@@ -2114,7 +1856,7 @@ font-size:12px; z-index:2; }}
 table {{ width:100%; border-collapse:collapse; }} td {{ padding:4px; border-bottom:1px solid #334155; }}
 td:last-child {{ text-align:right; }} .legend span {{ margin-right:18px; }}
 .bar {{ height:14px; background:#22c55e; min-width:2px; }} th {{ text-align:left; }}
-.performance-grid {{ display:grid; grid-template-columns:1fr; gap:24px; }}
+.performance-grid {{ display:grid; grid-template-columns:1fr; gap:12px; }}
 .performance-grid h3 {{ margin:0 0 8px; font-size:14px; }}
 .tier-svg {{ width:100%; height:auto; }} .tier-svg text {{ font:11px system-ui; fill:#cbd5e1; }}
 .tier-svg .tier-label {{ font-weight:600; }} .svg-grid {{ stroke:#475569; stroke-width:1; }}
@@ -2126,9 +1868,11 @@ td:last-child {{ text-align:right; }} .legend span {{ margin-right:18px; }}
 .score-summary td {{ text-align:center; white-space:nowrap; }}
 .score-results {{ margin-top:24px; }} .score-results > h3 {{ margin-bottom:4px; }}
 .score-results > p {{ margin-top:0; }} .score-summary-grid {{ display:grid;
-grid-template-columns:1fr; gap:20px; margin-top:18px; }}
+grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-top:18px; }}
 .score-summary-grid > div > h3 {{ margin:0 0 8px; }}
-.score-summary-grid .score-summary {{ margin-top:0; overflow-x:auto; }}
+.score-summary-grid .score-summary {{ margin-top:0; overflow-x:auto; font-size:13px; }}
+.score-summary-grid td {{ white-space:normal; }}
+@media (max-width:920px) {{ .score-summary-grid {{ grid-template-columns:1fr; }} }}
 .tier-svg .no-data {{ fill:#94a3b8; font-size:9px; }}
 .evaluation-chart {{ margin-top:24px; padding-top:18px; border-top:1px solid #334155; }}
 .evaluation-chart h3 {{ margin:0 0 4px; }}
@@ -2165,7 +1909,6 @@ border-radius:8px; background:#172033; }}
 {_tier_scope_dashboard(counts)}
 {overview_html(counts)}
 <details class="card"><summary>Detailed upgrade breakdowns</summary>{_earned_upgrades_dashboard(counts)}</details>
-<details class="card"><summary>Detailed training statistics</summary>{_training_turn_dashboard(counts)}</details>
 <details class="card"><summary>Detailed evaluation and movement diagnostics</summary>{_evaluation_dashboard(counts)}</details>
 <details class="card optimization-heading"><summary>Optimization diagnostics</summary>
 <p>Raw loss helps monitor optimization, not playing strength.</p>{charts}</details>

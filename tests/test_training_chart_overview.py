@@ -2,12 +2,14 @@
 
 import csv
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from tools.chart_training_results import build_dashboard, read_results
-from tools.training_chart_overview import overview_records
+from tools.training_chart_overview import METRICS, METRIC_GROUPS, OVERVIEW_SCRIPT, overview_records
 
 
 class CompactTrainingDashboardTests(unittest.TestCase):
@@ -49,6 +51,35 @@ class CompactTrainingDashboardTests(unittest.TestCase):
             n, series, counts = read_results(path, 100, representation)
             page = build_dashboard(n, series, counts, path)
             return counts, page
+
+    def test_every_metric_has_exactly_one_selector_group(self):
+        keys = [key for group in METRIC_GROUPS.values() for key in group]
+        self.assertCountEqual(keys, METRICS.keys())
+        self.assertEqual(len(keys), len(set(keys)))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
+    def test_fitted_axis_keeps_all_data_and_handles_constant_ranges(self):
+        # Run the actual JavaScript used in the HTML without requiring a browser.
+        start = OVERVIEW_SCRIPT.index("function overviewAxis(")
+        end = OVERVIEW_SCRIPT.index("function renderOverview(", start)
+        code = (
+            OVERVIEW_SCRIPT[start:end]
+            + """
+        const assert = require('node:assert/strict');
+        const fitted = overviewAxis([.4,.45,.5]);
+        assert(fitted.minimum >= .3 && fitted.minimum <= .4);
+        assert(fitted.maximum >= .5 && fitted.maximum <= .65);
+        assert.equal(overviewAxis([.4,.5], {zero:true}).minimum,0);
+        assert.equal(overviewAxis([32,42],{zero:true,percent:true}).maximum,100);
+        for (const values of [[0], [100], [.0002,.0003], [-1,-.95], [99,100], [1,500]]) {
+          const a=overviewAxis(values,{percent:true});
+          assert(a.minimum<=Math.min(...values) && a.maximum>=Math.max(...values));
+          assert(a.maximum>a.minimum);
+          assert(a.ticks.length>1 && a.ticks.length<12);
+        }
+        """
+        )
+        subprocess.run(["node", "-e", code], check=True, capture_output=True, text=True)
 
     def test_metrics_have_matching_denominators_and_distinguish_zero_from_missing(self):
         ranks = [
@@ -137,6 +168,53 @@ class CompactTrainingDashboardTests(unittest.TestCase):
         self.assertEqual(entry["metrics"]["setup_q1"], [0, 2, 2])
         self.assertEqual(entry["metrics"]["claim"], [1, 1, 1])
         self.assertEqual(entry["losses"], [20, 8])
+
+    def test_score_floors_end_triggers_and_planner_coverage(self):
+        counts, _ = self.read(
+            [
+                self.row(
+                    1,
+                    final_player_scores="[31,16,8]",
+                    completion_reason="20_points+bonus_markers_exhausted",
+                    route_planning_enabled="True",
+                    route_plan_attempts=10,
+                    route_plans_committed=4,
+                    route_plans_converted=3,
+                    route_plans_aborted=1,
+                    strategic_grant_plans=1,
+                    strategic_recovery_plans=2,
+                ),
+                self.row(
+                    2,
+                    final_player_scores="[41,12,2]",
+                    completion_reason="full_cities",
+                    route_planning_enabled="True",
+                    route_plan_attempts=8,
+                    route_plans_committed=0,
+                    route_plans_converted=0,
+                    route_plans_aborted=0,
+                    strategic_grant_plans=0,
+                    strategic_recovery_plans=0,
+                ),
+                self.row(3, final_player_scores="", completion_reason="normal"),
+                self.row(4, final_player_scores="[1,1,0]", completion_reason="action_limit"),
+            ]
+        )
+        entry = counts["overview_batches"][
+            "training", "fresh", "1", "3", 1008, 0, "unknown", "unknown"
+        ]
+        self.assertEqual(entry["min_score"], [2, 2])
+        metrics = entry["metrics"]
+        self.assertEqual(metrics["floor"], [10, 2, 2])
+        self.assertEqual(metrics["low_scores"], [2, 6, 2])
+        for key in ("end_points", "end_markers", "end_cities"):
+            self.assertEqual(metrics[key], [1, 2, 2])
+        self.assertEqual(metrics["plans_per_game"], [3, 2, 2])
+        self.assertEqual(metrics["plan_acceptance"], [4, 18, 2])
+        self.assertEqual(metrics["plan_conversion"], [3, 4, 1])
+        self.assertEqual(metrics["plan_abort"], [1, 4, 1])
+        self.assertEqual(metrics["grant_plans"], [1, 2, 2])
+        self.assertEqual(metrics["recovery_plans"], [2, 2, 2])
 
     def test_sources_and_stages_are_separate_and_old_suite_is_excluded(self):
         counts, page = self.read(

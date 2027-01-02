@@ -6,12 +6,12 @@ import unittest
 
 from tools.chart_training_results import (
     DASHBOARD_SCRIPT,
+    OVERVIEW_SCRIPT,
     NORMAL_MOVE_CAPACITY_FIELDS,
     Series,
     _chart_ceiling,
     _evaluation_dashboard,
     _evaluation_records,
-    _fresh_upgrade_trend,
     _latest_complete_evaluation_summary,
     _statistics,
     _tier_player_count_charts,
@@ -80,24 +80,23 @@ class TrainingResultsChartTests(unittest.TestCase):
                 (1011, 5): {"games": 1, "upgrades": 9},
             },
         )
-        self.assertEqual(page.count('id="fresh-upgrades-by-player-count"'), 1)
-        self.assertIn("Batch 1008: 3P — 2.17 upgrades/player (2 games)", page)
-        self.assertIn("Batch 1008: 4P — 2.25 upgrades/player (1 games)", page)
-        self.assertIn("Batch 1008: 5P — 0.00 upgrades/player (1 games)", page)
-        self.assertIn("Batch 1011: 5P — 1.80 upgrades/player (1 games)", page)
-        self.assertIn('class="fresh-upgrade-trend" data-player-count="3"', page)
-        self.assertIn('class="fresh-upgrade-trend" data-player-count="5"', page)
-        self.assertNotIn('class="fresh-upgrade-trend" data-player-count="4"', page)
-        self.assertEqual(page.count('class="fresh-upgrade-point"'), 6)
-
-    def test_fresh_upgrade_trend_is_least_squares_on_actual_batch_numbers(self):
-        self.assertEqual(_fresh_upgrade_trend([(1008, 2.13, 15)]), ())
-        trend = _fresh_upgrade_trend([(1008, 2, 15), (1010, 4, 2), (1013, 7, 3)])
-        self.assertEqual(tuple(batch for batch, _ in trend), (1008, 1013))
-        self.assertAlmostEqual(trend[0][1], 2)
-        self.assertAlmostEqual(trend[-1][1], 7)
-        trend = _fresh_upgrade_trend([(1008, 2, 5), (1009, 5, 5), (1010, 2, 5)])
-        self.assertEqual(trend, ((1008, 3), (1010, 3)))
+        # The compact selector is now the only upgrade trend plot.
+        self.assertNotIn('id="fresh-upgrades-by-player-count"', page)
+        data = json.loads(page.split("data-overview-data>", 1)[1].split("</script>", 1)[0])
+        metric = str(data["metricIndexes"]["upgrades"])
+        points = {
+            (record["batch"], record["players"]): record["metrics"][metric]
+            for record in data["records"]
+            if record["source"] == "training"
+            and record["stage"] == "fresh"
+            and metric in record["metrics"]
+        }
+        self.assertEqual(points[(1008, "3")], [13, 6, 2])
+        self.assertEqual(points[(1008, "4")], [9, 4, 1])
+        self.assertEqual(points[(1008, "5")], [0, 5, 1])
+        self.assertEqual(points[(1011, "5")], [9, 5, 1])
+        self.assertEqual(len(points), 6)
+        self.assertIn("data-trend", OVERVIEW_SCRIPT)
 
     def test_incomplete_training_rows_do_not_count_as_learned_games(self):
         fields = (
@@ -523,7 +522,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("Win share by tier", DASHBOARD_SCRIPT)
             self.assertIn("Average final score by tier", DASHBOARD_SCRIPT)
             self.assertIn("Average interactions per game", DASHBOARD_SCRIPT)
-            self.assertIn("Average paid actions per game", DASHBOARD_SCRIPT)
+            self.assertNotIn("Average paid actions per game", DASHBOARD_SCRIPT)
             self.assertIn("All maps", chart)
             self.assertIn("Map 1", chart)
             self.assertIn("All players", chart)
@@ -676,11 +675,12 @@ class TrainingResultsChartTests(unittest.TestCase):
         entry = counts["fresh_evaluation_map_player_batches"][("1", "3", 2)]
         self.assertEqual(entry["tier_games"][1], 1)
         self.assertNotIn(1, entry["tier_wins"])
-        self.assertIn(
-            """return entry && entry.tierGames['1']
-            ? (entry.tierWins['1'] || 0)/entry.tierGames['1']*100 : null;""",
-            DASHBOARD_SCRIPT,
-        )
+        matches = [
+            record
+            for key, record in counts["overview_batches"].items()
+            if key[0] == "evaluation" and key[1] == "fresh"
+        ]
+        self.assertEqual(matches[0]["metrics"]["tier1win"], [0, 1, 1])
 
     def test_evaluation_movement_metrics_are_aggregated_and_charted(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -832,7 +832,7 @@ class TrainingResultsChartTests(unittest.TestCase):
 
             _rows, _series, counts = read_results(path, 100)
             chart = _evaluation_dashboard(counts)
-            self.assertIn("Move usage", DASHBOARD_SCRIPT)
+            self.assertNotIn("Move usage", DASHBOARD_SCRIPT)
             self.assertIn("Avoidable Move1 %", DASHBOARD_SCRIPT)
             self.assertIn("Move capacity utilization by depth", DASHBOARD_SCRIPT)
             self.assertIn("Movement pathology", DASHBOARD_SCRIPT)
@@ -873,7 +873,6 @@ class TrainingResultsChartTests(unittest.TestCase):
                 "Avoidable Move1 %",
                 "Movement pathology",
                 "Move → Claim effectiveness",
-                "Move usage",
                 "Move continuation Q1 pickup by holding depth",
             )
             self.assertEqual(
@@ -886,10 +885,7 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn('"spent_action_count":150.0', chart)
             self.assertIn('"move_claim_conversions":3.0', chart)
             self.assertIn('"moves_creating_claimable_route":6.0', chart)
-            self.assertIn(
-                "movementRatio(entry, 'move_action_count', 'spent_action_count')",
-                DASHBOARD_SCRIPT,
-            )
+            self.assertIn("data-overview-metric", build_dashboard(_rows, _series, counts, path))
             self.assertIn(
                 "movementRatio(entry,'move_claim_conversions','moves_creating_claimable_route')",
                 DASHBOARD_SCRIPT,
@@ -999,14 +995,14 @@ class TrainingResultsChartTests(unittest.TestCase):
             self.assertIn("Latest 10 fully recorded batches", DASHBOARD_SCRIPT)
             self.assertIn("Ratios use summed numerators and denominators", DASHBOARD_SCRIPT)
             self.assertIn('"latestSummaries":', dashboard)
-            self.assertIn("Tier 1 win rate by player count", DASHBOARD_SCRIPT)
+            self.assertNotIn("Tier 1 win rate by player count", DASHBOARD_SCRIPT)
             self.assertIn("Average interactions per game", DASHBOARD_SCRIPT)
-            self.assertIn("Average paid actions per game", DASHBOARD_SCRIPT)
+            self.assertNotIn("Average paid actions per game", DASHBOARD_SCRIPT)
             self.assertIn("Interactions/game", DASHBOARD_SCRIPT)
-            self.assertIn("Paid actions/game", DASHBOARD_SCRIPT)
-            self.assertIn("Fresh-game interaction-limit rate", DASHBOARD_SCRIPT)
+            self.assertNotIn("Paid actions/game", DASHBOARD_SCRIPT)
+            self.assertNotIn("Fresh-game interaction-limit rate", DASHBOARD_SCRIPT)
             self.assertNotIn("Average game length", DASHBOARD_SCRIPT)
-            self.assertIn("Move usage", DASHBOARD_SCRIPT)
+            self.assertNotIn("Move usage", DASHBOARD_SCRIPT)
             self.assertIn("Move → Claim effectiveness", DASHBOARD_SCRIPT)
             self.assertIn('"standard":', dashboard)
             self.assertIn('"fresh":', dashboard)
@@ -1177,26 +1173,19 @@ class TrainingResultsChartTests(unittest.TestCase):
         self.assertEqual((fresh["turn_games"], fresh["turn_total"]), (1, 5))
         standard = counts["evaluation_map_player_batches"]["1", "3", 1]
         self.assertEqual((standard["turn_games"], standard["turn_total"]), (1, 2))
-        records = json.loads(
-            dashboard.split("data-training-turn-data>", 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("data-training-turn-data", dashboard)
+        payload = json.loads(dashboard.split("data-overview-data>", 1)[1].split("</script>", 1)[0])
+        metric = str(payload["metricIndexes"]["turns"])
+        record = next(
+            row
+            for row in payload["records"]
+            if row["source"] == "training"
+            and row["map"] == "1"
+            and row["players"] == "3"
+            and row["stage"] == "fresh"
         )
-        self.assertIn(
-            {
-                "map": "1",
-                "players": "3",
-                "phase": "fresh",
-                "batch": 1,
-                "completed": 3,
-                "turnGames": 2,
-                "turnTotal": 10,
-            },
-            records,
-        )
-        self.assertIn("data-training-turn-phase", dashboard)
-        self.assertIn("older records", DASHBOARD_SCRIPT.lower())
-        self.assertIn(
-            "entry.turnGames ? entry.turnTotal / entry.turnGames : null", DASHBOARD_SCRIPT
-        )
+        self.assertEqual(record["metrics"][metric], [10, 2, 2])
+        self.assertIn("data-overview-stage", dashboard)
 
     def test_dashboard_uses_one_loss_chart_and_compact_game_summary(self):
         with tempfile.TemporaryDirectory() as directory:

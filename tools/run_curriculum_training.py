@@ -308,7 +308,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--detailed-profiling",
         action="store_true",
-        help="Collect fine-grained action-loop timings (disabled by default)",
+        help="Show detailed per-game planner/action counters and collect fine-grained action-loop timings (disabled by default)",
     )
     parser.add_argument(
         "--full-income-square-green-city",

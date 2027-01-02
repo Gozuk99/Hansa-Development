@@ -2044,13 +2044,13 @@ class CurriculumTrainingTests(unittest.TestCase):
             )
             self.assertTrue(
                 any(
-                    "Training End   1/1: normal; 1 interactions; 5 paid actions;" in message
+                    "Training End   1/1: normal; turns unavailable;" in message
                     for message in messages
                 )
             )
             self.assertTrue(
                 any(
-                    "Evaluation game 1/1: normal; 1 interactions; 5 paid actions;" in message
+                    "Evaluation game 1/1: normal; turns unavailable;" in message
                     for message in messages
                 )
             )

@@ -665,26 +665,49 @@ def _rounded_seconds(value):
     return round(float(value), 2)
 
 
-def _route_plan_summary(trajectory):
+def _trajectory_turns(trajectory):
+    """Use the same turn definition for the terminal log and CSV."""
+    turn_numbers = getattr(trajectory, "turn_numbers", None)
+    terminal_turn = getattr(trajectory, "terminal_turn", None)
+    if turn_numbers is None or terminal_turn is None:
+        return None, None, None
+    starting_turn, ending_turn = turn_numbers
+    return starting_turn, ending_turn, ending_turn - starting_turn + int(terminal_turn)
+
+
+def _game_length_summary(trajectory, *, detailed=False):
+    _, _, turns = _trajectory_turns(trajectory)
+    summary = f"{turns} turns" if turns is not None else "turns unavailable"
+    if detailed:
+        summary += (
+            f"; {len(trajectory.action_trace)} interactions; "
+            f"{trajectory.spent_action_count} paid actions"
+        )
+    return summary
+
+
+def _route_plan_summary(trajectory, *, detailed=False):
     if not getattr(trajectory, "route_planning_enabled", False):
         return ""
     if (
         trajectory.route_plans_committed == trajectory.route_plans_converted
         and not trajectory.route_plans_aborted
     ):
-        summary = f"; plans {trajectory.route_plans_converted}/{trajectory.route_plan_attempts} completed, 0 aborted"
+        summary = (
+            f"; plans {trajectory.route_plans_converted}/{trajectory.route_plan_attempts} completed"
+        )
     else:
         summary = (
             f"; plans {trajectory.route_plans_committed}/{trajectory.route_plan_attempts} committed, "
             f"{trajectory.route_plans_converted} completed, {trajectory.route_plans_aborted} aborted"
         )
+    if not detailed:
+        return summary
     summary += f", {trajectory.route_plan_interactions} planned interactions, {trajectory.route_plan_seconds:.2f}s"
     strategic = tuple(getattr(trajectory, field, 0) for field in STRATEGIC_COACH_COUNT_FIELDS)
     if any(strategic):
         responses, grants, recoveries = strategic
-        summary += (
-            f"; strategy: {responses} responses, {grants} grant plans, {recoveries} recovery plans"
-        )
+        summary += f"; strategy: {responses} responses, {grants} extra-action marker plans, {recoveries} empty-reserve recovery plans"
     mode = getattr(trajectory, "adaptive_goal_mode", "off")
     if mode == "off":
         return summary
@@ -1420,12 +1443,7 @@ class CurriculumRunner:
         adaptive_goal_mode = getattr(trajectory, "adaptive_goal_mode", "off")
         if adaptive_goal_mode not in ADAPTIVE_GOAL_MODES:
             adaptive_goal_mode = "unknown"
-        turn_numbers = getattr(trajectory, "turn_numbers", None)
-        terminal_turn = getattr(trajectory, "terminal_turn", None)
-        starting_turn = ending_turn = turn_count = None
-        if turn_numbers is not None and terminal_turn is not None:
-            starting_turn, ending_turn = turn_numbers
-            turn_count = ending_turn - starting_turn + int(terminal_turn)
+        starting_turn, ending_turn, turn_count = _trajectory_turns(trajectory)
         scenario_label = descriptor.scenario or stage.name
         maturity = _maturity_from_stage_name(scenario_label.partition("+")[0])
         is_training = run_type in {"training", "training_timeout"}
@@ -2263,10 +2281,13 @@ class CurriculumRunner:
                 learning = f"; learn {learning_seconds:.2f}s" if learning_seconds >= 1 else ""
                 self._report(
                     f"Training {staged_game_label}: {result}; "
-                    f"{len(trajectory.action_trace)} interactions; "
-                    f"{trajectory.spent_action_count} paid actions; "
-                    f"play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
-                    + _route_plan_summary(trajectory)
+                    + _game_length_summary(
+                        trajectory, detailed=self.trainer.config.detailed_profiling
+                    )
+                    + f"; play {trajectory.play_seconds:.2f}s{loss}{timing}{generation}{learning}"
+                    + _route_plan_summary(
+                        trajectory, detailed=self.trainer.config.detailed_profiling
+                    )
                 )
                 if self.config.opening_upgrade_bonus and descriptor.scenario == "fresh":
                     events = trajectory.credited_opening_upgrades
@@ -2461,9 +2482,13 @@ class CurriculumRunner:
                 timing = f" ({slow_timings})" if slow_timings else ""
                 self._report(
                     f"Evaluation game {index + 1}/{total_games}: {displayed_result}; "
-                    f"{len(trajectory.action_trace)} interactions; "
-                    f"{trajectory.spent_action_count} paid actions; "
-                    f"play {trajectory.play_seconds:.2f}s{timing}" + _route_plan_summary(trajectory)
+                    + _game_length_summary(
+                        trajectory, detailed=self.trainer.config.detailed_profiling
+                    )
+                    + f"; play {trajectory.play_seconds:.2f}s{timing}"
+                    + _route_plan_summary(
+                        trajectory, detailed=self.trainer.config.detailed_profiling
+                    )
                 )
                 self.game_number += 1
                 self.report_game_number += 1

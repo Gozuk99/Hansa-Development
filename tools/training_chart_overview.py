@@ -78,6 +78,66 @@ METRICS = {
         "turns/game",
         "Average longest run of fully observed consecutive player turns spent entirely moving.",
     ),
+    "floor": (
+        "Average last-place score",
+        "VP",
+        "Average of the lowest final score in each completed game.",
+    ),
+    "min_score": (
+        "Lowest final score",
+        "VP",
+        "Single lowest final score among every measured player in each batch and table size.",
+    ),
+    "low_scores": (
+        "Players scoring under 10",
+        "%",
+        "Share of measured player-games with final scores below 10 VP, including endgame scoring.",
+    ),
+    "end_points": (
+        "Ended at 20 points",
+        "%",
+        "Share of completed games with a 20-point end trigger. Multiple simultaneous triggers count for each reason.",
+    ),
+    "end_cities": (
+        "Ended by full cities",
+        "%",
+        "Share of completed games ending with the full-city limit, including simultaneous triggers.",
+    ),
+    "end_markers": (
+        "Ended by bonus-marker exhaustion",
+        "%",
+        "Share of completed games ending with the bonus-marker supply exhausted, including simultaneous triggers.",
+    ),
+    "plans_per_game": (
+        "Completed plans per game",
+        "plans/game",
+        "Mean converted route plans in completed games with recorded planner telemetry.",
+    ),
+    "plan_acceptance": (
+        "Planning attempts accepted",
+        "%",
+        "Committed plans divided by planning attempts. Rejected ideas need not be bad gameplay.",
+    ),
+    "grant_plans": (
+        "Extra-action marker plans per game",
+        "plans/game",
+        "Committed plans using +3 or +4 action bonus markers to carry out a combination.",
+    ),
+    "recovery_plans": (
+        "Recovery plans per game",
+        "plans/game",
+        "Committed plans finding a claim when pieces are tied up on the board and reserves are empty.",
+    ),
+    "plan_conversion": (
+        "Committed plans completed",
+        "%",
+        "Converted plans divided by committed plans; uncommitted attempts are not failures.",
+    ),
+    "plan_abort": (
+        "Committed plans aborted",
+        "%",
+        "Aborted plans divided by committed plans; no committed plans means no measured rate.",
+    ),
     "setup": (
         "Upgrade setup in Top-K",
         "%",
@@ -113,6 +173,31 @@ METRICS = {
         "VP/game",
         "Average final VP for Tier 1 seats in completed fixed evaluation games.",
     ),
+}
+METRIC_GROUPS = {
+    "Game pace": ("turns", "paid", "move", "finish", "claimless_streak", "all_move_streak"),
+    "Scores": ("floor", "min_score", "low_scores", "tier1win", "tier1score"),
+    "Ability upgrades": ("upgrades", *(f"upgrade_{name}" for name in EARNED_UPGRADE_ABILITIES)),
+    "Scoring and game endings": (
+        "east_west",
+        "prestige",
+        "action_tiles",
+        "mission_change",
+        "end_points",
+        "end_cities",
+        "end_markers",
+    ),
+    "Movement and planning": (
+        "pointless",
+        "conversion",
+        "plans_per_game",
+        "plan_acceptance",
+        "plan_conversion",
+        "plan_abort",
+        "grant_plans",
+        "recovery_plans",
+    ),
+    "Learning diagnostics": ("setup", "setup_q1", "claim", "loss"),
 }
 TRAINING_ONLY = {"setup", "setup_q1", "claim", "loss"}
 EVALUATION_ONLY = {"tier1win", "tier1score"}
@@ -234,6 +319,46 @@ def record_overview(records, row, interpreted, completed, turn_count):
         value = _number(row.get(field))
         if observed is not None and value is not None and 0 <= value <= observed:
             add(key, value, 1)
+    scores = [_number(value) for value in _list(row.get("final_player_scores"))]
+    if len(scores) == players and all(value is not None for value in scores):
+        floor = min(scores)
+        add("floor", floor, 1)
+        add("low_scores", sum(value < 10 for value in scores), players)
+        # A minimum cannot be reconstructed by averaging group minima.
+        minimum = entry.get("min_score")
+        entry["min_score"] = [
+            floor if minimum is None else min(floor, minimum[0]),
+            1 if minimum is None else minimum[1] + 1,
+        ]
+    triggers = str(row.get("completion_reason") or "").split("+")
+    known_triggers = {"20_points", "full_cities", "bonus_markers_exhausted"}
+    if set(triggers) <= known_triggers:
+        for metric, trigger in (
+            ("end_points", "20_points"),
+            ("end_cities", "full_cities"),
+            ("end_markers", "bonus_markers_exhausted"),
+        ):
+            add(metric, int(trigger in triggers), 1)
+    if str(row.get("route_planning_enabled") or "").lower() in ("true", "1"):
+        committed = _number(row.get("route_plans_committed"))
+        converted = _number(row.get("route_plans_converted"))
+        aborted = _number(row.get("route_plans_aborted"))
+        attempts = _number(row.get("route_plan_attempts"))
+        if committed is not None and committed >= 0:
+            if attempts is not None and 0 <= committed <= attempts:
+                add("plan_acceptance", committed, attempts)
+            for metric, field in (
+                ("grant_plans", "strategic_grant_plans"),
+                ("recovery_plans", "strategic_recovery_plans"),
+            ):
+                value = _number(row.get(field))
+                if value is not None and 0 <= value <= committed:
+                    add(metric, value, 1)
+            if converted is not None and 0 <= converted <= committed:
+                add("plans_per_game", converted, 1)
+                add("plan_conversion", converted, committed)
+            if aborted is not None and 0 <= aborted <= committed:
+                add("plan_abort", aborted, committed)
     tiers = _list(row.get("tier_to_seat_assignments"))
     upgrades = earned_upgrade_values(row, players, tiers)
     if upgrades is not None:
@@ -306,10 +431,15 @@ def overview_html(counts):
             "standard": counts["current_evaluation_suite_version"],
         },
     )
+    metric_indexes = {key: index for index, key in enumerate(METRICS)}
+    for record in records:
+        record["metrics"] = {metric_indexes[key]: value for key, value in record["metrics"].items()}
     data = json.dumps(
         {
             "records": records,
+            "metricIndexes": metric_indexes,
             "metrics": METRICS,
+            "metricGroups": METRIC_GROUPS,
             "colors": PLAYER_COLORS,
             "trainingOnly": sorted(TRAINING_ONLY),
             "evaluationOnly": sorted(EVALUATION_ONLY),
@@ -326,6 +456,7 @@ def overview_html(counts):
       <label>Players <select data-overview-players><option value="all">3P / 4P / 5P</option><option value="3">3 players</option><option value="4">4 players</option><option value="5">5 players</option></select></label>
       <label>Bonus markers <select data-overview-supply><option value="all">All pools</option><option value="standard">Standard only</option><option value="promo">Any promo</option><option value="mixed">Mixed</option><option value="all_promos">All promo</option><option value="unknown">Unknown (older rows)</option></select></label>
       <label>Coach <select data-overview-mode><option value="all">All modes</option><option value="teacher">Teacher</option><option value="learned">Learned</option><option value="off">Off</option><option value="fallback">Fallback</option><option value="unknown">Unknown</option></select></label>
+      <label>Y-axis <select data-overview-range><option value="fit">Fit data</option><option value="zero">From zero</option></select></label>
       <label>Show <select data-overview-metric><option value="upgrades">Earned upgrades per player</option></select></label>
       </div>
       <script type="application/json" data-overview-data>{data}</script>
@@ -338,6 +469,30 @@ def overview_html(counts):
 OVERVIEW_SCRIPT = r"""
 const overviewEscape = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+// Fit to every measured point and the displayed trend; never discard outliers.
+function overviewAxis(values, {zero = false, percent = false} = {}) {
+  const low = Math.min(...values), high = Math.max(...values);
+  const padding = high === low ? Math.max(Math.abs(high) * .04, .02) : (high-low)*.08;
+  let minimum = low-padding, maximum = high+padding;
+  if (low >= 0) minimum = Math.max(0, minimum);
+  if (zero) { minimum = Math.min(0, minimum); maximum = Math.max(0, maximum); }
+  if (percent && low >= 0 && high <= 100) {
+    maximum = Math.min(100, maximum);
+    if (zero) maximum = 100;
+  }
+  const rough = (maximum-minimum)/5;
+  const magnitude = 10 ** Math.floor(Math.log10(Math.max(rough, 1e-12)));
+  const normalized = rough/magnitude;
+  const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10)*magnitude;
+  minimum = Math.floor(minimum/step + 1e-9)*step;
+  maximum = Math.ceil(maximum/step - 1e-9)*step;
+  if (percent && low >= 0 && high <= 100) maximum = Math.min(100,maximum);
+  const digits = Math.min(10, Math.max(2, -Math.floor(Math.log10(step)) + (step/magnitude === 2.5 ? 1 : 0)));
+  const ticks = [];
+  for (let tick=minimum; tick <= maximum+step*1e-8; tick+=step) ticks.push(Math.abs(tick)<step*1e-8 ? 0 : tick);
+  if (maximum-ticks.at(-1)>step*1e-8) ticks.push(maximum);
+  return {minimum, maximum, ticks, digits};
+}
 function renderOverview(container) {
   const data = JSON.parse(container.querySelector('[data-overview-data]').textContent);
   const get = key => container.querySelector(`[data-overview-${key}]`);
@@ -350,9 +505,13 @@ function renderOverview(container) {
   populate(get('stage'), source === 'training'
     ? [['fresh','Fresh'],['early','Early'],['mid','Mid'],['late','Late'],['end','End'],['all','All stages (mixed)']]
     : [['fresh','Fresh'],['standard','Mid / late / end']], 'fresh');
-  populate(get('metric'), Object.entries(data.metrics).filter(([key]) => source === 'training'
-    ? !data.evaluationOnly.includes(key) : !data.trainingOnly.includes(key))
-    .map(([key, description]) => [key, description[0]]), 'upgrades');
+  const priorMetric = get('metric').value;
+  const allowed = key => source === 'training' ? !data.evaluationOnly.includes(key) : !data.trainingOnly.includes(key);
+  get('metric').innerHTML = Object.entries(data.metricGroups).map(([group,keys]) => {
+    const options = keys.filter(allowed).map(key => `<option value="${key}">${overviewEscape(data.metrics[key][0])}</option>`).join('');
+    return options ? `<optgroup label="${overviewEscape(group)}">${options}</optgroup>` : '';
+  }).join('');
+  get('metric').value = allowed(priorMetric) && data.metrics[priorMetric] ? priorMetric : 'upgrades';
   const stage = get('stage').value, map = get('map').value, players = get('players').value;
   const metric = get('metric').value, supply = get('supply').value, mode = get('mode').value;
   const rows = data.records.filter(row => row.source === source && (stage === 'all' || stage === row.stage)
@@ -361,11 +520,16 @@ function renderOverview(container) {
     && (mode === 'all' || mode === row.mode));
   const batches = [...new Set(rows.map(row => row.batch))].sort((a,b) => a-b);
   const summarize = (entries, key) => {
+    if (key === 'min_score') {
+      const measured = entries.filter(row => row.min_score);
+      const samples = measured.reduce((sum,row) => sum+row.min_score[1],0);
+      return samples ? {value:Math.min(...measured.map(row=>row.min_score[0])),samples,denominator:samples} : null;
+    }
     if (key === 'loss') {
       const values = entries.flatMap(row => row.losses).sort((a,b) => a-b), n = values.length;
       return n ? {value:(values[Math.floor((n-1)/2)]+values[Math.floor(n/2)])/2, samples:n, denominator:n} : null;
     }
-    const [num,den,samples] = entries.reduce((sum,row) => sum.map((n,i) => n + (row.metrics[key]?.[i] || 0)), [0,0,0]);
+    const [num,den,samples] = entries.reduce((sum,row) => sum.map((n,i) => n + (row.metrics[data.metricIndexes[key]]?.[i] || 0)), [0,0,0]);
     return den > 0 ? {value:num/den*(data.metrics[key][1] === '%' ? 100 : 1), samples, denominator:den} : null;
   };
   const format = (point,key) => point === null ? '—' : point.value.toFixed(2) + (data.metrics[key][1] === '%' ? '%' : '');
@@ -374,7 +538,7 @@ function renderOverview(container) {
   const completed = latest.reduce((sum,row) => sum + row.completed,0), recorded = latest.reduce((sum,row) => sum + row.recorded,0);
   const summary = last === undefined ? '<p class="hint">No recorded games for this selection.</p>'
     : `<h3>Batch ${last} · ${completed}/${recorded} recorded games completed</h3><div class="statistics">`
-    + ['turns','paid','move','upgrades',...(source === 'training' ? ['setup','claim','loss'] : ['tier1win','tier1score'])].map(key =>
+    + ['turns','paid','move','upgrades','floor','min_score',...(source === 'evaluation' ? ['tier1win'] : [])].map(key =>
       `<div><strong>${overviewEscape(data.metrics[key][0])}</strong><span>${format(summarize(latest,key),key)}</span></div>`).join('') + '</div>';
   get('summary').innerHTML = summary;
   const rowsBySizeBatch = new Map();
@@ -395,11 +559,12 @@ function renderOverview(container) {
   if (!values.length) { get('chart').innerHTML = heading+'<p>No measured data for this metric and selection.</p>'; return; }
   for (const s of series) s.trend=fit(s.points);
   const scale = [...values,...series.flatMap(s=>s.trend.map(p=>p[1]))];
-  const min=Math.min(0,Math.floor(Math.min(...scale))), max=Math.max(1,Math.ceil(Math.max(...scale)));
+  const axis=overviewAxis(scale,{zero:get('range').value==='zero',percent:unit==='%'});
+  const min=axis.minimum,max=axis.maximum;
   const width=1000,height=285,left=65,right=970,top=15,bottom=230;
   const x=batch=>left+(right-left)*(batch-batches[0])/Math.max(1,batches.at(-1)-batches[0]);
   const y=value=>bottom-(bottom-top)*(value-min)/(max-min);
-  const grid=[0,.25,.5,.75,1].map(f=>{const v=min+(max-min)*f, yy=y(v); return `<line x1="${left}" x2="${right}" y1="${yy}" y2="${yy}" class="svg-grid"/><text x="${left-7}" text-anchor="end" y="${yy+4}">${v.toFixed(2)}</text>`;});
+  const grid=axis.ticks.map(v=>{const yy=y(v); return `<line x1="${left}" x2="${right}" y1="${yy}" y2="${yy}" class="svg-grid"/><text x="${left-7}" text-anchor="end" y="${yy+4}">${v.toFixed(axis.digits)}</text>`;});
   [...new Set([0,1,2,3,4,5].map(i=>Math.round(i*(batches.length-1)/5)))].forEach(i=>grid.push(`<text x="${x(batches[i])}" y="252" text-anchor="middle">${batches[i]}</text>`));
   const plots=[], legend=[];
   for (const s of series) {
@@ -411,11 +576,11 @@ function renderOverview(container) {
     plots.push(`<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2"/>`);
     known.forEach(p=>plots.push(`<circle data-overview-point="${s.n}" cx="${x(p.batch)}" cy="${y(p.result.value)}" r="4" fill="${s.color}"><title>Batch ${p.batch} · ${s.n}P: ${format(p.result,metric)} ${unit==='%'?'':overviewEscape(unit)} (${p.result.samples} measured ${['setup','setup_q1','claim'].includes(metric)?'choices':'games'}; denominator ${p.result.denominator})</title></circle>`));
   }
-  get('chart').innerHTML=heading+`<p class="tier-legend">${legend.join(' · ')}</p><svg class="tier-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${overviewEscape(title)}">${grid.join('')}${plots.join('')}<text x="517" y="272" text-anchor="middle">Batch</text></svg>`+(data.mixed?'<p class="hint">Mixed history: straight trends disabled across incompatible reward/model versions.</p>':'');
+  get('chart').innerHTML=heading+`<p class="hint">Y-axis: ${min.toFixed(axis.digits)}–${max.toFixed(axis.digits)} (${get('range').value==='zero'?'from zero':'fitted; may not start at zero'}).</p><p class="tier-legend">${legend.join(' · ')}</p><svg class="tier-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${overviewEscape(title)}">${grid.join('')}${plots.join('')}<text x="517" y="272" text-anchor="middle">Batch</text></svg>`+(data.mixed?'<p class="hint">Mixed history: straight trends disabled across incompatible reward/model versions.</p>':'');
 }
 document.querySelectorAll('.overview').forEach(container => {
   const update=()=>renderOverview(container);
-  ['source','stage','map','players','supply','mode','metric'].forEach(key=>container.querySelector(`[data-overview-${key}]`).addEventListener('change',update));
+  ['source','stage','map','players','supply','mode','metric','range'].forEach(key=>container.querySelector(`[data-overview-${key}]`).addEventListener('change',update));
   update();
 });
 document.querySelectorAll('[data-tier-scope]').forEach(selector=>{
