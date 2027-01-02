@@ -47,6 +47,7 @@ from game.game_config import (
     model_window_caption,
 )
 from game.green_city_rules import historical_green_city_overflow
+from game.magnus_finish import MagnusFinishQueue, WAIT_FOR_FINISH
 from game.persistence import SAVE_EXTENSION, save_game
 from game.score_details import score_details
 from notation.recorded_action import GREEN_CITY_SKIP_INDEX, is_recorded_green_city_skip
@@ -68,6 +69,42 @@ from map_data.constants import COLOR_NAMES, TAN
 from training.practice_positions import PRACTICE_STAGES, save_practice_position
 
 CONTEXT_ROWS = 9
+
+
+def _desktop_legal_actions(game):
+    if historical_green_city_overflow(game):
+        # Historical uncapped boards remain review-only.
+        return []
+    first_full_income = INCOME.start + minimum_full_income_merchants(game)
+    indices = [
+        index
+        for index, enabled in enumerate(game.ai_action_mask())
+        if enabled and not INCOME.start <= index < first_full_income
+    ]
+    if not game.green_city_bonus_active:
+        return indices
+    catalogue = green_city_catalogue(game.selected_map.cities)
+    return [
+        index
+        for index in indices
+        if isinstance(action := DEFAULT_ACTION_CODEC.decode(index), CityInteraction)
+        and catalogue[action.city_interaction_slot - GREEN_CITY_SLOT_START][1] == "square"
+    ] + [GREEN_CITY_SKIP_INDEX]
+
+
+def _desktop_model_actions(game, legal_actions):
+    if game.green_city_bonus_active:
+        return [action for action in legal_actions if action != GREEN_CITY_SKIP_INDEX]
+    favour_choices = ai_income_favour_indices(game, legal_actions)
+    choices = ai_replacement_reservation_indices(
+        game,
+        ai_exchange_loop_indices(game, ai_swap_office_indices(game, favour_choices)),
+    )
+    return choices if isinstance(legal_actions, tuple) else list(choices)
+
+
+def _desktop_proof_mask(game):
+    return _desktop_model_actions(game, _desktop_legal_actions(game))
 
 
 class GameWindow:
@@ -96,6 +133,7 @@ class GameWindow:
         self.screen = self.display.canvas.subsurface((WIN_ODDS_WIDTH, 0, self.width, self.height))
         self.opening_odds = fresh_game
         self.live_rollouts = LiveRollouts()
+        self.magnus_finish = MagnusFinishQueue()
         self.last_outlook = None
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 22)
@@ -184,6 +222,8 @@ class GameWindow:
     def _record_action(self, event):
         self.suggestion = ()
         self.opening_odds = False
+        if hasattr(self, "magnus_finish"):
+            self.magnus_finish.record_action(event, self.live_rollouts.revision)
         self.live_rollouts.changed()
         if self._htn_actions is not None:
             self._htn_actions.append(event)
@@ -193,25 +233,7 @@ class GameWindow:
         return x - WIN_ODDS_WIDTH, y
 
     def legal_actions(self) -> list[int]:
-        if historical_green_city_overflow(self.game):
-            # The board and exact score are still reviewable. Do not run the
-            # fixed-size model or advance an uncapped over-capacity recording.
-            return []
-        first_full_income = INCOME.start + minimum_full_income_merchants(self.game)
-        indices = [
-            index
-            for index, enabled in enumerate(self.game.ai_action_mask())
-            if enabled and not INCOME.start <= index < first_full_income
-        ]
-        if not self.game.green_city_bonus_active:
-            return indices
-        catalogue = green_city_catalogue(self.game.selected_map.cities)
-        return [
-            index
-            for index in indices
-            if isinstance(action := DEFAULT_ACTION_CODEC.decode(index), CityInteraction)
-            and catalogue[action.city_interaction_slot - GREEN_CITY_SLOT_START][1] == "square"
-        ] + [GREEN_CITY_SKIP_INDEX]
+        return _desktop_legal_actions(self.game)
 
     def draw_turn_panel(self, actions):
         panel = pygame.Rect(self.game.selected_map.map_width + 810, 10, 280, 488)
@@ -499,14 +521,7 @@ class GameWindow:
         return [(index, float(scores[index])) for index in legal_actions]
 
     def _model_actions(self, legal_actions):
-        if self.game.green_city_bonus_active:
-            return [action for action in legal_actions if action != GREEN_CITY_SKIP_INDEX]
-        favour_choices = ai_income_favour_indices(self.game, legal_actions)
-        choices = ai_replacement_reservation_indices(
-            self.game,
-            ai_exchange_loop_indices(self.game, ai_swap_office_indices(self.game, favour_choices)),
-        )
-        return choices if isinstance(legal_actions, tuple) else list(choices)
+        return _desktop_model_actions(self.game, legal_actions)
 
     def choose_ai_action(self, legal_actions):
         legal_actions = self._model_actions(legal_actions)
@@ -519,6 +534,29 @@ class GameWindow:
             dict(self.game.configuration.difficulty_top_k),
             groups=unmasked_action_groups(self.game, legal_actions),
         )
+
+    def _next_ai_action(self, legal_actions, estimate):
+        """Let Magnus consume a live same-turn proof; others remain raw Q."""
+        game = self.game
+        if (
+            self.acting_player.control is PlayerControl.MAGNUS
+            and getattr(self, "_htn_favour_timing_version", FAVOUR_ACTION_TIMING_VERSION)
+            == FAVOUR_ACTION_TIMING_VERSION
+        ):
+            result = self.magnus_finish.choose(
+                game,
+                self._model_actions(legal_actions),
+                estimate,
+                self.live_rollouts.revision,
+                _desktop_proof_mask,
+            )
+            if result is WAIT_FOR_FINISH:
+                return None
+            if result is not None:
+                return result
+        else:
+            self.magnus_finish.clear()
+        return self.choose_ai_action(legal_actions)
 
     def _suggestion_label(self, index, legal_actions):
         label = action_label(index, self.game)
@@ -1168,5 +1206,7 @@ class GameWindow:
                         action_applied = True
 
             if running and not control.is_human and not self.game.game_end and actions:
-                self._apply_action(self.choose_ai_action(actions))
+                selected = self._next_ai_action(actions, estimate)
+                if selected is not None:
+                    self._apply_action(selected)
             self.clock.tick(30)

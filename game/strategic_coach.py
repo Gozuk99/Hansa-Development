@@ -8,7 +8,7 @@ from dataclasses import replace
 from math import isfinite
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
-from game.action_schema import BONUS_MARKER_PAYMENT_TYPES, EXCHANGED_BONUS_MARKER_START
+from game.action_schema import BONUS_MARKER_TYPES, EXCHANGED_BONUS_MARKER_START
 from game.adaptive_goals import (
     AdaptiveGoal,
     _office_estimates,
@@ -17,7 +17,11 @@ from game.adaptive_goals import (
     adaptive_goal_candidates,
 )
 from game.adaptive_route_candidates import CandidateBudget, generate_route_candidates
-from game.defensive_threats import permanent_move2_bypass, terminal_denial_action
+from game.defensive_threats import (
+    permanent_move2_bypass,
+    terminal_denial_action,
+    winning_displacement_response,
+)
 from game.structured_actions import (
     BonusMarkerInteraction,
     IncomeInteraction,
@@ -45,7 +49,7 @@ def marker_types(p):
     return {m.type for m in p.bonus_markers}
 
 
-def exchange_response(game, legal, q):
+def exchange_response(game, legal, q, legal_for_board=None):
     """Choose among the revealed used markers, never inspect an unselected rival."""
     if (
         not game.waiting_for_bm_exchange_bm
@@ -55,12 +59,14 @@ def exchange_response(game, legal, q):
     ):
         return None
     options = {}
+    opponents = [p for p in game.players if p is not game.current_player]
+    target_offset = opponents.index(game.exchange_target_player) * len(BONUS_MARKER_TYPES)
     for index in legal:
         action = CODEC.decode(index)
         if isinstance(action, BonusMarkerInteraction):
-            slot = action.marker_slot - EXCHANGED_BONUS_MARKER_START
-            if 0 <= slot < len(BONUS_MARKER_PAYMENT_TYPES):
-                options[BONUS_MARKER_PAYMENT_TYPES[slot]] = index
+            slot = action.marker_slot - EXCHANGED_BONUS_MARKER_START - target_offset
+            if 0 <= slot < len(BONUS_MARKER_TYPES):
+                options[BONUS_MARKER_TYPES[slot]] = index
     player = game.current_player
     can_upgrade = any(
         getattr(player, name) != maximum for name, maximum in UPGRADE_MAX_VALUES.items()
@@ -83,7 +89,21 @@ def exchange_response(game, legal, q):
                 primary.append(options[name])
                 break
     if primary:
-        return max(primary, key=lambda index: (q[index], -index))
+        ordinary = max(primary, key=lambda index: (q[index], -index))
+        from game.exchange_terminal_planning import revealed_exchange_terminal_choice
+
+        proof = revealed_exchange_terminal_choice(
+            game,
+            options,
+            ordinary,
+            legal_for_board
+            or (
+                lambda board: tuple(
+                    i for i, allowed in enumerate(board.ai_action_mask()) if allowed
+                )
+            ),
+        )
+        return ordinary if proof is None else proof
     # Prefer a visible opportunity over a speculative special-marker use.
     secondary = []
     if "SwapOffice" in options and any(
@@ -315,6 +335,9 @@ def displacement_response(game, legal, q):
     p = d.player
     if p is None or p.order - 1 != game.active_player:
         return None
+    winning = winning_displacement_response(game, legal, q)
+    if winning is not None:
+        return winning
     displacer = game.current_player
     next_to_play = game.active_player == (game.current_player_index + 1) % len(game.players)
     best = []
@@ -541,3 +564,141 @@ def recovery_plan(game, legal_for_board, q=None):
                 )
             )
     return max(options, key=lambda x: x[0])[1] if options else None
+
+
+def first_actions_plan(game, legal, q, legal_for_board):
+    """Complete an early first Actions upgrade only when the public coach agrees."""
+    p = game.current_player
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.active_player != game.current_player_index
+        or p.actions_index != 0
+        or p.actions_remaining < 2
+        or max(other.score for other in game.players) > 10
+        or _public_payback_horizon(game) <= 1
+        or not all(isfinite(q[i]) for i in legal)
+    ):
+        return None
+    routes = [
+        i
+        for i, route in enumerate(game.selected_map.routes)
+        if action_route(route)
+        and not route.permanent_bonus_marker
+        and all(post.owner in (None, p) for post in route.posts)
+        and 0 < sum(post.owner is None for post in route.posts) <= p.book
+    ]
+    if not routes:
+        return None
+    ranked = strategic_goal_candidates(game, legal, q)
+    if ranked and ranked[0].kind not in ("Actions", "Income"):
+        return None
+    # Do not take apart a ready stronger goal or override a direct action upgrade.
+    if any(item.ready and item.kind == "Actions" for item in ranked):
+        return None
+    if any(
+        item.ready
+        and item.kind not in ("Actions", "Income")
+        and (not ranked or item.priority >= ranked[0].priority)
+        for item in ranked
+    ):
+        return None
+    candidates = generate_route_candidates(
+        game,
+        requested_routes=tuple(routes),
+        requested_ability="Actions",
+        q_scores=q,
+        legal_for_board=legal_for_board,
+        split_move=True,
+        budget=CandidateBudget(max_clones=24, max_steps=84, max_nodes=384),
+        max_routes=4,
+    )
+    valid = [
+        proof
+        for proof in candidates
+        if proof.status == "certified"
+        and proof.method in ("move", "place")
+        and proof.paid_cost == 2
+        and not proof.pending_claim
+        and not proof.terminal
+        and proof.upgrades_delta[0] == 1
+        and not any(proof.opponent_vp_delta)
+        and proof.margin_delta >= 0
+    ]
+    return max(
+        valid,
+        key=lambda proof: (
+            proof.margin_delta,
+            proof.score_delta,
+            proof.first_q,
+            -len(proof.steps),
+            -proof.goal.route,
+        ),
+        default=None,
+    )
+
+
+def stocked_income_alternative(game, legal, q, legal_for_board, *, repeated=True):
+    """Find a public constructive alternative to a redundant trader-only draw."""
+    p = game.current_player
+    if (
+        game.game_end
+        or game.turn_phase is not TurnPhase.ACTIONS
+        or game.current_player_index != game.active_player
+        or not 1 <= p.actions_remaining <= 2
+        or p.actions > 3
+        or p.personal_supply_squares < 4
+        or stock(p) < max(5, 2 * p.actions)
+        or p.general_stock_circles
+        or not p.general_stock_squares
+        or marker_types(p) & {"3Actions", "4Actions"}
+        or not all(isfinite(q[index]) for index in legal)
+    ):
+        return None
+    if repeated:
+        if p.actions_remaining != 1 or _public_payback_horizon(game) <= 1:
+            return None
+    elif p.personal_supply_squares < max(
+        6, 2 * p.actions + p.actions_remaining
+    ) or "ExchangeBonusMarker" in marker_types(p):
+        # A first draw is only redundant when even the more conservative
+        # trader reserve covers the remaining turn and another normal turn.
+        # Keep any possible merchant draw or extra-action combo available.
+        return None
+    from game.adaptive_goals import select_teacher_goal
+
+    ranked = strategic_goal_candidates(game, legal, q)
+    if not ranked:
+        return None
+    # Do not invent a goal or spend a merchant just to avoid Income.
+    goal = ranked[0]
+    action = CODEC.decode(goal.action_index)
+    if goal.route is None:
+        return None
+    route = game.selected_map.routes[goal.route]
+    if isinstance(action, PostInteraction):
+        chosen_route, post = game.post_context(action.post_slot)
+        if (
+            chosen_route is not route
+            or action.shape is not PieceShape.TRADER
+            or post.owner is not None
+            or any(other.owner not in (None, p) for other in route.posts)
+        ):
+            return None
+    elif not isinstance(action, RouteInteraction) or not goal.ready:
+        return None
+    item = select_teacher_goal(game, legal, q, legal_for_board=legal_for_board, candidates=(goal,))
+    if item is None or item.verification is None:
+        return None
+    proof = item.verification
+    if (
+        proof.status not in ("certified", "partial-handoff")
+        or not 1 <= proof.paid_cost <= p.actions_remaining
+        or (repeated and proof.steps != (goal.action_index,))
+        or not proof.steps
+        or proof.steps[0] != goal.action_index
+        or (proof.terminal and not proof.sole_public_win)
+        or any(proof.opponent_vp_delta)
+    ):
+        return None
+    return item.action_index

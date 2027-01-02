@@ -113,6 +113,10 @@ class RoutePlanningTrainerTests(TestCase):
                 trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
             ),
             mock.patch.object(trainer, "_select_action", side_effect=choose),
+            # This fixture isolates the legacy route-plan queue, including an
+            # intentionally invalid binding. The first-Actions queue is tested
+            # independently by test_first_actions_plan.
+            mock.patch("training.self_play.first_actions_plan", return_value=None),
             mock.patch("training.self_play.select_route_plan", side_effect=prove_plan) as prove,
             mock.patch.object(trainer.optimizer, "step") as optimizer_step,
         ):

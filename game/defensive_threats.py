@@ -21,6 +21,7 @@ from map_data.map1 import Map1
 MAX_THREAT_ROUTES = 8
 MAX_DIRECT_CLAIMS = 12
 MAX_MOVE2_DONORS = 16
+MAX_DISPLACEMENT_PROOF_CLONES = 64
 
 
 def _legal(board):
@@ -318,7 +319,7 @@ def terminal_denial_action(game, legal, q=None):
     defender = game.current_player_index
     rival = game.players[(defender + 1) % len(game.players)]
     if (
-        rival.score != 19
+        (rival.score != 19 and not (11 <= rival.score < 19 and one_gap_cities(game, rival)))
         or rival.actions != 2
         or game.OneActionOwner is rival
         or rival.bonus_markers
@@ -446,3 +447,126 @@ def permanent_move2_bypass(game, block_index):
                 ):
                     return True
     return False
+
+
+def winning_displacement_response(game, legal, q=None):
+    """Narrow proof of a direct winning claim after the final-action response.
+
+    Only short ordinary placements are searched. The actual engine must hand
+    the next turn to the displaced player, with no intervening marker choice.
+    Hidden missions, speculative draws and other-seat responses are excluded.
+    """
+    actor = game.active_player
+    player = game.displaced_player.player
+    if (
+        game.turn_phase is not TurnPhase.DISPLACEMENT
+        or player is None
+        or actor != (game.current_player_index + 1) % len(game.players)
+        or game.current_player.actions_remaining != 1
+        or game.current_player.bonus_markers
+        or game.use_mission_cards
+        or game.replace_bonus_marker
+        or game.pending_bonus_markers
+        or not 1 <= game.displaced_player.total_pieces_to_place <= 2
+        or player.holding_pieces
+    ):
+        return None
+    gaps = one_gap_cities(game, player)
+    target_slots = {
+        ri
+        for ri, route in enumerate(game.selected_map.routes)
+        if not route.bonus_marker
+        and not route.permanent_bonus_marker
+        and all(post.owner in (None, player) for post in route.posts)
+        and 0
+        < sum(post.owner is None for post in route.posts)
+        <= game.displaced_player.total_pieces_to_place
+        and _terminal_possible(game, route, player, gaps)
+    }
+    if not target_slots:
+        return None
+
+    def placements(board, indices, *, targets_only=False):
+        return tuple(
+            index
+            for index in indices
+            if isinstance(action := CODEC.decode(index), PostInteraction)
+            and (context := board.post_context(action.post_slot))[1].owner is None
+            and (not targets_only or board.selected_map.routes.index(context[0]) in target_slots)
+        )
+
+    first = placements(game, legal, targets_only=True)
+    if not first or len(first) > 8:
+        return None
+    knowledge = _observer_knowledge(game, actor, allow_displacement=True)
+    if knowledge is None:
+        return None
+    base = _observer_clone(game, actor, knowledge)
+    clones = 0
+
+    def direct_margin(board):
+        nonlocal clones
+        if (
+            board.current_player_index != actor
+            or board.active_player != actor
+            or board.turn_phase is not TurnPhase.ACTIONS
+        ):
+            return None
+        claims = _claim_choices(board)
+        if len(claims) > MAX_DIRECT_CLAIMS:
+            return None
+        margins = []
+        current_gaps = one_gap_cities(board, board.current_player)
+        for index in claims:
+            route = board.selected_map.routes[CODEC.decode(index).route_slot]
+            if (
+                route.bonus_marker
+                or route.permanent_bonus_marker
+                or not _terminal_possible(board, route, board.current_player, current_gaps)
+            ):
+                continue
+            if clones >= MAX_DISPLACEMENT_PROOF_CLONES:
+                return None
+            clones += 1
+            outcome = deepcopy(board)
+            if not _apply(outcome, index) or not _confident_win(outcome, actor, actor):
+                continue
+            scores = [
+                sum(outcome.projected_score_breakdown(p, include_missions=False).values())
+                for p in outcome.players
+            ]
+            margins.append(scores[actor] - max(v for i, v in enumerate(scores) if i != actor))
+        return max(margins, default=None)
+
+    ranked = []
+    for index in first:
+        if clones >= MAX_DISPLACEMENT_PROOF_CLONES:
+            return None
+        clones += 1
+        branch = deepcopy(base)
+        if not _apply(branch, index):
+            continue
+        outcomes = []
+        if branch.turn_phase is TurnPhase.DISPLACEMENT:
+            # Continue only ordinary legal placement, never pickup or a hidden
+            # workflow. Test other terminal targets and one ordinary legal
+            # destination (an extra piece may be irrelevant to the claim).
+            second = placements(branch, _legal(branch), targets_only=True)
+            any_second = placements(branch, _legal(branch))
+            if any_second:
+                second = (*second, any_second[0])
+            if len(second) > 9:
+                return None
+            for next_index in dict.fromkeys(second):
+                if clones >= MAX_DISPLACEMENT_PROOF_CLONES:
+                    return None
+                clones += 1
+                after = deepcopy(branch)
+                if _apply(after, next_index):
+                    outcomes.append(direct_margin(after))
+        else:
+            outcomes.append(direct_margin(branch))
+        margin = max((m for m in outcomes if m is not None), default=None)
+        if margin is not None:
+            ranked.append((margin, q[index] if q is not None else 0, -index, index))
+    return max(ranked)[-1] if ranked and clones < MAX_DISPLACEMENT_PROOF_CLONES else None

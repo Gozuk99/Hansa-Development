@@ -24,6 +24,7 @@ from game.turn_state import TurnPhase
 from game.loaded_state_validation import validate_loaded_game
 from game.green_city_rules import green_city_overflow
 from map_data.constants import (
+    UPGRADE_MAX_VALUES,
     ACTIONS_MAX_VALUES,
     BANK_MAX_VALUES,
     BOOK_OF_KNOWLEDGE_MAX_VALUES,
@@ -348,7 +349,97 @@ def _income(game, legal, desired_shape, rng):
     return max(scored, key=lambda s: s[:3])[3]
 
 
-def _filler(game, legal, excluded, rng, desired_shape="square", preserve_merchant=False):
+def _context_progress(game, legal, excluded, rng):
+    """Opponent context only: preserve every reserved route and learner resource."""
+    player = game.current_player
+    if player.personal_supply_squares + player.personal_supply_circles < max(
+        2, player.actions_remaining
+    ):
+        return None
+    protected = {game.post_context(slot)[0] for slot in excluded}
+    claims = []
+    placements = []
+    for action in legal:
+        if isinstance(action, RouteInteraction):
+            route = game.selected_map.routes[action.route_slot]
+            if (
+                route in protected
+                or route.bonus_marker
+                or route.permanent_bonus_marker
+                or action.interaction_slot == 0
+                or any(city.determine_controller() is not None for city in route.cities)
+            ):
+                continue
+            # Only ordinary trader offices or actual nonmaxed abilities.
+            if action.interaction_slot in (1, 2):
+                city = route.cities[action.interaction_slot - 1]
+                if city.get_next_open_office_shape() != "square":
+                    continue
+            else:
+                endpoint, choice = divmod(action.interaction_slot - 3, 2)
+                upgrades = route.cities[endpoint].upgrade_city_type
+                if choice >= len(upgrades):
+                    continue
+                ability = upgrades[choice].lower()
+                if (
+                    ability not in UPGRADE_MAX_VALUES
+                    or getattr(player, ability) == UPGRADE_MAX_VALUES[ability]
+                ):
+                    continue
+            claims.append(action)
+        elif isinstance(action, PostInteraction):
+            route, post = game.post_context(action.post_slot)
+            if (
+                route in protected
+                or post.is_owned()
+                or route.bonus_marker
+                or route.permanent_bonus_marker
+                or any(other.owner not in (None, player) for other in route.posts)
+            ):
+                continue
+            useful = any(
+                any(
+                    ability.lower() in UPGRADE_MAX_VALUES
+                    and getattr(player, ability.lower()) != UPGRADE_MAX_VALUES[ability.lower()]
+                    for ability in city.upgrade_city_type
+                )
+                or (
+                    city.has_empty_office()
+                    and city.get_next_open_office_shape() == "square"
+                    and player.player_can_claim_office(city.get_next_open_office_color())
+                )
+                for city in route.cities
+            )
+            if not useful:
+                continue
+            # Do not consume merchants for an unrelated setup when traders fit.
+            if action.shape is not PieceShape.TRADER:
+                continue
+            placements.append(
+                (sum(other.owner is player for other in route.posts), -len(route.posts), action)
+            )
+    if claims:
+        # Only actual legal choices above; the full demonstration replay still
+        # validates score/stage, inventory, and the learner's exact upgrade.
+        return rng.choice(claims)
+    if placements:
+        priority = max(item[:2] for item in placements)
+        return rng.choice(
+            [action for own, length, action in placements if (own, length) == priority]
+        )
+    return None
+
+
+def _filler(
+    game,
+    legal,
+    excluded,
+    rng,
+    desired_shape="square",
+    preserve_merchant=False,
+    *,
+    opponent_context=False,
+):
     """Do not acquire the demonstration route or trigger a gratuitous Move."""
     if game.turn_phase is TurnPhase.MOVE_PIECES and game.current_player.holding_pieces:
         player = game.current_player
@@ -383,6 +474,10 @@ def _filler(game, legal, excluded, rng, desired_shape="square", preserve_merchan
         return rng.choice(safe or drops) if drops else None
     if game.turn_phase is not TurnPhase.ACTIONS:
         return rng.choice(legal) if legal else None
+    if opponent_context:
+        progress = _context_progress(game, legal, excluded, rng)
+        if progress is not None:
+            return progress
     income = _income(game, legal, desired_shape, rng)
     if income is not None:
         return income
@@ -972,6 +1067,7 @@ def _fresh(
                 rng,
                 desired_shape,
                 preserve_merchant and seat == actor,
+                opponent_context=seat != actor,
             )
             # Necessary Income for the target actor is meaningful, unlike arbitrary filler.
             teach = (

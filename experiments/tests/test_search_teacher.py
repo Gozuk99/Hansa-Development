@@ -321,7 +321,10 @@ class SearchTeacherTests(unittest.TestCase):
         """Real legal engine paths; a scripted test policy isolates the investment."""
         from training.upgrade_demonstrations import generate_upgrade_demonstration
 
-        demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
+        # Freeze unrelated opponents' opening filler for this scripted SAVE
+        # payoff fixture. Productive curriculum context is tested separately.
+        with patch("training.upgrade_demonstrations._context_progress", return_value=None):
+            demo = generate_upgrade_demonstration(1, 3, 124, "fresh", "Actions", "place")
         board = demo.start_game
         for action in demo.action_trace[:-1]:
             board.apply_ai_action(action)

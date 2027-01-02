@@ -413,37 +413,128 @@ class DefensiveThreatTests(TestCase):
         from tests import test_self_play_training as fixtures
         from training.self_play import ActionSelection, SelfPlayTrainer, TrainingConfig
 
-        game, route = terminal_fixture(2, 3)
-        index = post_index(game, route.posts[-1])
         scores = torch.zeros((1, ACTION_SPACE_SIZE))
-        for epsilon in (False, True):
-            trainer = SelfPlayTrainer(
-                model=fixtures.TinyDualHead(),
-                config=TrainingConfig(
-                    route_planning=True, max_actions=1, disable_move_action=False
-                ),
-            )
-
-            def choose(_scores, indices, _tier, groups=None, semantic_q_scores=None):
-                group = next(group for group in groups if index not in group)
-                return ActionSelection(
-                    group[0], epsilon, 1, len(groups), group, (0.0,) * len(groups)
+        for fixture in (
+            lambda: terminal_fixture(2, 3),
+            lambda: east_west_terminal_fixture(1, 3)[:2],
+        ):
+            game, route = fixture()
+            index = post_index(game, route.posts[-1])
+            for epsilon in (False, True):
+                trainer = SelfPlayTrainer(
+                    model=fixtures.TinyDualHead(),
+                    config=TrainingConfig(
+                        route_planning=True, max_actions=1, disable_move_action=False
+                    ),
                 )
 
-            with (
-                mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
-                mock.patch.object(
-                    trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
-                ),
-                mock.patch.object(trainer, "_select_action", side_effect=choose),
-                mock.patch.object(trainer.optimizer, "step") as optimizer_step,
-            ):
-                result = trainer.collect_game(
-                    fixtures.STATE, evaluation=True, capture_action_limit=True
+                def choose(_scores, indices, _tier, groups=None, semantic_q_scores=None):
+                    group = next(group for group in groups if index not in group)
+                    return ActionSelection(
+                        group[0], epsilon, 1, len(groups), group, (0.0,) * len(groups)
+                    )
+
+                with (
+                    mock.patch("training.self_play.load_game", return_value=deepcopy(game)),
+                    mock.patch.object(
+                        trainer, "_model_outputs", return_value=HansaNNOutput(scores, scores)
+                    ),
+                    mock.patch.object(trainer, "_select_action", side_effect=choose),
+                    mock.patch.object(trainer.optimizer, "step") as optimizer_step,
+                ):
+                    result = trainer.collect_game(
+                        fixtures.STATE, evaluation=True, capture_action_limit=True
+                    )
+                optimizer_step.assert_not_called()
+                self.assertEqual(result.strategic_response_choices, int(not epsilon))
+                self.assertEqual(result.action_trace[0] == index, not epsilon)
+                self.assertEqual(
+                    result.decisions[0].adaptive_goal_kind, None if epsilon else "TerminalDeny"
                 )
-            optimizer_step.assert_not_called()
-            self.assertEqual(result.strategic_response_choices, int(not epsilon))
-            self.assertEqual(result.action_trace[0] == index, not epsilon)
-            self.assertEqual(
-                result.decisions[0].adaptive_goal_kind, None if epsilon else "TerminalDeny"
-            )
+
+
+def east_west_terminal_fixture(m, n):
+    owned, endpoints = {
+        1: (("Stendal", "Brunswick", "Munster", "Arnheim"), ("Munster", "Minden")),
+        2: (("Lubeck", "Waren", "Stettin", "Anklam", "Belgard", "Danzig"), ("Waren", "Mismar")),
+        3: (("York", "Nottingham", "Coventry", "Oxford"), ("Coventry", "Cardiff")),
+    }[m]
+    game = create_headless_game(m, n, seed=431)
+    rival = game.players[1]
+    if m == 2:
+        rival.perform_upgrade("Privilege")
+    for name in owned:
+        occupy_office(rival, next(c for c in game.selected_map.cities if c.name == name))
+    route = next(
+        r for r in game.selected_map.routes if {c.name for c in r.cities} == set(endpoints)
+    )
+    for post in route.posts[:-1]:
+        spend_fixture_piece(rival, "square")
+        post.claim(rival, "square")
+    rival.general_stock_squares += rival.personal_supply_squares - 1
+    rival.personal_supply_squares = 1
+    rival.general_stock_circles += rival.personal_supply_circles
+    rival.personal_supply_circles = 0
+    rival.score = 12
+    game.current_player.spend_action()
+    validate_game(game)
+    gap = next(c for c in route.cities if c.name not in owned)
+    claim = CODEC.encode(
+        RouteInteraction(game.selected_map.routes.index(route), 1 + route.cities.index(gap))
+    )
+    return game, route, claim
+
+
+class EastWestTerminalDenialTests(TestCase):
+    def test_actual_east_west_ending_deferral_all_nine_variants(self):
+        for m in (1, 2, 3):
+            for n in (3, 4, 5):
+                with self.subTest(map=m, players=n):
+                    game, route, claim = east_west_terminal_fixture(m, n)
+                    original = pickle.dumps(game)
+                    block = terminal_denial_action(game, legal(game), q)
+                    self.assertEqual(block, post_index(game, route.posts[-1]))
+                    self.assertEqual(original, pickle.dumps(game))
+                    self.assertEqual(
+                        strategic_goal_candidates(game, legal(game), q)[0].kind, "TerminalDeny"
+                    )
+                    alternate = deepcopy(game)
+                    target = alternate.selected_map.routes[game.selected_map.routes.index(route)]
+                    finish_turn(alternate, target)
+                    apply(alternate, post_index(alternate, target.posts[-1]))
+                    apply(alternate, claim)
+                    self.assertEqual(alternate.players[1].score, 20)
+                    self.assertEqual(alternate.end_the_game(), [alternate.players[1]])
+                    apply(game, block)
+                    finish_turn(game, route)
+                    self.assertNotIn(claim, legal(game))
+                    self.assertFalse(game.game_end)
+
+    def test_score_twelve_without_east_west_and_nonending_connection(self):
+        game, _ = terminal_fixture(2, 3)
+        game.players[1].score = 12
+        self.assertIsNone(terminal_denial_action(game, legal(game), q))
+        game, route, claim = east_west_terminal_fixture(1, 3)
+        game.players[1].score = 11  # Actual claim with one controlled endpoint yields only 19.
+        self.assertIsNone(terminal_denial_action(game, legal(game), q))
+        finish_turn(game, route)
+        apply(game, post_index(game, route.posts[-1]))
+        apply(game, claim)
+        self.assertEqual(game.players[1].score, 19)
+        self.assertFalse(game.game_end)
+
+    def test_second_east_west_gap_route_remains_unblocked(self):
+        game, route, _ = east_west_terminal_fixture(1, 3)
+        rival = game.players[1]
+        alternate = next(
+            r
+            for r in game.selected_map.routes
+            if {c.name for c in r.cities} == {"Minden", "Brunswick"}
+        )
+        for post in alternate.posts[:-1]:
+            spend_fixture_piece(rival, "square")
+            post.claim(rival, "square")
+        rival.general_stock_squares -= 1
+        rival.personal_supply_squares += 1
+        validate_game(game)
+        self.assertIsNone(terminal_denial_action(game, legal(game), q))

@@ -4,6 +4,7 @@ import unittest
 from copy import deepcopy
 from itertools import product
 from threading import Event
+from unittest.mock import patch
 
 from game.action_codec import DEFAULT_ACTION_CODEC as CODEC
 from game.action_schema import BONUS_MARKER_SLOT_BY_TYPE
@@ -148,17 +149,19 @@ class TacticalGrantChainTests(unittest.TestCase):
         marker = game.players[2].used_bonus_markers.pop()
         game.selected_map.bonus_marker_pool.append(marker.type)
         validate_loaded_game(game)
-        first = analyze_position(snapshot_for_rollout(game), 1, stop=Event())
-        self.assertEqual(first.finish.final_scores, (37, 52, 50))
-        # Hidden-identity parity is an engine correctness test, not a test of
-        # wall-clock speed on a contended CI host. Preserve the deterministic
-        # line bound and exercise the default deadline via the analysis calls.
-        direct = find_tactical_finish(game, max_seconds=2.0)
-        self.assertIsNotNone(direct)
-        game.selected_map.bonus_marker_pool.reverse()
-        second = analyze_position(snapshot_for_rollout(game), 2, stop=Event())
-        self.assertEqual(second.finish, first.finish)
-        self.assertEqual(find_tactical_finish(game, max_seconds=2.0), direct)
+        # Verify the same bounded search through the analysis entry point and
+        # the direct call, independent of CPU contention on CI. The default
+        # expansion limit remains active; production deadlines are unchanged.
+        with patch("game.tactical_finish.monotonic", return_value=0.0):
+            first = analyze_position(snapshot_for_rollout(game), 1, stop=Event())
+            self.assertIsNotNone(first.finish)
+            self.assertEqual(first.finish.final_scores, (37, 52, 50))
+            direct = find_tactical_finish(game)
+            self.assertIsNotNone(direct)
+            game.selected_map.bonus_marker_pool.reverse()
+            second = analyze_position(snapshot_for_rollout(game), 2, stop=Event())
+            self.assertEqual(second.finish, first.finish)
+            self.assertEqual(find_tactical_finish(game), direct)
         stopped = Event()
         stopped.set()
         self.assertIsNone(find_tactical_finish(game, should_stop=stopped.is_set))
