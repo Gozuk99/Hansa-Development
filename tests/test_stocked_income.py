@@ -98,9 +98,7 @@ class StockedIncomeTests(TestCase):
         validate_game(game)
         self.assertGreaterEqual(p.personal_supply_squares, 6)
         self.assertIn(income(game), legal(game))
-        self.assertIsNone(
-            stocked_income_alternative(game, legal(game), q, legal, repeated=False)
-        )
+        self.assertIsNone(stocked_income_alternative(game, legal(game), q, legal, repeated=False))
 
     def test_actual_collector_first_draw_preserves_epsilon(self):
         original = setup()
